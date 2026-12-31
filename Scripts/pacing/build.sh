@@ -123,6 +123,9 @@ side() {
     if ! grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"PACING_SERVE_BEFORE_HOME_PAIRING\")"
     fi
+    if grep -q 'var onLinkSecond' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines="${defines:+$defines, }.define(\"PACING_AWAY_READING\")"
+    fi
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"
     fi
