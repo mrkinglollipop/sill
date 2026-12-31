@@ -64,7 +64,7 @@ def timeout(out):
                               "SILL_TEST_REMOTE_DIR": os.path.abspath(os.path.join(out, "timeout-remote"))},
              args=("--direct-wireless", "--remote"), want_ports=2)
     try:
-        line = r"^Remote access: listening on port (\\d+)"
+        line = r"^Remote access: listening on port (\d+)"
         h.wait_for(line)
         remote_port = port(h, line)
         if remote_port is None:
@@ -77,14 +77,14 @@ def timeout(out):
             result = subprocess.run(["lsof", "-nP", "-a", "-p", str(h.p.pid), "-iTCP", "-sTCP:LISTEN"],
                                     check=True, capture_output=True, text=True)
             return {int(m.group(2)): m.group(1) for row in result.stdout.splitlines()
-                    if (m := re.search(r"^\\S+\\s+\\S+\\s+\\S+\\s+(\\S+).*127\\.0\\.0\\.1:(\\d+) \\(LISTEN\\)", row))}
+                    if (m := re.search(r"^\S+\s+\S+\s+\S+\s+(\S+).*127\.0\.0\.1:(\d+) \(LISTEN\)", row))}
 
         remote_fd = listener_fds().get(remote)
         client(h, out, "timeout-trigger", h.now() + 0.1, 5, args=("desktop",)).join()
         failed = h.wait_for(r"^Listener failed: .*65568", timeout=15)
         verdict(failed is not None and h.first(r"retrying ordinary home discovery first") is not None,
                 "the re-offered peer-to-peer listener failed with the Studio's DNS timeout")
-        recovered = h.wait_for(r"^Listener: listening on port \\d+ again, advertised again\\.")
+        recovered = h.wait_for(r"^Listener: listening on port \d+ again, advertised again\.")
         confirmed = h.first(r"^Test registration confirmed: peer-to-peer off", after=failed or h.now())
         verdict(failed is not None and confirmed is not None and recovered is not None
                 and failed < confirmed <= recovered and recovered - failed < 9,
@@ -92,7 +92,7 @@ def timeout(out):
         verdict(remote_fd is not None and listener_fds().get(remote) == remote_fd and len(h.all(line)) == 1,
                 "the remote listener kept its original socket throughout recovery")
         if recovered is not None:
-            ready = r"^Listener: listening on port (\\d+) again"
+            ready = r"^Listener: listening on port (\d+) again"
             client(h, out, "timeout-recovered", h.now() + 0.1, 2, args=("desktop",), port=int(port(h, ready))).join()
             verdict(frames(out, "timeout-recovered")[0] > 0, "ordinary LAN serves the next client")
         verdict(len(h.all(r"^Listener failed:")) == 1 and not h.all(r"trying Direct Wireless again"),
