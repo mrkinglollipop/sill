@@ -936,6 +936,7 @@ final class StreamServer {
     func setPeerToPeer(_ on: Bool) {
         queue.async { [self] in
             directItem?.cancel(); directItem = nil
+            if on != direct.on { peerFallback.reset() }
             direct.set(on: on, devices: directDevices)
             schedulePeerProbe()
             onDirectResting?(direct.resting)
@@ -1073,16 +1074,18 @@ final class StreamServer {
     /// Test only: on loopback, stand in for Bonjour rather than advertising even a private test type.
     /// The AWDL re-offer after a rest fails after the socket is ready; ordinary LAN is confirmed later.
     private static let testRegistrationTimeout = ProcessInfo.processInfo.environment["SILL_TEST_REGISTRATION_TIMEOUT"] == "1"
+    private var injectedRegistrationTimeout = false
 
     private var testsRegistrationTimeout: Bool { loopbackOnly && serviceIsTest && Self.testRegistrationTimeout }
 
     private func offerService(on l: NWListener) {
         guard testsRegistrationTimeout, let name = serviceNameAndType?.name else { l.service = makeService(); return }
-        let timeout = peerToPeer && swapCount > 0
         queue.asyncAfter(deadline: .now() + 0.5) { [weak self, weak l] in
             guard let self, let l, l === listener, swap == .idle else { return }
-            if timeout { listenerFailed(.dns(-65568), on: l) }
-            else {
+            if peerToPeer, swapCount > 0, !injectedRegistrationTimeout {
+                injectedRegistrationTimeout = true
+                listenerFailed(.dns(-65568), on: l)
+            } else {
                 print("Test registration confirmed: peer-to-peer \(peerToPeer ? "on" : "off").")
                 confirmedRegistration(name, on: l)
             }
@@ -1110,7 +1113,7 @@ final class StreamServer {
 
     /// Only the home listener reaches here. The separate Remote Access listener is untouched.
     private func fallBackFromDirect(after error: NWError) {
-        guard case .dns(let code) = error,
+        guard direct.on, case .dns(let code) = error,
               peerFallback.failed(dnsError: code, peerToPeer: peerToPeer, advertises: serviceNameAndType != nil)
         else { return }
         print("Listener: Bonjour timed out with Direct Wireless; retrying ordinary home discovery first.")
@@ -1129,12 +1132,13 @@ final class StreamServer {
             guard peerFallback.canProbe(wanted: direct.offered, registered: registeredServiceName != nil,
                                         hasClients: !clients.isEmpty)
             else { return }
-            peerFallback.probe()
+            peerFallback.reset()
             print("Listener: trying Direct Wireless again.")
             beginSwap()
         }
         peerProbeItem = item
-        queue.asyncAfter(deadline: .now() + ListenerRetry.PeerFallback.probeDelay, execute: item)
+        let delay = testsRegistrationTimeout ? 5 : ListenerRetry.PeerFallback.probeDelay
+        queue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     /// On `queue`, once the setting is off and the listener runs without peer-to-peer: disconnects every client that still
@@ -1247,6 +1251,9 @@ final class StreamServer {
             return
         }
         swap = .idle
+        // A bind failure can be before peerToPeer took the new value. Toggling back must still
+        // rebuild the dead listener. For DNS failures retain the mode of the listener that failed.
+        if !isDNSRegistrationError(e) { peerToPeer = wantedPeerToPeer }
         didFailListener(e)
         if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }
     }

@@ -97,6 +97,11 @@ def timeout(out):
             verdict(frames(out, "timeout-recovered")[0] > 0, "ordinary LAN serves the next client")
         verdict(len(h.all(r"^Listener failed:")) == 1 and not h.all(r"trying Direct Wireless again"),
                 "no immediate AWDL retry loop")
+        probe = h.wait_for(r"^Listener: trying Direct Wireless again", timeout=20)
+        direct_again = h.wait_for(r"^Test registration confirmed: peer-to-peer on", after=probe or h.now(), timeout=5)
+        verdict(probe is not None and confirmed is not None and probe - confirmed >= 5
+                and direct_again is not None,
+                "Direct Wireless is offered again after the idle grace, without a second DNS failure")
     finally:
         h.stop()
 

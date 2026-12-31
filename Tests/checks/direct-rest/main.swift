@@ -130,7 +130,7 @@ let panes = source("Sources/SillMenuBar/SettingsPanes.swift")
 func has(_ text: String, _ piece: String, _ what: String, times: Int = 1) {
     check(text.components(separatedBy: squeeze(piece)).count - 1 == times, what)
 }
-has(server, "directItem?.cancel(); directItem = nil direct.set(on: on, devices: directDevices) schedulePeerProbe()",
+has(server, "directItem?.cancel(); directItem = nil if on != direct.on { peerFallback.reset() } direct.set(on: on, devices: directDevices) schedulePeerProbe()",
     "the setting: judged with the devices connected, a wait under way ended")
 has(server, "guard swap == .idle else { return } print(direct.unchangedLine) if !direct.on { disconnectPeerToPeerClients() }",
     "turned off while it rested: direct devices still go")

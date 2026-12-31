@@ -37,7 +37,7 @@ check(!fallback.offersDirect(wanted: true), "a failed AWDL listener is replaced 
 check(!fallback.canProbe(wanted: true, registered: false, hasClients: false), "LAN must confirm before probing")
 check(!fallback.canProbe(wanted: true, registered: true, hasClients: true), "never probe over a working session")
 check(fallback.canProbe(wanted: true, registered: true, hasClients: false), "a later idle probe is allowed")
-fallback.probe()
+fallback.reset()
 check(fallback.offersDirect(wanted: true), "the idle probe tries Direct Wireless again")
 check(!fallback.offersDirect(wanted: false), "the setting off is never overridden")
 check(!fallback.failed(dnsError: -65568, peerToPeer: false, advertises: true), "an ordinary LAN timeout is not an AWDL fault")
@@ -67,6 +67,9 @@ func has(_ text: String, _ piece: String, _ what: String) { check(text.contains(
 has(server, "listenerFailed(e, on: l)", "the Network.framework failure enters the retry path")
 has(server, "didFailListener(e) if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }",
     "a replacement that failed uses the same retry path without disconnecting anyone for a retry")
+has(server, "if !isDNSRegistrationError(e) { peerToPeer = wantedPeerToPeer } didFailListener(e)",
+    "a pre-bind failure remembers the attempted mode, so a setting toggle retries")
+has(server, "if on != direct.on { peerFallback.reset() }", "an explicit setting change can retry Direct Wireless")
 has(server, "else if !testsRegistrationTimeout { exit(1) }", "the CLI still exits on failure")
 has(server, "fallBackFromDirect(after: e) scheduleRetry()", "the retry uses the new fallback state")
 has(server, "listenerFailures += 1", "each failure counts")

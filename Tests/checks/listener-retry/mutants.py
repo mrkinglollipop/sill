@@ -28,7 +28,7 @@ MUTANTS = [
     ("P3 unadvertised sockets suppress Direct Wireless", RULE, "dnsError == -65568, peerToPeer, advertises", "dnsError == -65568, peerToPeer"),
     ("P4 no confirmation needed to probe", RULE, "suppressed && wanted && registered && !hasClients", "suppressed && wanted && !hasClients"),
     ("P5 probe during a session", RULE, "suppressed && wanted && registered && !hasClients", "suppressed && wanted && registered"),
-    ("P6 suppress forever", RULE, "func probe() { suppressed = false }", "func probe() {}"),
+    ("P6 suppress forever", RULE, "func reset() { suppressed = false }", "func reset() {}"),
     ("W1 a failure never tried again", SERVER, "        fallBackFromDirect(after: e)\n        scheduleRetry()\n", "        fallBackFromDirect(after: e)\n"),
     ("W2 a failed replacement never tried again", SERVER, "        didFailListener(e)\n        if !direct.on", "        if !direct.on"),
     ("W3 a failed try disconnects peer-to-peer devices", SERVER, "if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }",

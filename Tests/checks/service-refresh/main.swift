@@ -150,7 +150,7 @@ has(server, """
     startRefresh(.removed)
     """, "a removal clears the name and, where the refresh runs, starts a series")
 has(server, "private func didFailListener(_ e: NWError) { registrationGone()", "failure clears the registration")
-has(server, "swap = .idle didFailListener(e)", "a failed replacement also clears the registration")
+has(server, "if !isDNSRegistrationError(e) { peerToPeer = wantedPeerToPeer } didFailListener(e)", "a failed replacement also clears the registration")
 has(server, """
     private func registrationGone() {
     invalidateRegistration()

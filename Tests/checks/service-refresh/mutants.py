@@ -59,7 +59,7 @@ MUTANTS = [
      "        print(ServiceRefresh.removedLine(name: name))\n"),
     ("W9 a failed listener keeps the name", SERVER,
      "    private func didFailListener(_ e: NWError) {\n        registrationGone()\n", "    private func didFailListener(_ e: NWError) {\n"),
-    ("W10 a failed replacement keeps the name", SERVER, "        swap = .idle\n        didFailListener(e)\n", "        swap = .idle\n"),
+    ("W10 a failed replacement keeps the name", SERVER, "        didFailListener(e)\n        if !direct.on", "        if !direct.on"),
     ("W11 a failure leaves the series", SERVER,
      "        invalidateRegistration()\n        refreshItem?.cancel(); refreshItem = nil\n        refreshCause = nil\n",
      "        invalidateRegistration()\n"),

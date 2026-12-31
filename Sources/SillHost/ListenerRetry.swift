@@ -49,7 +49,7 @@ package enum ListenerRetry {
             suppressed && wanted && registered && !hasClients
         }
 
-        package mutating func probe() { suppressed = false }
+        package mutating func reset() { suppressed = false }
     }
 
     /// The log's line when a try is due: the wait in whole seconds and which try it is.
