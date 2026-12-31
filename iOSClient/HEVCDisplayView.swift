@@ -613,7 +613,8 @@ final class HEVCDisplayView: UIView {
         DispatchQueue.main.async { [weak self] in
             guard let self else { done(nil); return }
             self.displayLayer.sampleBufferRenderer.loadVideoPerformanceMetrics { metrics in
-                done(metrics?.totalNumberOfFrames)
+                done(metrics.map { AttemptLog.framesShown(total: $0.totalNumberOfFrames,
+                                                          dropped: $0.numberOfDroppedFrames) })
             }
         }
     }

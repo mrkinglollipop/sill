@@ -7,6 +7,10 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String) {
     if !ok { failures += 1; print("FAIL \(what())") }
 }
 
+check(AttemptLog.framesShown(total: 3, dropped: 3) == 0, "an all-dropped sample is not a first picture")
+check(AttemptLog.framesShown(total: 3, dropped: 2) == 1, "count only the renderer's displayed frames")
+check(AttemptLog.framesShown(total: 1, dropped: 3) == 0, "inconsistent snapshots do not claim displayed frames")
+
 let id = "123e4567-e89b-12d3-a456-426614174000"
 let upper = "123E4567-E89B-12D3-A456-426614174000"
 

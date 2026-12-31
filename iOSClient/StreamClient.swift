@@ -761,10 +761,8 @@ final class StreamClient: ObservableObject {
             }
         }
         view.onPictureDrawn = { [weak self] renderer in
-            DispatchQueue.main.async {
-                guard let self, let c = self.connection else { return }
-                self.attemptLine(for: c, event: "picture-drawn", details: [("renderer", renderer)], once: true)
-            }
+            guard let self, let c = self.connection else { return }
+            self.attemptLine(for: c, event: "picture-drawn", details: [("renderer", renderer)], once: true)
         }
         onParameterSets = { ps in view.apply(ps) }
         onFrame = { data, isKey, stamp in view.enqueue(data, isKeyframe: isKey, stamp: stamp) }
@@ -6265,6 +6263,7 @@ final class StreamClient: ObservableObject {
             quantumProofArrived(data, on: c)
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
+            attemptLine(for: c, event: "first-list", once: true)
             let from = connection
             // A Mac switched to another user (docs/locked-mac-plan.md): its picture goes at once, here,
             // before any later frame (the Mac sends a black placeholder; an older one's last frame would stay

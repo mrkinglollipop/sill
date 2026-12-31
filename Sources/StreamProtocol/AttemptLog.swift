@@ -72,6 +72,11 @@ public struct AttemptLog: Sendable {
         }
     }
 
+    /// AVFoundation's total includes dropped frames. Only a net increase counts as a picture.
+    public static func framesShown(total: Int, dropped: Int) -> Int {
+        max(0, total - max(0, dropped))
+    }
+
     /// A POSIX error code as the reason token `posix-<code>`: never the error's text, which may
     /// name an address or interface.
     public static func networkReason(_ code: Int32) -> String { "posix-\(code)" }
