@@ -1,0 +1,6 @@
+**Keep the picture current away from home (2026-12-31, branch `away-current-picture`).**
+
+This fork's priority is a current picture. Away the encoder gives up sharpness and picture size before lowering frame rate. Home keeps its existing pacing. Saved settings remain ceilings, not values that the link changes.
+
+1. Replace the remote fixed-byte allowance with at most 200 ms of ordinary video queue after the current flight. `Backlog.RemoteQueue` reads positive ACK progress over busy samples and uses the least recent round trip; where TCP cannot report, the clock on Network.framework's own buffered frames is still a backstop. A single keyframe can take longer than the budget. It leads the queue, goes out with its parameter sets, and its followers still have a budget. A frame already sent on the ordered connection cannot be retracted.
+   If every viewer is away, source pacing keeps only the newest unencoded capture while the queue drains. This is necessary: just dropping encoded deltas repeated the same expensive keyframe and froze a link that was nearly able to keep up. Home viewers never wait for an away viewer's queue. The most recent capture can still cross when the window stops changing during a wait.

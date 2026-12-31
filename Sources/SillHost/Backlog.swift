@@ -77,6 +77,69 @@ package enum Backlog {
         return "\(tenths / 10).\(tenths % 10) MB"
     }
 
+    /// Away video may fill the path's flight (one round trip), plus this much serialization
+    /// time. A keyframe can be larger than that: it must cross whole before the decoder can
+    /// show anything, so only its followers spend the allowance while it crosses.
+    package struct RemoteQueue {
+        package static let allowance: TimeInterval = 0.2
+        private static let startingBits = 8_000_000
+        private static let sampleTime: TimeInterval = 0.25
+        private static let busyBytes = 16_384
+
+        private var deltaBytes: Int?
+        private var sample: (at: TimeInterval, reached: Int)?
+        private(set) var carriedBits: Int?
+        private var reportedRTT: [(at: TimeInterval, seconds: TimeInterval)] = []
+        package init() {}
+
+        /// Measure ACK progress only while bytes wait, not when the source is still or sparse.
+        /// A silent sample is not a capacity reading; the elapsed wait decides what to drop.
+        package mutating func observe(handed: Int, reached: Int?, now: TimeInterval) {
+            guard let reached, handed - reached >= Self.busyBytes else { sample = nil; return }
+            guard let was = sample else { sample = (now, reached); return }
+            let elapsed = now - was.at
+            guard elapsed >= Self.sampleTime else { return }
+            sample = (now, reached)
+            guard reached > was.reached else { return }
+            let bits = Int(min(1_000_000_000, Double(reached - was.reached) * 8 / elapsed))
+            // Cut at once when the link slows. A short burst of delayed ACKs must not open the
+            // queue at once, but a faster link can earn more room in several samples.
+            let next = max(128_000, bits)
+            carriedBits = carriedBits.map { min(next, $0 + $0 / 4) } ?? next
+        }
+
+        package mutating func report(rttMs: Int, now: TimeInterval) {
+            guard rttMs >= 0 else { return }
+            reportedRTT.removeAll { now - $0.at > 10 }
+            reportedRTT.append((now, Double(rttMs) / 1000))
+        }
+
+        package func roundTrip(now: TimeInterval) -> TimeInterval {
+            min(0.35, reportedRTT.filter { now - $0.at <= 10 }.map(\.seconds).min() ?? 0.15)
+        }
+
+        package mutating func sentDelta(bytes: Int) {
+            deltaBytes = deltaBytes.map { ($0 * 3 + bytes) / 4 } ?? bytes
+        }
+
+        package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
+            fits(waiting: waiting, frame: 2 * (deltaBytes ?? 8192), keyframeBytes: keyframeBytes, wait: wait, rtt: rtt)
+        }
+
+        package func readyForKeyframe(waiting: Int, rtt: TimeInterval) -> Bool {
+            let flight = Double(carriedBits ?? Self.startingBits) / 8 * max(0, rtt)
+            return Double(waiting) <= flight + 4096
+        }
+
+        package func fits(waiting: Int, frame: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
+            guard wait <= Self.allowance else { return false }
+            let queued = max(0, waiting - keyframeBytes)
+            let budget = Double(carriedBits ?? Self.startingBits) / 8 * (Self.allowance + max(0, rtt))
+            // One message must make progress on even the lowest link. Do not pile up a second
+            // unbounded message behind it; the ordered stream cannot take an old frame back.
+            return queued == 0 || Double(queued + frame) <= budget
+        }
+    }
     // MARK: The frames a connection has not taken
 
     /// When each frame a connection has not taken yet was handed to it, oldest first, by a clock that never steps

@@ -386,26 +386,64 @@ final class HEVCEncoder {
     /// Every connected device says it takes no picture now (the server's `pictureRests`): a captured frame is kept as the
     /// last one, for the keyframe the first device back asks for, and none is encoded. Set before the first frame.
     var rests: (() -> Bool)?
+    /// Set before the first frame. A home-only stream always returns true.
+    var linkHasRoom: ((_ countWithheld: Bool) -> Bool)?
+    private var deferredForLink: Frame?    // under lock
+    private var linkRetryArmed = false    // under lock
 
     /// Capture queue. Returns at once.
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let resting = rests?() == true
+        let blocked = !resting && linkHasRoom?(true) == false
         lock.lock()
         let now = CACurrentMediaTime()
         // A session's first frame always goes in: it brings the parameter sets.
-        if resting, !mailbox.dead, lastFrame != nil {
+        if (resting || blocked), !mailbox.dead, lastFrame != nil {
             lastFrame = pixelBuffer
             lastFrameAt = now
+            deferredForLink = resting ? nil : Frame(buffer: pixelBuffer, pts: pts)
+            if blocked { retryLinkLocked() }
             lock.unlock()
-            bump("enc.rest")
+            bump(resting ? "enc.rest" : "enc.linkHold")
             return
         }
+        deferredForLink = nil
         if !mailbox.dead { slowState?.captured(at: now) }
         let admission = admitLocked(Frame(buffer: pixelBuffer, pts: pts), now: now)
         lock.unlock()
         count(admission)
     }
 
+    /// Keep only the last capture while the away link cannot yet take another delta. This
+    /// retry matters when the capture goes still before the link drains.
+    private func retryDeferredLinkFrame() {
+        let resting = rests?() == true
+        let blocked = !resting && linkHasRoom?(false) == false
+        lock.lock()
+        linkRetryArmed = false
+        guard let frame = deferredForLink, !mailbox.dead, !resting else {
+            deferredForLink = nil
+            lock.unlock()
+            return
+        }
+        if blocked {
+            retryLinkLocked()
+            lock.unlock()
+            return
+        }
+        deferredForLink = nil
+        let now = CACurrentMediaTime()
+        slowState?.captured(at: now)
+        let admission = admitLocked(frame, now: now)
+        lock.unlock()
+        count(admission)
+    }
+
+    private func retryLinkLocked() {
+        guard !linkRetryArmed else { return }
+        linkRetryArmed = true
+        watchdogQueue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.retryDeferredLinkFrame() }
+    }
     private typealias Admission = EncoderMailbox<Frame>.Admission
 
     /// Under `lock`: a new frame goes in, waits in the mailbox, or is dropped. A frame let in is
