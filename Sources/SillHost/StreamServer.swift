@@ -1324,7 +1324,7 @@ final class StreamServer {
     /// On `queue`: a listener that is no longer current cannot contribute a registration or a probe.
     private func invalidateRegistration() {
         announcingReplacement = false
-        portLock.lock(); registeredName = nil; portLock.unlock()
+        portLock.lock(); registeredName = nil; readyPort = nil; portLock.unlock()
         peerProbeItem?.cancel(); peerProbeItem = nil
     }
 
