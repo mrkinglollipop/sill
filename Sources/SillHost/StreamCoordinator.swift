@@ -11397,11 +11397,3 @@ package final class StreamCoordinator {
         recordingLines[id] = lines
     }
 }
-
-extension ClientRoute {
-    /// Away from home: the remote door from a VPN, the internet or a relay on this Mac
-    /// (AwayPolicy.isAway). Its Quality and Resolution picks set the away quality, which runs while
-    /// every connected device is away. Here, not beside ClientRoute in StreamServer.swift, which the
-    /// pacing harness compiles without the coordinator's files.
-    var isAway: Bool { AwayPolicy.isAway(remoteDoor: isRemote, origin: origin) }
-}

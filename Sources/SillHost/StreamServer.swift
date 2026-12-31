@@ -138,6 +138,7 @@ final class StreamServer {
         var remoteQueue = Backlog.RemoteQueue()
         var lastRemoteKeyframe = (end: 0, bytes: 0)
         var lastRemoteFrameEnd = 0
+        var backlogFloor = 0         // pre-existing remote-door pacing on the LAN
         var remoteLastReached: Int?
         var remoteUsualAge: (ms: Int, at: TimeInterval)?
         /// Home clients: frame pacing, in-flight keyframe wave and deferred recovery requests.
@@ -1871,7 +1872,7 @@ final class StreamServer {
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
             guard !client.evicted else { continue }
-            if client.route.isRemote, client.takes.takesPicture, !client.imageBusy, test.owner == nil {
+            if client.route.isAway, client.takes.takesPicture, !client.imageBusy, test.owner == nil {
                 let ack = reached(client)
                 let crossed = ack.map { $0 > (client.remoteLastReached ?? 0) } ?? (second.taken > 0)
                 client.remoteLastReached = ack
@@ -1935,9 +1936,11 @@ final class StreamServer {
                 }
                 continue
             }
-            if client.needsKeyframe, client.keyframeWanted, !client.imageBusy, client.connection.state == .ready,
-               remoteReadyForKeyframe(client, waiting: remoteWaiting(client, reached: reached(client)), now: uptime) {
-                waiting.append(client)
+            if client.needsKeyframe, client.keyframeWanted, !client.imageBusy, client.connection.state == .ready {
+                let ready = client.route.isAway
+                    ? remoteReadyForKeyframe(client, waiting: remoteWaiting(client, reached: reached(client)), now: uptime)
+                    : !client.awaitingFirstKeyframe && client.pendingBytes <= Self.remoteIdleBytes
+                if ready { waiting.append(client) }
             }
         }
         if !awaySeconds.isEmpty { onLinkSecond?(awaySeconds) }
@@ -2535,6 +2538,8 @@ final class StreamServer {
                         }
                         if client.route.isRemote {
                             client.catalog.reported(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
+                        }
+                        if client.route.isAway {
                             let uptime = ProcessInfo.processInfo.systemUptime
                             client.remoteQueue.report(rttMs: stats.rttMs, now: uptime)
                             client.remoteUsualAge = AutoBitrate.usual(ageMs: stats.frameAgeMs, rttMs: stats.rttMs).map { ($0, uptime) }
@@ -2692,7 +2697,7 @@ final class StreamServer {
     }
 
     private static func pacesAwaySource(_ client: Client) -> Bool {
-        client.route.isRemote && [.vpn, .internet, .relay].contains(client.route.origin)
+        return client.route.isAway
     }
 
     /// One line of what a device takes, once a second at most for each.
@@ -2881,7 +2886,10 @@ final class StreamServer {
                 // Too far behind, or no longer reading: dropped once, before this frame is queued for it.
                 if message.kind == .frame, evicts(client, now: now, uptime: uptime) { continue }
                 if message.kind == .frame, client.route.isRemote {
-                    if paceRemote(client, message: message, data: data, uptime: uptime) { wantKeyframe = true }
+                    let ask = client.route.isAway
+                        ? paceRemote(client, message: message, data: data, uptime: uptime)
+                        : paceRemoteLAN(client, message: message, data: data)
+                    if ask { wantKeyframe = true }
                     continue
                 }
                 if message.kind == .frame {
@@ -3194,6 +3202,69 @@ final class StreamServer {
         client.keyframeWanted = true
     }
 
+    /// The remote door can serve a device at home by its LAN address. Keep its original
+    /// pacing and recovery thresholds; the new away rule is not tied to TLS or the listener.
+    private func paceRemoteLAN(_ client: Client, message: StreamMessage, data: Data) -> Bool {
+        var ask = false
+        client.backlogFloor = min(client.backlogFloor, client.pendingBytes)
+        if client.needsKeyframe {
+            guard message.isKeyframe else {
+                Stats.shared.bump("net.waitKey")
+                if !client.awaitingFirstKeyframe { client.withheldThisSecond += 1 }
+                let now = Date().timeIntervalSince1970
+                if client.keyframeWanted, client.pendingBytes <= Self.remoteIdleBytes, remoteKeyframeDue(now) {
+                    lastRemoteKeyframeRequest = now
+                    client.keyframeWanted = false
+                    ask = true
+                }
+                return ask
+            }
+            guard client.awaitingFirstKeyframe || client.pendingBytes <= Self.remoteBacklogBudget, let ps = lastParameterSets else {
+                // Its queue is still full: this keyframe is lost to it too. Ask again once it has
+                // drained (within the spacing) rather than wait for the encoder's own periodic one.
+                Stats.shared.bump("net.waitKey")
+                client.withheldThisSecond += 1
+                client.keyframeWanted = true
+                return false
+            }
+            send(ps, to: client)
+            client.needsKeyframe = false
+            client.awaitingFirstKeyframe = false
+        } else {
+            let tooMuch: Bool
+            if !client.keyframesInFlight.isEmpty {
+                tooMuch = client.pendingBytes - client.keyframeBytesInFlight > Self.remoteHoldCap
+            } else {
+                tooMuch = client.pendingBytes > max(Self.remoteBacklogBudget, client.backlogFloor + Self.remoteBacklogSlack)
+            }
+            if tooMuch {
+                Stats.shared.bump("net.dropped")
+                client.withheldThisSecond += 1
+                client.needsKeyframe = true
+                client.keyframeWanted = true
+                return false
+            }
+        }
+        Stats.shared.bump("net.sent")
+        client.sentThisSecond += 1
+        send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe)
+        return false
+    }
+
+    /// A remote client's backlog that never drops a frame: about a quarter second at 8 Mbps, 30
+    /// frames of the Low preset.
+    static let remoteBacklogBudget = 256 * 1024
+    /// Growth over what a keyframe left behind that still counts as noise (a thumbnail pass is 11
+    /// small JPEGs).
+    static let remoteBacklogSlack = 128 * 1024
+    /// How much may queue behind a keyframe the connection is still taking: about a second of the
+    /// Low preset's deltas (60 × ~8 KB), what piles up while a large keyframe is taken on a hotspot;
+    /// past it the stream is more than the link carries.
+    static let remoteHoldCap = 512 * 1024
+    /// A queue this short holds nothing but control messages (pongs, a settings reply): a
+    /// keyframe asked for now leads it.
+    static let remoteIdleBytes = 16 * 1024
+
     /// Spacing across home clients for recovery keyframe requests (`HomePacing.Requests`).
     private var homeKeyframeRequests = HomePacing.Requests()
     /// When a keyframe was last asked for on behalf of a remote client.
@@ -3466,6 +3537,7 @@ final class StreamServer {
             if remote {
                 if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {
                     client.keyframeBytesInFlight -= client.keyframesInFlight.remove(at: i).bytes
+                    if client.keyframesInFlight.isEmpty && !client.route.isAway { client.backlogFloor = client.pendingBytes }
                 }
             } else {
                 client.homePacing.bytesTaken(pendingBytes: client.pendingBytes)
@@ -3516,6 +3588,8 @@ enum ClientRoute: Equatable {
     case remote(origin: OriginPolicy.Origin, label: String, fingerprint: Data, name: String)
 
     var isRemote: Bool { if case .remote = self { return true }; return false }
+    /// TLS on the remote door is not necessarily away: a LAN address is still at home.
+    var isAway: Bool { AwayPolicy.isAway(remoteDoor: isRemote, origin: origin) }
     var origin: OriginPolicy.Origin {
         switch self {
         case .home(let o, _): return o
