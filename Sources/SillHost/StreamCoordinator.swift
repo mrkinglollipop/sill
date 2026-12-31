@@ -1995,6 +1995,8 @@ package final class StreamCoordinator {
 
     /// Bonjour registered this name (nil: the registration went away, to come back).
     private func serviceRegistered(_ name: String?) {
+        // A callback queued before a replacement cannot make its new listener look advertised.
+        guard server.registeredServiceName == name else { return }
         status.update {
             if let name {
                 $0.network = .advertising(name)

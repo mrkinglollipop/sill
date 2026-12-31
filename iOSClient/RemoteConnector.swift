@@ -76,6 +76,10 @@ final class RemoteConnector {
     /// On `queue`, once, when no attempt won.
     var onFailed: ((Failed) -> Void)?
 
+    /// Optional session diagnostics, on the network queue. Pairing dials leave these unset.
+    var onDialStarted: ((NWConnection, String) -> Void)?
+    var onDialClosed: ((NWConnection, AttemptLog.Initiator, String) -> Void)?
+
     init(candidates: [RemoteDialPolicy.Candidate], mode: Mode, identity: RemoteIdentity, queue: DispatchQueue,
          successors: [String: [Data]] = [:]) {
         self.candidates = candidates
@@ -106,7 +110,11 @@ final class RemoteConnector {
             guard !finished else { return }
             finished = true
             staggerItem?.cancel(); wholeItem?.cancel()
-            for a in attempts where !a.ended { a.ended = true; a.connection.cancel() }
+            for a in attempts where !a.ended {
+                a.ended = true
+                onDialClosed?(a.connection, .device, "cancelled")
+                a.connection.cancel()
+            }
         }
     }
 
@@ -140,6 +148,8 @@ final class RemoteConnector {
             guard let self, let attempt else { return }
             self.stateChanged(attempt, state)
         }
+        let route = candidate.kind == MacAddress.vpn ? "vpn" : candidate.kind == MacAddress.internet ? "internet" : "address"
+        onDialStarted?(connection, route)
         connection.start(queue: queue)
         if !sequential {
             let item = DispatchWorkItem { [weak self] in self?.startNext() }
@@ -159,6 +169,7 @@ final class RemoteConnector {
             for other in attempts where other !== attempt && !other.ended {
                 other.ended = true
                 note(other, nil)
+                onDialClosed?(other.connection, .device, "other-candidate-won")
                 other.connection.cancel()
             }
             let c = attempt.connection
@@ -166,6 +177,7 @@ final class RemoteConnector {
             let fp: Data? = RemoteTLS.peerFingerprint(c) ?? { if case .session(let p) = mode { return p }; return nil }()
             guard let fp else {
                 note(attempt, .notSill)
+                onDialClosed?(c, .device, "missing-peer-identity")
                 c.cancel()
                 onFailed?(Failed(failure: .notSill, candidate: attempt.candidate, report: report))
                 return
@@ -188,6 +200,16 @@ final class RemoteConnector {
         attempt.ended = true
         note(attempt, how)
         let usedTunnel = attempt.connection.currentPath.map { $0.usesInterfaceType(.other) }
+        let reason: String
+        switch how {
+        case .posix(let code): reason = AttemptLog.networkReason(code)
+        case .timeout: reason = "timeout"
+        case .dns: reason = "dns"
+        case .tls: reason = "tls"
+        case nil: reason = "closed"
+        default: reason = "connection-error"
+        }
+        onDialClosed?(attempt.connection, how == nil ? .unknown : .network, reason)
         attempt.connection.cancel()
         if let how, let failure = RemoteDialPolicy.classify(how, candidate: attempt.candidate, usedTunnel: usedTunnel) {
             results.append((failure, attempt.candidate))
@@ -204,6 +226,7 @@ final class RemoteConnector {
         for a in attempts where !a.ended {
             a.ended = true
             note(a, .timeout)
+            onDialClosed?(a.connection, .device, "dial-deadline")
             a.connection.cancel()
             results.append((RemoteDialPolicy.classify(.timeout, candidate: a.candidate, usedTunnel: a.connection.currentPath.map { $0.usesInterfaceType(.other) }) ?? .noAnswer, a.candidate))
         }

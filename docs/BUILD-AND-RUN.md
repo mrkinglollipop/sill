@@ -407,7 +407,11 @@ three in a row (StallRun, issue #314), as Sill.app does; `SILL_TEST_REGISTRATION
 SILL_TEST_SERVICE_TYPE) runs the registration's refresh (ServiceRefresh) on that
 test registration: at each second after its first registration the host acts as
 though Bonjour removed it, the Mac woke or its network changed, and prints the
-"Bonjour: …" lines Sill.app's log would show; `SILL_TEST_PEER_TO_PEER_INTERFACE=en0` counts a client scoped to that
+"Bonjour: …" lines Sill.app's log would show. `SILL_TEST_REGISTRATION_TIMEOUT=1`
+(with loopback and a test service type) simulates that registration rather than
+advertising it. `Scripts/direct-check/live.py OUT` uses it to fail the AWDL
+re-offer with DNS-SD timeout and confirm the fallback to ordinary LAN, with a
+separate Remote Access listener still bound. `SILL_TEST_PEER_TO_PEER_INTERFACE=en0` counts a client scoped to that
 interface as one on peer-to-peer Wi-Fi, so a test client on the Mac's own en0
 link-local address (`ifconfig en0`, `fe80::…%en0`; Python's socket takes it)
 stands in for a device on awdl0 when Direct Wireless turns off (a local

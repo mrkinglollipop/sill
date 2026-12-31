@@ -339,6 +339,7 @@ field	HDRState.running	String?	main	main	skipped
 field	HDRState.without	String?	main	main	skipped
 field	Hello.appIcon	String?	main	main	skipped
 field	Hello.appVersion	String?	0.3.0	main	floor
+field	Hello.attempt	String?	main	main	skipped
 field	Hello.audio	[String]?	0.6.0	main	skipped
 field	Hello.build	String?	0.3.0	main	floor
 field	Hello.camera	Int?	main	main	skipped

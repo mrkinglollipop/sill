@@ -20,8 +20,10 @@ check("remote rows: at once with Local Network denied", P.remoteRows(saved: save
 check("remote rows: the 3 s count from the last search start", P.remoteRows(saved: saved, listedIDs: [], now: 12, searchingSince: 10, localNetworkDenied: false).isEmpty)
 
 // MARK: Automatic remote dial timing
-func due(_ now: Double, listed: Bool = false, lost: Double = 100, left: Double? = nil, direct: Bool = false, changed: Bool = false) -> (Bool, Double?) {
-    let d = P.remoteDialDue(listed: listed, lostAt: lost, networkLeftAt: left, rememberedDirect: direct, pathChangedSinceLoss: changed, now: now)
+func due(_ now: Double, listed: Bool = false, lost: Double = 100, left: Double? = nil, direct: Bool = false, changed: Bool = false,
+         homeUnresponsive: Bool = false, foreground: Bool = false) -> (Bool, Double?) {
+    let d = P.remoteDialDue(listed: listed, lostAt: lost, networkLeftAt: left, rememberedDirect: direct, pathChangedSinceLoss: changed,
+                            now: now, homeUnresponsive: homeUnresponsive, foreground: foreground)
     return (d.dial, d.recheckAt)
 }
 check("dial due: not at 2.99 s after the loss, recheck at 3 s", due(102.99) == (false, 103))
@@ -32,7 +34,69 @@ check("dial due: the network listed it 1 s before the loss: not until 10 s after
 check("dial due: the path changed since the loss: the grace is skipped", due(103, left: 99, changed: true).0)
 check("dial due: a network sighting long ago changes nothing", due(103, left: 50).0)
 check("dial due: stops 120 s after the loss", !due(219.9 + 0.2).0 && due(220.1).1 == nil && due(219.9).0)
+check("dial due: foreground keeps retrying with back-off past 120 s; background still stops",
+      due(220.1, foreground: true) == (true, nil) && due(220.1, foreground: false) == (false, nil)
+      && due(119.9, foreground: false).0)
+check("dial due: a listed home row that failed without an answer falls back to Remote at once",
+      due(102, listed: true, homeUnresponsive: true, foreground: true) == (true, nil)
+      && due(102, listed: true, homeUnresponsive: true, foreground: false) == (true, nil))
+check("dial due: a listed row still answering holds Remote back",
+      !due(102, listed: true, foreground: true).0 && due(102, listed: true, foreground: true).1 == nil)
+check("dial due: a listed fallback still stops after 120 s in the background, not in the foreground",
+      due(220.1, listed: true, homeUnresponsive: true, foreground: true) == (true, nil)
+      && due(220.1, listed: true, homeUnresponsive: true, foreground: false) == (false, nil))
 check("retry delays 2, 4, 8, then 10 s", (1...6).map { P.remoteRetryDelay(afterFailures: $0) } == [2, 4, 8, 10, 10, 10])
+
+// MARK: A listed home row that stops answering (2026-12-31)
+func eligible(saved: Bool = true, pinned: Bool = true, remoteAllowed: Bool = true, hasAddress: Bool = true,
+              revoked: Bool = false, newKey: Bool = false) -> Bool {
+    P.remoteFallbackEligible(saved: saved, pinned: pinned, remoteAllowed: remoteAllowed, hasAddress: hasAddress,
+                             revoked: revoked, newKey: newKey)
+}
+check("fallback eligible: a saved, pinned Remote Access Mac with an address", eligible())
+check("fallback eligible: never unsaved, unpinned, Remote Access off, no address, revoked or a new key",
+      !eligible(saved: false) && !eligible(pinned: false) && !eligible(remoteAllowed: false) && !eligible(hasAddress: false)
+      && !eligible(revoked: true) && !eligible(newKey: true))
+func fallsBack(timedOut: Bool = false, noWindowList: Bool = false, goodbye: String? = nil, tls: Int32? = nil,
+               posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false, ready: Bool = false) -> Bool {
+    P.homeFallsBack(timedOut: timedOut, noWindowList: noWindowList, goodbye: goodbye, tls: tls, posix: posix, dns: dns, notSill: notSill, ready: ready)
+}
+check("fallback end: no answer (timeout, no window list, transient route failure) falls back",
+      fallsBack(timedOut: true) && fallsBack(noWindowList: true)
+      && fallsBack(posix: ECONNRESET) && fallsBack(posix: ECONNABORTED) && fallsBack(posix: EPIPE)
+      && fallsBack(posix: ETIMEDOUT) && fallsBack(posix: ENETUNREACH) && fallsBack(posix: EHOSTUNREACH)
+      && fallsBack(posix: ENETDOWN) && fallsBack(posix: EHOSTDOWN) && fallsBack(posix: EADDRNOTAVAIL)
+      && fallsBack(dns: R.dnsNoSuchName))
+check("fallback end: a refusal, TLS or goodbye is the Mac answering and never falls back",
+      !fallsBack(posix: ECONNREFUSED) && !fallsBack(posix: 999) && !fallsBack(goodbye: "busy")
+      && !fallsBack(goodbye: "remoteOff") && !fallsBack(tls: -9808) && !fallsBack(tls: -9825)
+      && !fallsBack(notSill: true) && !fallsBack())
+check("fallback end: a goodbye or TLS error wins even with a timeout flag",
+      !fallsBack(timedOut: true, goodbye: "quit") && !fallsBack(noWindowList: true, tls: -9808))
+check("fallback end: a reset after TLS can hide pairing refusal; a stalled first list still falls back",
+      !fallsBack(timedOut: true, posix: ECONNRESET, ready: true)
+      && !fallsBack(posix: ECONNABORTED, ready: true) && !fallsBack(posix: EPIPE, ready: true)
+      && fallsBack(noWindowList: true, ready: true))
+func probe(_ failed: Int, _ last: Double?, fg: Bool = true, _ now: Double) -> (Bool, Double?) {
+    let p = P.homeProbeDue(failed: failed, lastDialAt: last, foreground: fg, now: now)
+    return (p.dial, p.recheckAt)
+}
+check("home probe: 10, 20, 40, then 60 s after the failed row dials",
+      probe(1, 10, 19.9) == (false, 20) && probe(1, 10, 20) == (true, nil)
+      && probe(2, 10, 29.9) == (false, 30) && probe(2, 10, 30) == (true, nil)
+      && probe(3, 10, 49.9) == (false, 50) && probe(3, 10, 50) == (true, nil)
+      && probe(9, 10, 69.9) == (false, 70) && probe(9, 10, 70) == (true, nil))
+check("home probe: none before a failed row dial, without its time, or in the background",
+      probe(0, nil, 100) == (false, nil) && probe(1, nil, 100) == (false, nil)
+      && probe(1, 10, fg: false, 1000) == (false, nil))
+check("fallback route: the first fallback is Remote even when the row redial is due",
+      P.fallbackRoute(homeDue: true, remoteDue: true, remoteTried: false) == .remote)
+check("fallback route: afterward home is preferred when its probe is due, else Remote, else wait",
+      P.fallbackRoute(homeDue: true, remoteDue: true, remoteTried: true) == .home
+      && P.fallbackRoute(homeDue: true, remoteDue: false, remoteTried: true) == .home
+      && P.fallbackRoute(homeDue: false, remoteDue: true, remoteTried: true) == .remote
+      && P.fallbackRoute(homeDue: false, remoteDue: false, remoteTried: true) == nil
+      && P.fallbackRoute(homeDue: false, remoteDue: false, remoteTried: false) == nil)
 
 // A saved Mac's sightings by Mac ID, as StreamClient.recomputeMacs keeps them (savedSightings) and
 // reconnectIfListed passes them (review fix, 2026-09-25): the Mac listed at the connect and at one

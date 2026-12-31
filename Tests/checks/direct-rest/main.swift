@@ -130,17 +130,19 @@ let panes = source("Sources/SillMenuBar/SettingsPanes.swift")
 func has(_ text: String, _ piece: String, _ what: String, times: Int = 1) {
     check(text.components(separatedBy: squeeze(piece)).count - 1 == times, what)
 }
-has(server, "directItem?.cancel(); directItem = nil direct.set(on: on, devices: directDevices) wantedPeerToPeer = direct.offered",
+has(server, "directItem?.cancel(); directItem = nil if on != direct.on { peerFallback.reset() } direct.set(on: on, devices: directDevices) schedulePeerProbe()",
     "the setting: judged with the devices connected, a wait under way ended")
 has(server, "guard swap == .idle else { return } print(direct.unchangedLine) if !direct.on { disconnectPeerToPeerClients() }",
     "turned off while it rested: direct devices still go")
 has(server, "clients.values.filter { !$0.route.isRemote && runsPeerToPeer($0.connection) }.count", "a direct device: the witness that disconnects it")
 has(server, "guard directItem == nil else { return }", "one wait at a time")
-has(server, "directItem = nil guard direct.waited(directDevices) else { return } wantedPeerToPeer = direct.offered onDirectResting?(direct.resting) beginSwap()",
+has(server, "directItem = nil guard direct.waited(directDevices) else { return } schedulePeerProbe() onDirectResting?(direct.resting) beginSwap()",
     "the wait's end: judged again, then the listener replaced")
 has(server, "onClientCountChanged?(clients.count) directDevicesChanged()", "a device that comes or leaves", times: 2)
 has(server, "self.onClientRouteChanged?(connection, link) self.directDevicesChanged()", "a device whose way changes, at either home door", times: 2)
-has(server, "if !direct.on { disconnectPeerToPeerClients() }", "only the setting turned off disconnects, never a rest", times: 2)
+has(server, "if !direct.on { disconnectPeerToPeerClients() }", "the setting off disconnects even without a replacement")
+has(server, "if !swapIsRetry, !direct.on { disconnectPeerToPeerClients() }", "a successful rest or retry does not disconnect")
+has(server, "private var wantedPeerToPeer: Bool { peerFallback.offersDirect(wanted: direct.offered) }", "the offered flag honors rest")
 has(server, "swap == .idle, !direct.on, runsPeerToPeer(c)", "a direct device the gate held as it began to rest is let in")
 has(coordinator, "if link == .direct { self.onDirectSession?() }", "a direct connection is noted")
 has(coordinator, "if route == .direct { self?.onDirectSession?() }", "and one that turns direct")

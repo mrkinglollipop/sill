@@ -60,6 +60,12 @@ final class HEVCDisplayView: UIView {
     /// flush and says so first, then `onNeedsKeyframe`: for the client the picture came back and was
     /// lost again at once, so it asks again, as for a repeat (KeyframeRecovery). On `renderQueue`.
     var onPictureBack: (() -> Void)?
+    /// A renderer actually drew a frame: Sill's own renderer's first draw after `showRenderer`, or
+    /// iOS's layer reporting a new shown frame. Never called at enqueue alone. Main thread.
+    var onPictureDrawn: ((String) -> Void)?
+    /// iOS's layer totals seen before the picture now waited for (see `confirmSystemDrew`). On `renderQueue`.
+    private var systemFramesBaseline = 0
+    private var systemDrawGeneration = 0
     /// The layer's notifications (`observeLayer`).
     private var layerObservers: [NSObjectProtocol] = []
     /// The screen's clock beside the picture (FrameClock, docs/frame-pace-plan.md): what Sill asks the screen for while the
@@ -482,6 +488,7 @@ final class HEVCDisplayView: UIView {
             CATransaction.commit()
             if let gone = self.leavingRenderer { self.leavingRenderer = nil; gone.layer.removeFromSuperlayer() }
             self.renderQueue?.async { [weak self] in self?.ownDrew() }
+            self.onPictureDrawn?("metal")
         }
         renderer.awaitFirstDraw()
         layer.insertSublayer(renderer.layer, below: cursorLayer)
@@ -557,6 +564,8 @@ final class HEVCDisplayView: UIView {
     /// Session over: drop the picture and forget the format so the next Mac starts clean. (A frozen picture
     /// is let go by the client on `renderQueue`, after any freeze still queued: `setFrozen(false)`.)
     func clear() {
+        systemDrawGeneration += 1
+        captureSystemBaseline()
         decoder = HEVCDecoderReadiness()
         let wasHDR = hdr.isOn
         hdr = .off
@@ -594,6 +603,55 @@ final class HEVCDisplayView: UIView {
         guard #available(iOS 17.4, *) else { return }
         displayLayer.sampleBufferRenderer.loadVideoPerformanceMetrics { [clock] metrics in
             clock.layer(metrics.map { ($0.totalNumberOfFrames, $0.numberOfDroppedFrames) }, at: CACurrentMediaTime())
+        }
+    }
+
+    /// iOS's layer's current frame total, asked on main where the renderer's metrics are read (nil
+    /// before iOS 17.4 or when it says none).
+    private func sampleSystemFrames(_ done: @escaping (Int?) -> Void) {
+        guard #available(iOS 17.4, *) else { done(nil); return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { done(nil); return }
+            self.displayLayer.sampleBufferRenderer.loadVideoPerformanceMetrics { metrics in
+                done(metrics.map { AttemptLog.framesShown(total: $0.totalNumberOfFrames,
+                                                          dropped: $0.numberOfDroppedFrames) })
+            }
+        }
+    }
+
+    /// Takes iOS's layer's current frame total as the baseline for the next first picture. On `renderQueue`.
+    private func captureSystemBaseline() {
+        guard #available(iOS 17.4, *) else { return }
+        let generation = systemDrawGeneration
+        sampleSystemFrames { [weak self] total in
+            guard let total else { return }
+            self?.renderQueue?.async { [weak self] in
+                guard let self, generation == self.systemDrawGeneration else { return }
+                self.systemFramesBaseline = total
+            }
+        }
+    }
+
+    /// iOS's layer took a keyframe; wait until its own renderer reports a new frame shown, then say
+    /// so. Nil metrics (iOS before 17.4, or none reported) report nothing rather than calling
+    /// enqueue a draw. On `renderQueue`.
+    private func confirmSystemDrew(gen: Int, tries: Int = 0) {
+        guard #available(iOS 17.4, *) else { return }
+        guard gen == systemDrawGeneration, tries < 20 else { return }
+        sampleSystemFrames { [weak self] total in
+            guard let self else { return }
+            self.renderQueue?.async { [weak self] in
+                guard let self, gen == self.systemDrawGeneration else { return }
+                guard let total else { return }
+                if total > self.systemFramesBaseline {
+                    self.systemFramesBaseline = total
+                    DispatchQueue.main.async { [weak self] in self?.onPictureDrawn?("system") }
+                } else {
+                    self.renderQueue?.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                        self?.confirmSystemDrew(gen: gen, tries: tries + 1)
+                    }
+                }
+            }
         }
     }
 
@@ -683,7 +741,13 @@ final class HEVCDisplayView: UIView {
         }
         if ownRenderer == nil || hdr.isOn { clock.came(at: arrived, own: false, stamp: stamp, turn: turn) }
         displayLayer.enqueue(sample)
-        if resuming { systemShowed() }      // a renderer it took over from goes once this frame shows
+        if resuming {
+            systemShowed()      // a renderer it took over from goes once this frame shows
+            let generation = systemDrawGeneration
+            renderQueue?.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                self?.confirmSystemDrew(gen: generation)
+            }
+        }
         if resuming {
             #if DEBUG
             if let at = interruptedAt {
