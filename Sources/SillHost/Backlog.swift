@@ -95,7 +95,13 @@ package enum Backlog {
         /// Measure ACK progress only while bytes wait, not when the source is still or sparse.
         /// A silent sample is not a capacity reading; the elapsed wait decides what to drop.
         package mutating func observe(handed: Int, reached: Int?, now: TimeInterval) {
-            guard let reached, handed - reached >= Self.busyBytes else { sample = nil; return }
+            // ACKs from bytes merely in flight measure what we chose to encode, not link
+            // capacity. Require work queued beyond a round trip before sampling a busy path.
+            let flight = Double(carriedBits ?? Self.startingBits) / 8 * roundTrip(now: now)
+            guard let reached, Double(handed - reached) >= flight + Double(Self.busyBytes) else {
+                sample = nil
+                return
+            }
             guard let was = sample else { sample = (now, reached); return }
             let elapsed = now - was.at
             guard elapsed >= Self.sampleTime else { return }

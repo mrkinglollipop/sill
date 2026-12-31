@@ -19,6 +19,12 @@ func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) {
 }
 
 do {
+    var opening = Backlog.RemoteQueue()
+    opening.report(rttMs: 120, now: 1)
+    opening.observe(handed: 24_000, reached: 0, now: 1)
+    opening.observe(handed: 124_000, reached: 100_000, now: 1.5)
+    eq(opening.carriedBits, nil, "an opening at 1.6 Mbps with one RTT in flight is not a 1.6 Mbps bottleneck")
+
     var remote = Backlog.RemoteQueue()
     remote.observe(handed: 500_000, reached: 0, now: 10)
     remote.observe(handed: 625_000, reached: 125_000, now: 10.5)
