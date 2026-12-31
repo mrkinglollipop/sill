@@ -8,6 +8,8 @@ none). Each host lives under 45 s. The hop itself is hop.py's, which is not for 
   same port, and a third device gets in.
 - direct: a device that counts as directly connected (SILL_TEST_PEER_TO_PEER_INTERFACE=lo0): nothing rests under it.
 - off: the setting off: not one line about it.
+- timeout: inject the DNS registration timeout on AWDL re-offer; confirm ordinary home discovery,
+  leave the remote listener's socket alone, and stream after the fallback.
 
     Scripts/direct-check/live.py OUT
 
