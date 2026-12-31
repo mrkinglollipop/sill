@@ -546,9 +546,15 @@ extension StreamClient {
         let connector = RemoteConnector(candidates: candidates, mode: .session(pin: pin), identity: identity, queue: queue,
                                         successors: successors)
         remoteDial = connector
+        connector.onDialStarted = { [weak self] c, route in self?.beginAttempt(for: c, route: route) }
+        connector.onDialClosed = { [weak self] c, by, reason in self?.closeAttempt(for: c, by: by, reason: reason) }
         connector.onWinner = { [weak self, weak connector] winner in
             DispatchQueue.main.async {
-                guard let self, let connector, self.remoteDial === connector else { winner.connection.cancel(); return }
+                guard let self, let connector, self.remoteDial === connector else {
+                    self?.closeAttempt(for: winner.connection, by: .device, reason: "obsolete-dial")
+                    winner.connection.cancel()
+                    return
+                }
                 self.remoteDial = nil
                 var macID = macID
                 if winner.fingerprint != pin,
@@ -566,6 +572,7 @@ extension StreamClient {
                     self.hostName = self.displayName(macID)
                     self.status = why == .automatic ? String(localized: "Reconnecting to \(self.hostName) remotely…") : String(localized: "Connecting to \(self.hostName) remotely…")
                 } else if winner.fingerprint != pin {
+                    self.closeAttempt(for: winner.connection, by: .device, reason: "wrong-mac")
                     winner.connection.cancel()           // cannot happen: the verify block took no other key
                     self.remoteDialFailed(macID: macID, why: why, failure: .wrongMac, candidate: winner.candidate, report: winner.report)
                     return
@@ -618,6 +625,7 @@ extension StreamClient {
         adopt(c, session: Session(route: .remote(route), macID: macID, bonjourName: nil, candidate: w.candidate, why: why), key: w.fingerprint)
         let deadline = DispatchWorkItem { [weak self] in
             guard let self, self.connection === c, !self.connected else { return }
+            self.closeAttempt(for: c, by: .device, reason: "first-list-deadline")
             self.connectionLost(c, end: .noWindowList)
             c.cancel()
         }
@@ -819,6 +827,7 @@ extension StreamClient {
         #endif
         LastCloseKeeper.shared.ended("its time in the background was over")
         connection = nil        // its close, which its state handler reports, is a stale callback from here
+        closeAttempt(for: c, by: .device, reason: "background")
         c.cancel()
         cancelRemoteDial()
         tearDown(status: outcome.text)

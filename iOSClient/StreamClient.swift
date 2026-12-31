@@ -816,7 +816,7 @@ final class StreamClient: ObservableObject {
     /// Starts the attempt for a connection about to send its hello: a fresh UUID, and the dial
     /// milestone with its coarse route. Returns the canonical UUID for the hello. Any thread.
     @discardableResult
-    private func beginAttempt(for c: NWConnection, route: String) -> String {
+    func beginAttempt(for c: NWConnection, route: String) -> String {
         let key = ObjectIdentifier(c)
         attemptLock.lock()
         if let existing = attempts[key] { attemptLock.unlock(); return existing.id }
