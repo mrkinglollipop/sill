@@ -29,7 +29,8 @@ check(ListenerRetry.recovered(ready: true, registered: false, advertises: false)
 check(!ListenerRetry.recovered(ready: false, registered: false, advertises: false), "not advertised: nothing yet")
 
 // The Studio's Dec 31 loop: a DNS timeout with Direct Wireless offered must back off from AWDL,
- // not retry that same mode every time. A healthy LAN confirmation is required before probing again.
+// not retry that same mode every time. A healthy LAN confirmation is required before probing again.
+same(ListenerRetry.PeerFallback.probeDelay, 300, "a confirmed idle LAN gets five minutes before a new AWDL probe")
 var fallback = ListenerRetry.PeerFallback()
 check(fallback.failed(dnsError: -65568, peerToPeer: true, advertises: true), "registration timeout falls back")
 check(!fallback.offersDirect(wanted: true), "a failed AWDL listener is replaced by ordinary LAN")
@@ -82,7 +83,8 @@ has(server, "if swapIsRetry { print(ListenerRetry.backLine(port: l.port?.rawValu
     "a retry has its own confirmation line")
 has(server, "if announcingReplacement { announcingReplacement = false reportReplacement(on: l, registered: true) }",
     "only a Bonjour confirmation reports the replacement as advertised")
-check(!server.contains("reportReplacement(on: l, registered: true) } if !swapIsRetry"), "setting a service is not confirmation")
+has(server, "if !announcingReplacement { reportReplacement(on: l, registered: false) }",
+    "the settled listener does not report an advertisement before confirmation")
 has(server, "if ListenerRetry.recovered(ready: true, registered: false, advertises: serviceNameAndType != nil) { listenerFailures = 0 }",
     "ready ends the run where nothing is advertised")
 has(server, "if ListenerRetry.recovered(ready: false, registered: true, advertises: true) { listenerFailures = 0 }",
