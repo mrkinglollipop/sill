@@ -131,6 +131,9 @@ has(server, """
     if !serviceIsTest { onServiceRegistered?(nil) }
     """, "a registration and a removal feed the refresh, and reach the status as before (never a test one's)")
 has(server, "registered(name) if !serviceIsTest { onServiceRegistered?(name) }", "confirmation feeds the refresh and the status, except a test service")
+has(coordinator, "guard server.registeredServiceName == name else { return }", "a delayed old registration callback cannot make a replacement visible")
+has(server, "invalidateRegistration() if serviceNameAndType != nil, !serviceIsTest { onServiceRegistered?(nil) }",
+    "replacing the listener clears the previous registration from status")
 has(server, """
     portLock.lock(); registeredName = name; portLock.unlock()
     guard refreshCause != nil else { return }
