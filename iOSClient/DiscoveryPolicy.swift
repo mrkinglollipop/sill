@@ -1158,9 +1158,11 @@ enum DiscoveryPolicy {
     /// unreachable network or a DNS failure). A goodbye, a TLS failure, something that is not Sill,
     /// or a refusal by the door (connection refused) is the Mac answering and never falls back.
     static func homeFallsBack(timedOut: Bool = false, noWindowList: Bool = false, goodbye: String? = nil,
-                              tls: Int32? = nil, posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false) -> Bool {
+                              tls: Int32? = nil, posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false, ready: Bool = false) -> Bool {
         if goodbye != nil || tls != nil || notSill { return false }
         if let posix {
+            // A saved Mac can reset after TLS to hide a refusal; preserve the home refusal check.
+            if ready && resets.contains(posix) { return false }
             switch posix {
             case ECONNREFUSED: return false
             case ECONNRESET, ECONNABORTED, EPIPE, ETIMEDOUT, ENETUNREACH, EHOSTUNREACH, ENETDOWN, EHOSTDOWN, EADDRNOTAVAIL:

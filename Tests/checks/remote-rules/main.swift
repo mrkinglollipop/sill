@@ -58,8 +58,8 @@ check("fallback eligible: never unsaved, unpinned, Remote Access off, no address
       !eligible(saved: false) && !eligible(pinned: false) && !eligible(remoteAllowed: false) && !eligible(hasAddress: false)
       && !eligible(revoked: true) && !eligible(newKey: true))
 func fallsBack(timedOut: Bool = false, noWindowList: Bool = false, goodbye: String? = nil, tls: Int32? = nil,
-               posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false) -> Bool {
-    P.homeFallsBack(timedOut: timedOut, noWindowList: noWindowList, goodbye: goodbye, tls: tls, posix: posix, dns: dns, notSill: notSill)
+               posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false, ready: Bool = false) -> Bool {
+    P.homeFallsBack(timedOut: timedOut, noWindowList: noWindowList, goodbye: goodbye, tls: tls, posix: posix, dns: dns, notSill: notSill, ready: ready)
 }
 check("fallback end: no answer (timeout, no window list, transient route failure) falls back",
       fallsBack(timedOut: true) && fallsBack(noWindowList: true)
@@ -73,6 +73,10 @@ check("fallback end: a refusal, TLS or goodbye is the Mac answering and never fa
       && !fallsBack(notSill: true) && !fallsBack())
 check("fallback end: a goodbye or TLS error wins even with a timeout flag",
       !fallsBack(timedOut: true, goodbye: "quit") && !fallsBack(noWindowList: true, tls: -9808))
+check("fallback end: a reset after TLS can hide pairing refusal; a stalled first list still falls back",
+      !fallsBack(timedOut: true, posix: ECONNRESET, ready: true)
+      && !fallsBack(posix: ECONNABORTED, ready: true) && !fallsBack(posix: EPIPE, ready: true)
+      && fallsBack(noWindowList: true, ready: true))
 func probe(_ failed: Int, _ last: Double?, fg: Bool = true, _ now: Double) -> (Bool, Double?) {
     let p = P.homeProbeDue(failed: failed, lastDialAt: last, foreground: fg, now: now)
     return (p.dial, p.recheckAt)

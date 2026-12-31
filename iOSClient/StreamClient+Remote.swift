@@ -769,13 +769,13 @@ extension StreamClient {
         // At home over TLS: removed, pairing now required, or another key as the saved Mac
         // (StreamClient+Home). Every other end goes on below.
         if homeSessionEnded(s, error: error, goodbye: goodbye?.reason) { return }
+        // Perhaps removed all the same, the Mac's refusal lost in a reset: asked beside the reconnect below.
+        askWhyReset(s, error: error, goodbye: goodbye?.reason, ready: ready)
         if !connected, reconnect == nil, goodbye == nil, let s, !s.route.isRemote,
-           homeAttemptUnresponsive(error: error, end: end),
+           homeAttemptUnresponsive(error: error, end: end, ready: ready),
            startInitialRemoteFallback(s, name: name, macID: s.macID) {
             return
         }
-        // Perhaps removed all the same, the Mac's refusal lost in a reset: asked beside the reconnect below.
-        askWhyReset(s, error: error, goodbye: goodbye?.reason, ready: ready)
         // The automatic reconnect's own dial of a row ended before it connected, without a goodbye
         // (it waited 5 s, failed, or brought no window list): one dial of the listing that did not
         // connect, not a session's end. The reconnect keeps what it was (its loss, its remote dials'
@@ -788,7 +788,7 @@ extension StreamClient {
             #endif
             // No answer or a transient route failure of a saved Remote Access Mac's listed home
             // row lets the reconnect try Remote now (noteHomeDialFailure); a refusal does not.
-            noteHomeDialFailure(timedOut: error == nil && end == nil, error: error, end: end)
+            noteHomeDialFailure(timedOut: error == nil && end == nil, error: error, end: end, ready: ready)
             tearDown(status: status, restartSearch: false)
             reconnectIfListed()
             return
@@ -908,19 +908,20 @@ extension StreamClient {
     /// is unresponsive so `reconnectIfListed` may try Remote without waiting out its redials.
     /// Main thread.
     @discardableResult
-    func noteHomeDialFailure(timedOut: Bool = false, error: NWError? = nil, end: RemoteDialPolicy.End? = nil) -> Bool {
+    func noteHomeDialFailure(timedOut: Bool = false, error: NWError? = nil, end: RemoteDialPolicy.End? = nil,
+                             ready: Bool = false) -> Bool {
         guard var r = reconnect, let id = r.macID ?? session?.macID, let mac = savedMac(id) else { return false }
         let eligible = DiscoveryPolicy.remoteFallbackEligible(
             saved: true, pinned: mac.fingerprintData != nil, remoteAllowed: r.remoteAllowed,
             hasAddress: SavedMacs.hasAddress(mac, now: Date().timeIntervalSince1970),
             revoked: mac.revoked == true, newKey: mac.newKey == true)
-        let fallback = eligible && homeAttemptUnresponsive(timedOut: timedOut, error: error, end: end)
+        let fallback = eligible && homeAttemptUnresponsive(timedOut: timedOut, error: error, end: end, ready: ready)
         r.rowUnresponsive = fallback
         reconnect = r
         return fallback
     }
 
-    private func homeAttemptUnresponsive(timedOut: Bool = false, error: NWError?, end: RemoteDialPolicy.End?) -> Bool {
+    private func homeAttemptUnresponsive(timedOut: Bool = false, error: NWError?, end: RemoteDialPolicy.End?, ready: Bool) -> Bool {
         var timed = timedOut, noWindowList = false, notSill = false
         var tls: Int32?, posix: Int32?, dns: Int32?, goodbye: String?
         if let error {
@@ -943,7 +944,7 @@ extension StreamClient {
             }
         }
         return DiscoveryPolicy.homeFallsBack(timedOut: timed, noWindowList: noWindowList, goodbye: goodbye,
-                                                tls: tls, posix: posix, dns: dns, notSill: notSill)
+                                                tls: tls, posix: posix, dns: dns, notSill: notSill, ready: ready)
     }
 
     /// A tap's (or another foreground initial dial's) home connection did not connect within
@@ -954,7 +955,13 @@ extension StreamClient {
     @discardableResult
     func homeDialTimedOut(_ c: NWConnection, name: String, macID: String?) -> Bool {
         guard connection === c, !connected, reconnect == nil, let s = session, !s.route.isRemote else { return false }
-        if case .waiting(let error) = c.state, !homeAttemptUnresponsive(timedOut: true, error: error, end: nil) { return false }
+        switch c.state {
+        case .waiting(let error), .failed(let error):
+            let ready = firstListDeadline != nil
+            askWhyReset(s, error: error, goodbye: nil, ready: ready)
+            guard homeAttemptUnresponsive(timedOut: true, error: error, end: nil, ready: ready) else { return false }
+        default: break
+        }
         return startInitialRemoteFallback(s, name: name, macID: macID)
     }
 

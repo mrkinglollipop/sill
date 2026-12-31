@@ -3250,7 +3250,7 @@ final class StreamClient: ObservableObject {
                 #endif
                 let error: NWError?
                 if case .waiting(let why) = c.state { error = why } else { error = nil }
-                self.noteHomeDialFailure(timedOut: true, error: error)
+                self.noteHomeDialFailure(timedOut: true, error: error, ready: self.firstListDeadline != nil)
                 self.connection = nil
                 self.closeAttempt(for: c, by: .device, reason: "timeout")
                 c.cancel()                                                 // its .cancelled finds it replaced
