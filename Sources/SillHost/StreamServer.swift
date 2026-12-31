@@ -1874,7 +1874,7 @@ final class StreamServer {
                 let ack = reached(client)
                 let crossed = ack.map { $0 > (client.remoteLastReached ?? 0) } ?? (second.taken > 0)
                 client.remoteLastReached = ack
-                let usual = client.remoteUsualAge.flatMap { now - $0.at < 1.6 ? $0.ms : nil }
+                let usual = client.remoteUsualAge.flatMap { uptime - $0.at < 1.6 ? $0.ms : nil }
                 // A relay can ACK for the device. Its TCP reading cannot tell us what that device carries.
                 let carried = client.route.origin == .relay ? nil : client.remoteQueue.carriedBits.map { $0 / 1000 }
                 let sample = AutoBitrate.Second(link: second, ageMs: usual, carriedKbps: carried, cameKbps: nil,
@@ -2534,8 +2534,9 @@ final class StreamServer {
                         }
                         if client.route.isRemote {
                             client.catalog.reported(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
-                            client.remoteQueue.report(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
-                            client.remoteUsualAge = AutoBitrate.usual(ageMs: stats.frameAgeMs, rttMs: stats.rttMs).map { ($0, now) }
+                            let uptime = ProcessInfo.processInfo.systemUptime
+                            client.remoteQueue.report(rttMs: stats.rttMs, now: uptime)
+                            client.remoteUsualAge = AutoBitrate.usual(ageMs: stats.frameAgeMs, rttMs: stats.rttMs).map { ($0, uptime) }
                         }
                         self.onClientStats?(c, stats)
                     }
