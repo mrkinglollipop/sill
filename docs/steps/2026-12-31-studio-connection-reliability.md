@@ -16,3 +16,17 @@ ordinary LAN on the first retry, left Remote Access on the same socket, served t
 stream, and successfully re-offered Direct Wireless after the fixture's shorter idle grace. The
 normal control streamed 645 frames during its 12-second connection spanning a Direct Wireless rest.
 No real Bonjour service was broadcast by the outage fixture.
+
+The device keeps home first. Once an eligible saved Mac's home row fails without an answer, it
+tries Remote without waiting out the row's redials. It leaves a remote dial in flight alone;
+a later move home still proves that route before switching. Foreground retries continue after
+120 seconds, with capped delays; a real refusal, TLS mismatch or removal does not qualify. Home
+fallback probes are spaced 10, 20, 40, then 60 seconds. The remote-rules timing and route checks
+passed (321/321), including the dead listed row, a healthy row, and foreground/background limits.
+
+A device stamps a per-connection random UUID into the optional Hello field. Device logs include
+dial, readiness, first list, first frame received, a renderer-reported picture where available,
+and closure. A host that receives Hello uses the same UUID for the route, first frame handed
+to the connection, and closure; the host cannot correlate a connection that fails before Hello.
+The new fields contain fixed reason/route tokens, not addresses or pairing material. A renderer
+snapshot subtracts dropped frames before treating any increase as a displayed picture.
