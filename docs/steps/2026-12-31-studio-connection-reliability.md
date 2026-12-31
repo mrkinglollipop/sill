@@ -9,3 +9,10 @@ The Studio's advertised home listener became ready, then failed in DNS-SD with `
 Focused host policy checks on the Mac Studio in a private run folder: listener-retry, direct-rest,
 service-refresh, and repo-rules (25/25) passed. The three focused mutation suites caught all 120
 mutants (31 listener-retry, 35 direct-rest, 54 service-refresh).
+
+On the host-only revision `ef26f70b`, the guarded macOS release build passed and
+`Scripts/direct-check/live.py` passed all 16 verdicts. The induced re-offer timeout recovered via
+ordinary LAN on the first retry, left Remote Access on the same socket, served the next synthetic
+stream, and successfully re-offered Direct Wireless after the fixture's shorter idle grace. The
+normal control streamed 645 frames during its 12-second connection spanning a Direct Wireless rest.
+No real Bonjour service was broadcast by the outage fixture.
