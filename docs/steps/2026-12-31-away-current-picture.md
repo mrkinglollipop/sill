@@ -31,3 +31,23 @@ No reconnects. An intentionally oversized 1.6 MB keyframe still took about 6.6 s
 - A first real test of startup used too small a synthetic send buffer: 32 KiB at 120 ms can carry only about 2.2 Mbps, even when the serializer is configured for 8 or 20 Mbps. Do not use its numbers to judge strong-link startup. Subsequent tests use 512 KiB.
 - With that corrected buffer, the pre-review draft's 60 fps software stream on 8 Mbps reached the saved 8 Mbps encoder target after **44.1 s** and made one intermediate restart. At 20 Mbps it reached only **9.9 of the saved 15 Mbps by 48.2 s**, also with one restart. No second was empty in either 50-second run. These were 1218×800 Standard streams with continuous sound and 120 ms RTT; software caps scale at Standard. The numbers are encoder targets, not on-wire rates or verdicts about Retina sharpness.
 - Rejected both experimental fast starts (software HEVC, 60 fps, 1218×800, sound on, 120 ms RTT). The first ramp got 15 Mbps on the 20 Mbps link at 7.2 s, but at 3 Mbps it fell from 57.1 to 40.0 fps and left two empty seconds: it started the second increase before the receiver report for the first arrived. At 2 Mbps its age p99 rose from 417.7 to 675.9 ms. Waiting for a full receiving window and reducing the first increase stopped that 3 Mbps freeze (59.6 fps, zero empty seconds), but the 2 Mbps comparison still fell to 43.9 fps from 55.2, with an empty second and age p99 757.0 ms. The revised 8/20 Mbps targets were 8.2/12.1 s, with no intermediate bitrate restarts, but the 8 Mbps first picture took 2.1 s. The fast-start and wider-ceiling experiments remain outside the draft. These are individual controlled fixtures, not hardware or device verdicts.
+
+## Where validation paused for Studio capacity
+
+At the coordinator's 6:46 PM ET stop, no new Studio build, test or simulator was authorized. The restarted pure suite on original draft `1c2d30e3` completed shard 1 (83 passed) and shard 2 (86 passed), then shard 3 was stopped at `pairing-address`; that snapshot is not the reviewed head. On the hub the repository rules, away report and route wiring checks, Python syntax of both test clients, and the branch's whitespace check passed. No simulator or hardware encoder was used.
+
+The foundation software fixture with sound completed all the pre-stop controls (age p50/p90/p99/max in ms; all zero reconnects):
+
+| Case | fps | Picture age |
+|---|---:|---|
+| VPN 2 Mbps, 120 ms RTT | 18.67 | 2573.3 / 3103.6 / 3223.3 / 3244.7 |
+| VPN 3 Mbps, 120 ms RTT | 28.58 | 1630.4 / 2047.7 / 2137.6 / 2167.5 |
+| Ordinary home | 59.93 | 0.2 / 0.2 / 0.3 / 11.9 |
+| Shared stream, home viewer | 59.90 | 0.2 / 0.2 / 0.3 / 125.6 |
+| Shared stream, 3 Mbps away viewer | 16.15 | 2604.4 / 3761.4 / 4192.8 / 4299.1 |
+| Early-ACK relay, 20 → 2 → 20 Mbps | 48.75 | 65.9 / 7529.1 / 12362.1 / 12880.6 |
+| VPN 8 Mbps, 10 minutes | 59.76 | 72.7 / 72.8 / 96.3 / 830.7 |
+
+The shaper's 512 KiB TCP window is intentionally large enough for the 120 ms path. Home is unshaped loopback. None of those foundation runs had a zero-frame second. The relay and mixed runs are distinct: the first hides a large queue before the onward shaped hop; the second exercises whether the away viewer drags down the shared home stream. Do not compare either with a real Wi-Fi display clock.
+
+Once the coordinator clears the Studio, build the exact reviewed revision and run the focused away-quality, away-rate, home-pacing, catalog-hold, encoder-mailbox and encoder stand-in checks, then all three pure shards with independent logs. Repeat the rate-switch A/B with balanced build order and separate timing for the rate property and encode calls. Run the reviewed revision against the same sound, link, mixed, relay and soak fixtures before reconsidering the default. Scratch reference driver and results are under `run.B7prbR/review-data`; its ordinary-output cases pair a throwaway client, never the running Sill Studio app. Still-picture work and the rejected fast ramp are saved separately, not in this draft.
