@@ -85,6 +85,12 @@ final class StreamServer {
         var audioLateSincePrint = 0
         /// Which door and from where: `.home(origin, peer:)` decided at `.ready`, or the remote door's.
         var route = ClientRoute.home(.loopback, peer: nil)
+        /// This connection's attempt correlation record, from its hello's valid UUID; nil for an older
+        /// device, which gets no attempt lines.
+        var attempt: AttemptLog?
+        /// How this attempt ended, observed before `unregister` when the Mac did not close it for a stated
+        /// reason: a clean end from the device, or the connection's error.
+        var attemptEnd: (by: AttemptLog.Initiator, reason: String)?
         /// The device's own name from its last ClientStats, cleaned (SafeText), for its stats line
         /// and the line that says why it was disconnected; nil until its first report.
         var device: String?
@@ -1158,6 +1164,7 @@ final class StreamServer {
         // An ask or a proof in flight over peer-to-peer Wi-Fi goes too (a TLS home door).
         homeDoor?.cancelPending { runsPeerToPeer($0) }
         for client in clients.values where !client.route.isRemote && runsPeerToPeer(client.connection) {
+            closeAttempt(client, by: .host, reason: "direct-wireless-off")
             disconnectOverPeerToPeer(client.connection, device: client.device)
         }
     }
@@ -1179,6 +1186,9 @@ final class StreamServer {
     func droppedForDirectWireless(_ c: NWConnection, acceptedPeerToPeer: Bool, hello: Hello) -> Bool {
         guard acceptedPeerToPeer, swap == .idle, !direct.on, runsPeerToPeer(c) else { return false }
         let name = SafeText.label(hello.device ?? "")
+        if var attempt = AttemptLog(id: hello.attempt, side: .host), let line = attempt.close(by: .host, reason: "direct-wireless-off") {
+            HostLog.shared.append(line)
+        }
         disconnectOverPeerToPeer(c, device: name.isEmpty ? nil : name)
         return true
     }
@@ -1551,8 +1561,9 @@ final class StreamServer {
                     if let hello, self.droppedForDirectWireless(connection, acceptedPeerToPeer: client.acceptedPeerToPeer, hello: hello) { return }
                     admit(hello)
                 }
-            case .failed:
+            case .failed(let error):
                 // Cancelled at once: a failed connection that is only forgotten keeps its socket.
+                if client.attemptEnd == nil { client.attemptEnd = (by: .network, reason: Self.attemptErrorReason(error)) }
                 connection.cancel()
                 self.unregister(id)
             case .cancelled:
@@ -1569,6 +1580,7 @@ final class StreamServer {
             let link = self.link(connection, path: path, onCable: client.onCable)
             guard link != client.link else { return }
             client.link = link
+            self.attemptLine(client, event: "route", details: self.attemptRouteDetails(client))
             self.onClientRouteChanged?(connection, link)
             self.directDevicesChanged()
         }
@@ -1639,7 +1651,8 @@ final class StreamServer {
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
-            case .failed:
+            case .failed(let error):
+                if client.attemptEnd == nil { client.attemptEnd = (by: .network, reason: Self.attemptErrorReason(error)) }
                 connection.cancel()
                 self.unregister(id)
             case .cancelled:
@@ -1656,6 +1669,7 @@ final class StreamServer {
                 guard link != client.link else { return }
                 client.link = link
                 client.linkMbps = self.linkSpeed(client, path: path)
+                self.attemptLine(client, event: "route", details: self.attemptRouteDetails(client))
                 self.onClientRouteChanged?(connection, link)
                 self.directDevicesChanged()
             }
@@ -1710,6 +1724,9 @@ final class StreamServer {
     /// whose connection the stream and the catalog share. A connection that was never registered
     /// closes with `closeWithGoodbye`. On `queue`.
     func goodbye(_ goodbye: Goodbye, to connection: NWConnection, within: TimeInterval = 0.25) {
+        if let client = clients[ObjectIdentifier(connection)] {
+            closeAttempt(client, by: .host, reason: AttemptLog.goodbyeReasonToken(goodbye.reason))
+        }
         Self.sayGoodbye(payload: Wire.encode(goodbye), on: connection, link: clients[ObjectIdentifier(connection)]?.weakLink, queue: queue, within: within)
     }
 
@@ -1732,6 +1749,7 @@ final class StreamServer {
             let data = StreamMessage(kind: .goodbye, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                      payload: Wire.encode(goodbye)).serialized()
             for client in clients.values where client.connection.state == .ready {
+                closeAttempt(client, by: .host, reason: AttemptLog.goodbyeReasonToken(goodbye.reason))
                 group.enter()
                 client.send(content: data, completion: .contentProcessed { _ in group.leave() })
             }
@@ -1818,6 +1836,9 @@ final class StreamServer {
         times.append(now)
         gateRefusals[source] = times
         logRefusal(DeviceGate.refusedLine(hello, endpoint: "\(c.endpoint)", floor: deviceFloor), source: source)
+        if var attempt = AttemptLog(id: hello?.attempt, side: .host), let line = attempt.close(by: .host, reason: "refused") {
+            HostLog.shared.append(line)
+        }
         let payload = testGoodbye ?? Wire.encode(DeviceGate.refusal(hello, floor: deviceFloor, macName: macName))
         let queue = queue
         if slowed {
@@ -1878,6 +1899,49 @@ final class StreamServer {
         }
     }
 
+    // MARK: Attempt correlation (AttemptLog)
+
+    /// The coarse route fields of an attempt line: no address, port, paired name, key or device name.
+    private func attemptRouteDetails(_ client: Client) -> [(String, String)] {
+        let door = client.route.isRemote ? "remote" : "home"
+        let origin = client.route.origin.rawValue
+        let link: String
+        if client.route.isRemote {
+            link = "remote"
+        } else if let l = client.link {
+            switch l {
+            case .wired: link = "wired"
+            case .ethernet: link = "ethernet"
+            case .wifi: link = "wifi"
+            case .direct: link = "direct"
+            }
+        } else {
+            link = "unknown"
+        }
+        return [("door", door), ("origin", origin), ("link", link), ("tls", client.encrypted ? "yes" : "no")]
+    }
+
+    /// One attempt milestone line for `client`, to the app's log only (`HostLog`, never stdout: the CLI's
+    /// output stays as it was). Nil before the device sent a valid UUID or after the attempt closed.
+    private func attemptLine(_ client: Client, event: String, details: [(String, String)] = [], once: Bool = false) {
+        guard var attempt = client.attempt else { return }
+        let line = attempt.line(event: event, details: details, once: once)
+        client.attempt = attempt
+        if let line { HostLog.shared.append(line) }
+    }
+
+    private func closeAttempt(_ client: Client, by: AttemptLog.Initiator, reason: String) {
+        guard var attempt = client.attempt else { return }
+        let line = attempt.close(by: by, reason: AttemptLog.token(reason) ?? "other")
+        client.attempt = attempt
+        if let line { HostLog.shared.append(line) }
+    }
+
+    private static func attemptErrorReason(_ error: NWError?) -> String {
+        if let error, case .posix(let code) = error { return AttemptLog.networkReason(code) }
+        return "connection-error"
+    }
+
     /// A device's hello, the first of its connection (after the gate, or in the receive loop): its
     /// name for the log until its stats name it, one line, and the callback. It never refuses: with
     /// the floor at "0" every device is served, and above it the gate has judged it already. On
@@ -1888,6 +1952,10 @@ final class StreamServer {
         let name = SafeText.label(hello.device ?? "")
         if client.device == nil, !name.isEmpty { client.device = name }
         print(DeviceGate.helloLine(hello, endpoint: "\(c.endpoint)"))
+        if let attempt = AttemptLog(id: hello.attempt, side: .host) {
+            client.attempt = attempt
+            attemptLine(client, event: "hello", details: attemptRouteDetails(client))
+        }
         // The Mac's sound goes only to a device that said it plays a codec this host makes.
         client.audioCodec = AudioCodec.choose(offered: hello.audio)
         client.soundRests = (hello.soundRests ?? 0) >= AudioRest.generation
@@ -1966,6 +2034,7 @@ final class StreamServer {
                ClipboardPolicy.imageStalls(busyFor: now - since, bytes: client.imageBytesInFlight + (client.pendingImage?.count ?? 0)) {
                 client.evicted = true
                 print("Client not taking a clipboard image for \(Int(now - since)) s, dropping: \(client.connection.endpoint)")
+                closeAttempt(client, by: .host, reason: "image-stall")
                 client.connection.cancel()
                 continue
             }
@@ -1974,6 +2043,7 @@ final class StreamServer {
                     client.evicted = true
                     print("Client silent for \(Int(silent)) s, dropping: \(client.connection.endpoint)")
                     client.endedByMac = .silent
+                    closeAttempt(client, by: .host, reason: "silent")
                     client.connection.cancel()   // its state handler forgets it
                     continue
                 }
@@ -1986,6 +2056,7 @@ final class StreamServer {
                     if ClipboardPolicy.dropsSilentWhileImage(silentFor: silent, connectedFor: now - client.connectedAt) {
                         client.evicted = true
                         print("Client silent for \(Int(silent)) s while a clipboard image was on its way, dropping: \(client.connection.endpoint)")
+                        closeAttempt(client, by: .host, reason: "silent")
                         client.connection.cancel()
                     }
                     continue
@@ -2081,6 +2152,16 @@ final class StreamServer {
         guard let client = clients.removeValue(forKey: id) else { return }
         heardLock.lock(); heardAt[id] = nil; inputAt[id] = nil; heardLock.unlock()
         pointerWatch?.clientLeft(id)
+        if let pending = client.attemptEnd {
+            closeAttempt(client, by: pending.by, reason: pending.reason)
+        } else if let byMac = client.endedByMac {
+            switch byMac {
+            case .silent: closeAttempt(client, by: .host, reason: "silent")
+            case .stalled: closeAttempt(client, by: .host, reason: "stalled")
+            case .cutOff: closeAttempt(client, by: .host, reason: "cut-off")
+            }
+        }
+        closeAttempt(client, by: .unknown, reason: "closed")
         print("Client left: \(client.connection.endpoint)")
         if let link = client.weakLink { print(link.summary) }
         let now = Date().timeIntervalSince1970
@@ -2497,7 +2578,12 @@ final class StreamServer {
             guard let data, let header = StreamMessage.parseHeader(data) else {
                 // EOF or a read error: the client closed (or was killed). Nothing else would notice
                 // while no frames are being sent, so cancel here; the state handler prints and forgets it.
-                if isComplete || error != nil { c.cancel() }
+                if isComplete || error != nil {
+                    if client.attemptEnd == nil {
+                        client.attemptEnd = error == nil ? (by: .device, reason: "closed") : (by: .unknown, reason: Self.attemptErrorReason(error))
+                    }
+                    c.cancel()
+                }
                 return
             }
             client.lastHeardAt = Date().timeIntervalSince1970
@@ -2509,6 +2595,7 @@ final class StreamServer {
             if header.payloadLength > cap {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(cap >> 20) MB).")
                 client.endedByMac = .cutOff
+                closeAttempt(client, by: .host, reason: "payload-too-large")
                 c.cancel()
                 return
             }
@@ -3290,6 +3377,7 @@ final class StreamServer {
         client.evicted = true
         print(Backlog.line(why, endpoint: "\(client.connection.endpoint)"))
         client.endedByMac = .stalled   // the darkening's drop (run 9 of PR #400): the Mac ended it, its link stuck
+        closeAttempt(client, by: .host, reason: "stalled")
         client.connection.cancel()   // its state handler removes it from `clients`
         return true
     }
@@ -3501,6 +3589,7 @@ final class StreamServer {
             client.homePacing.keyframeSent(bytes: data.count)
         }
         if isFrame {
+            attemptLine(client, event: "frame-sent", details: [("keyframe", isKeyframe ? "yes" : "no")], once: true)
             client.inflightFrames += 1
             if client.oldestUnackedFrameAt == nil { client.oldestUnackedFrameAt = now }
             lastFrameAt = ProcessInfo.processInfo.systemUptime
