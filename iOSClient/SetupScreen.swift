@@ -482,7 +482,7 @@ struct SetupScreen: View {
             })
         case .desktop:
             VStack(alignment: .leading, spacing: fit.tight || l.kind == .side ? 7 : l.short ? 9 : 12) {
-                cards(l, fit, [true, false].map { own in
+                cards(l, fit, [false, true].map { own in
                     Card(id: "\(own)", symbol: own ? .ownDesktop : .mac, words: desktopWords(own),
                          on: run.picks.ownDesktop == own) { pick { $0.ownDesktop = own } }
                 })
@@ -730,7 +730,7 @@ struct SetupScreen: View {
             case .touch: note(run.picks.touch, of: SetupCopy.touchOrder, size) { Text(SetupCopy.touch($0).line(whole: whole)) }
             case .keyboard: note(run.picks.keyboardByItself, of: [true, false], size) { Text(SetupCopy.keyboard(byItself: $0).line(whole: whole)) }
             case .sound: note(run.picks.muted, of: [false, true], size) { Text(SetupCopy.sound(muted: $0, device: device).line(whole: whole)) }
-            case .desktop: note(run.picks.ownDesktop, of: [true, false], size) { Text(desktopWords($0).line(whole: whole)) }
+            case .desktop: note(run.picks.ownDesktop, of: [false, true], size) { Text(desktopWords($0).line(whole: whole)) }
             case .icon:
                 if iconFailed {
                     Label(AppIconChoice.Copy.failed, systemImage: "exclamationmark.triangle.fill")
