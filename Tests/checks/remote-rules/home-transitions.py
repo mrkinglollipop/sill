@@ -4,6 +4,7 @@ The pure Swift remote-rules suite exercises the route and refusal decisions. The
 checks guard the iOS call sites where a window event or a deadline can bypass them.
 """
 from pathlib import Path
+import sys
 
 root = Path(__file__).resolve().parents[3] / "iOSClient"
 client = (root / "StreamClient.swift").read_text()
@@ -47,4 +48,14 @@ checks = {
 }
 for name, ok in checks.items():
     print(f"{'ok' if ok else 'FAIL'} {name}")
-raise SystemExit(0 if all(checks.values()) else 1)
+if not all(checks.values()):
+    raise SystemExit(1)
+
+# Execute the real transition bodies with deterministic queue/connection stand-ins, without a
+# simulator or a clock race. The checks above also ensure the native callers use these bodies.
+if len(sys.argv) == 2:
+    fixture = Path(__file__).with_suffix(".swift").read_text()
+    Path(sys.argv[1]).write_text(
+        fixture.replace("    // DEADLINE", "    " + deadline.rstrip())
+        .replace("    // RESET", "    " + reset.rstrip())
+    )

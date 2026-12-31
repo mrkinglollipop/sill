@@ -14,7 +14,9 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
-python3 "$here/home-transitions.py"
+python3 "$here/home-transitions.py" "$out/home-transitions.swift"
+swiftc "$out/home-transitions.swift" -o "$out/home-transitions"
+"$out/home-transitions"
 rm -f "$out/check"
 "$here/build.sh" "$root" "$out/check"
 [ -x "$out/check" ] || { echo "$name: did not compile" >&2; exit 1; }
