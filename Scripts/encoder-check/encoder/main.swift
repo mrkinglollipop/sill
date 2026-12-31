@@ -390,6 +390,62 @@ if !onlyE7 {
     }
 }
 
+// E9: Automatic Quality's `setAverage`: the running session is told its average once, before the next frame, and nothing else; no keyframe, no new
+// session; never more than it was made with; a session that replaces it inherits the adjusted average.
+if !onlyE7 {
+    FakeVT.reset()
+    let enc = makeEncoder(), session = FakeVT.lastSession
+    let capture = DispatchQueue(label: "capture.e9", qos: .userInteractive)
+    let blockLock = NSLock()
+    var blocked = false
+    enc.linkHasRoom = { _ in blockLock.withLock { !blocked } }
+    /// What `s` was told after its first encode call.
+    func later(_ s: Int) -> [(key: String, value: Int?, calls: Int)] {
+        FakeVT.lock.run { FakeVT.told.filter { $0.session == s && $0.calls > 0 }.map { ($0.key, $0.value, $0.calls) } }
+    }
+    feed(enc, count: 10, from: 0, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    expect(later(session).isEmpty, "told \(later(session)) with nothing asked")
+    enc.setAverage(400_000); enc.setAverage(400_000)
+    Thread.sleep(forTimeInterval: 0.02)
+    expect(later(session).isEmpty, "told before a frame came")
+    feed(enc, count: 10, from: 10, capture: capture)
+    enc.setAverage(5_000_000)
+    feed(enc, count: 5, from: 20, capture: capture)
+    enc.setAverage(400_000)
+    feed(enc, count: 5, from: 25, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    print("told while it ran: \(later(session).map { "\($0.key) \($0.value ?? -1) after \($0.calls)" }.joined(separator: ", "))")
+    expect(later(session).map(\.key).allSatisfy { $0 == "AverageBitRate" }, "told something else than the average")
+    expect(later(session).map { $0.value ?? -1 } == [400_000, 1_000_000, 400_000], "averages \(later(session).map { $0.value ?? -1 })")
+    // (A frame that finds the place taken may be replaced by the next: one fewer.)
+    let at = later(session).map(\.calls)
+    expect(at.count == 3 && zip(at, [10, 20, 25]).allSatisfy { ($1 - 2...$1).contains($0) }, "told after \(at) frames, not about 10, 20 and 25")
+    expect(FakeVT.callsOf(session).dropFirst().allSatisfy { !$0.forced }, "a keyframe was asked for")
+
+    // Motion stops while the link holds the encoder. No encoded delta is lost, and only the
+    // newest capture crosses when the link frees up. It uses the same prediction chain.
+    blockLock.withLock { blocked = true }
+    let n = FakeVT.callsOf(session).count
+    feed(enc, count: 6, from: 100, capture: capture)
+    expect(FakeVT.callsOf(session).count == n, "a capture reached the encoder while the link held it")
+    blockLock.withLock { blocked = false }
+    Thread.sleep(forTimeInterval: 0.08)
+    let last = FakeVT.callsOf(session).dropFirst(n)
+    expect(last.map(\.seq) == [105], "the hold encoded \(last.map(\.seq)), not the last capture alone")
+    expect(last.allSatisfy { !$0.forced }, "a pre-encode hold broke the reference chain")
+    // Another session takes over (here for the layers): made with the whole bit rate, told the average before its first frame.
+    enc.setLayers(true)
+    Thread.sleep(forTimeInterval: 0.1)
+    feed(enc, count: 10, from: 200, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    let next = FakeVT.lastSession
+    let averages = FakeVT.lock.run { FakeVT.told.filter { $0.session == next && $0.key == "AverageBitRate" } }
+    expect(next == session + 1, "no new session")
+    expect(averages.map { $0.value ?? -1 } == [1_000_000, 400_000] && averages.allSatisfy { $0.calls == 0 }, "the new session was told \(averages)")
+    withExtendedLifetime(enc) {}
+}
+
 // E7: a stream whose session settles in the slow state gets a new session in place
 // (EncoderSlowState; `HEVCEncoder.replacesSlowSessions`, or SILL_TEST_ENCODER_RECYCLE): made while
 // the old one goes on, taken at the next hand-over with a forced keyframe, the old one invalidated

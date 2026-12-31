@@ -39,8 +39,7 @@ struct CatalogHold {
     /// How long a device waits for its first picture before these go anyway: it asks for the Desktop on its first window
     /// list, so a picture is usually on its way a round trip and a second after it connected.
     static let pictureWait: Double = 3
-    /// The connection holds no more than this of what it was handed: control messages and the sound, no frame that waits
-    /// (`StreamServer.remoteIdleBytes`).
+    /// The connection holds no more than this of what it was handed: control messages and the sound rather than queued pictures.
     static let idleBytes = 16 * 1024
     /// How many of the strip's icons go at once behind the picture (about 100 KB).
     static let stripAtOnce = 16

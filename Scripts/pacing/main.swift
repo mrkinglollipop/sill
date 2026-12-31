@@ -316,6 +316,9 @@ frameTimer.setEventHandler {
         return
     }
     if stillSince != nil { stillSince = nil; print("Moving again") }
+    #if PACING_AWAY_SOURCE
+    guard server.awaySourceHasRoom() else { return }
+    #endif
     let (key, size) = encoder.next()
     if key { Stats.shared.bump("hx.key") }
     Stats.shared.bump("cap.complete")

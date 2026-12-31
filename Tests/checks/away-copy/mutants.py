@@ -24,8 +24,8 @@ MUTANTS = {
     "AC14 the running footnote names the away quality as home": [("let home = whole(title(a.homeBitrate, a.homeCaptureScale))", "let home = whole(title(a.awayBitrate, a.awayCaptureScale))")],
     "AC16 the footnote's qualities that may wrap": [("let home = whole(title(a.homeBitrate, a.homeCaptureScale))", "let home = title(a.homeBitrate, a.homeCaptureScale)")],
     "AC15 titles that may wrap": [('text.replacingOccurrences(of: " ", with: "\\u{00A0}")', "text")],
-    # High Frame Rate Away (#561): 60 fps offered first where this device's own switch made the stream fast.
-    "AC18 a lower quality offered although the switch made it fast": [("        if let fps = rateFromSwitch {\n", "        if let fps = rateFromSwitch, link.suggestedBitrate == nil {\n")],
+    # High Frame Rate Away: preserve frame rate when the Mac has a lower quality to offer.
+    "AC18 lower quality is skipped when the switch made it fast": [("        if let s = suggestion(link) {\n", "        if rateFromSwitch == nil, let s = suggestion(link) {\n")],
     "AC19 60 fps offered while a device at home is connected": [("        if let a = away, a.thisConnectionAway, !a.awayRunning {\n            return Callout(", "        if let a = away, a.thisConnectionAway, !a.awayRunning, rateFromSwitch == nil {\n            return Callout(")],
     "AC20 the button changes the Mac's Frame Rate": [('spoken: String(localized: "Use 60 frames per second"), change: nil)', 'spoken: String(localized: "Use 60 frames per second"), change: HostSettingsChange(maxFPS: 60))')],
     "AC21 the stream's line names the quality": [("            let what = button.change == nil ? rateFromSwitch.map { String(localized: \"\\($0) fps\") } : nil\n", "            let what: String? = nil\n")],
