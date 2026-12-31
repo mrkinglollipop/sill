@@ -395,9 +395,10 @@ extension StreamClient {
     func awaitFirstList(_ c: NWConnection) {
         firstListDeadline?.cancel()
         let deadline = DispatchWorkItem { [weak self] in
-            guard let self, self.connection === c, !self.connected else { return }
-            self.connectionLost(c, end: .noWindowList)
-            c.cancel()
+            self?.resolveHomeDialDeadline(c) { client in
+                client.connectionLost(c, end: .noWindowList)
+                c.cancel()
+            }
         }
         firstListDeadline = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + RemoteDialPolicy.firstListDeadline, execute: deadline)

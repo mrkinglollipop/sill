@@ -910,7 +910,10 @@ extension StreamClient {
     @discardableResult
     func noteHomeDialFailure(timedOut: Bool = false, error: NWError? = nil, end: RemoteDialPolicy.End? = nil,
                              ready: Bool = false) -> Bool {
-        guard var r = reconnect, let id = r.macID ?? session?.macID, let mac = savedMac(id) else { return false }
+        // A window can reset the row while its dial is still in flight. Its end must not undo
+        // that reset: a new dial cannot start until the old connection is cleared.
+        guard var r = reconnect, r.rowDials > 0,
+              let id = r.macID ?? session?.macID, let mac = savedMac(id) else { return false }
         let eligible = DiscoveryPolicy.remoteFallbackEligible(
             saved: true, pinned: mac.fingerprintData != nil, remoteAllowed: r.remoteAllowed,
             hasAddress: SavedMacs.hasAddress(mac, now: Date().timeIntervalSince1970),
@@ -1050,9 +1053,7 @@ extension StreamClient {
                 let listing = mac.direct ? directSince[mac.name] : sightings.since[mac.name]
                 if r.rowListing != listing {
                     r.rowListing = listing
-                    r.rowDials = 0
-                    r.lastRowDialAt = nil
-                    r.rowUnresponsive = false
+                    r.restartHomeAttempts()
                 }
                 var homeDue = false
                 // A listed saved Remote Access Mac whose row failed without an answer: try Remote
