@@ -194,8 +194,8 @@ enum SettingsMenus {
         case awayFromHome
         /// High Frame Rate Away: this device's, right under it (#561).
         case highFrameRateAway
-        /// This device's name.
-        case name, keepInBackground
+        /// This device's name, then the Mac a cold launch opens to by itself (Default Computer).
+        case name, defaultComputer, keepInBackground
         /// Live Activities (LiveActivities; Noah, 2026-12-26): the switch, and under it each kind with its tick.
         case liveActivities
         case unlock
@@ -256,7 +256,7 @@ enum SettingsMenus {
         case .pencil: return [.pencil]
         case .files: return [.sendFiles, .getFiles, .syncFolder]
         case .recording: return [.recording]
-        case .connection: return [.connectionTest, .directWireless, .sillHostNote, .awayFromHome, .highFrameRateAway, .name, .keepInBackground, .liveActivities, .unlock]
+        case .connection: return [.connectionTest, .directWireless, .sillHostNote, .awayFromHome, .highFrameRateAway, .name, .defaultComputer, .keepInBackground, .liveActivities, .unlock]
         case .look: return [.appIcon, .cameraCorner, .hingeDown, .language]
         case .about: return [.tour, .tips, .thanks]
         }
@@ -346,6 +346,8 @@ enum SettingsMenus {
         var syncNotices = false, syncOwnNotices = false
         /// Pair This ‹device›…, while it is not paired.
         var pairsHere = false
+        /// At least one saved Mac (Default Computer).
+        var savedMacs = false
 
         init() {}
     }
@@ -366,6 +368,7 @@ enum SettingsMenus {
              .pinch, .textFields, .suggestions, .keyRow, .rowKeys, .keys, .gameController, .recording,
              .name, .keepInBackground, .tour, .thanks, .statsForNerds, .hideAa:
             return true
+        case .defaultComputer: return h.savedMacs
         case .evenMotion: return h.fastScreen
         case .largerPicture: return h.largerPicture
         case .pictureInPicture: return h.pictureInPicture
@@ -517,6 +520,7 @@ enum SettingsMenus {
             add(String(localized: "direct wireless"), h.macSettings && h.directWireless)
             add(String(localized: "away from home"), h.macSettings && h.awayFromHome)
             add(String(localized: "this \(device)’s name"))
+            add(String(localized: "the default computer"), h.savedMacs)
             add(String(localized: "the background"))
             add(String(localized: "Live Activities"), h.liveActivities)
             add(String(localized: "Unlock"), h.unlock)
@@ -587,6 +591,7 @@ enum SettingsMenus {
         case "tips": return .tips
         case "thanks": return .thanks
         case "name": return .name
+        case "default": return .defaultComputer
         case "gamepad": return .gameController
         case "mic": return .microphone
         case "unlock": return .unlock
@@ -608,7 +613,7 @@ enum SettingsMenus {
     static let anchorKeys = ["gestures", "sound", "mute", "reverse", "follow", "touch", "speed", "commands", "hold", "textfields", "typing",
                              "clipboard", "clipboardgroup", "pinch", "pip", "holddrag", "fullscreen", "vdesk", "hdr", "fill", "start", "bring", "keys", "keyrow", "shake", "laptop", "dictation",
                              "camera", "cameracorner", "hinge", "aa", "language", "appicon", "recording", "pencil", "files", "getfiles", "sync", "tips", "thanks",
-                             "name", "gamepad", "mic", "unlock", "background", "live", "direct", "test", "away", "awayrate", "smoothing", "evenmotion", "tour",
+                             "name", "default", "gamepad", "mic", "unlock", "background", "live", "direct", "test", "away", "awayrate", "smoothing", "evenmotion", "tour",
                              "setup", "stats"]
 
     /// DEBUG `-SillSettingsPage <page>` (a Page's raw value): Settings opens on that page, for a harness photo; else the

@@ -71,6 +71,7 @@ struct ContentView: View {
             client.startBrowsing()               // with the setup on screen: once it lets it (SetupMemory.holdsSearch)
             client.startRemote()                 // saved Macs without a key are cleared; DEBUG pairing arguments
             client.takeQuickOpens()              // the Control Center button's, one from before this window was there included
+            client.startDefaultLaunchIfNeeded(setupShows: setup.shows)
             #if DEBUG
             client.connectFromLaunchArgument()   // -SillConnect host:port, for the off-Bonjour test hosts
             client.quickOpenFromLaunchArgument() // -SillQuickOpen <Mac ID>|first,<what>
@@ -85,6 +86,7 @@ struct ContentView: View {
             #endif
         }
         .onChange(of: setup.holdsSearch) { _, holds in if !holds { client.startBrowsing() } }
+        .onChange(of: setup.shows) { _, shows in if !shows { client.startDefaultLaunchIfNeeded(setupShows: false) } }
         // sill://pair from the Camera, Messages or `xcrun simctl openurl`: a confirmation first. The setup on screen gives way
         // to whatever came, and shows at the next opening (SetupPolicy.gaveWay).
         .onOpenURL {
@@ -1879,6 +1881,10 @@ struct ConnectScreen: View {
     }
 
     @ViewBuilder private func rows(_ layout: ConnectLayout) -> some View {
+        if let opening = client.defaultOpening {
+            DefaultOpeningBanner(opening: opening, stop: { client.stopDefaultLaunch() })
+        }
+
         Text(client.status)
             .font(.system(size: 13))
             .foregroundStyle(Palette.muted)
@@ -2017,6 +2023,11 @@ struct ConnectScreen: View {
             }
             // Only a saved Mac's record can take one, and the card needs the record to name it.
             if client.savedMac(id) != nil {
+                let isDefault = client.defaultMacID == id
+                Button { client.setDefaultMac(DefaultMacPolicy.choosing(id, default: client.defaultMacID)) } label: {
+                    Label(isDefault ? DefaultMacPolicy.Copy.selectedMenu : DefaultMacPolicy.Copy.setMenu,
+                          systemImage: isDefault ? "checkmark.circle.fill" : "desktopcomputer")
+                }
                 Button { unfoldAddress(id) } label: { Label("Add an Address…", systemImage: "plus.circle") }
             }
             let currentGroup = ConnectionList.cleanGroup(client.macGroups[id])
@@ -2171,6 +2182,7 @@ struct ConnectScreen: View {
     }
 
     private func unfold() {
+        client.endDefaultLaunch()
         client.cancelHomeAsk()      // a tap's ask still waiting for its answer: Add a Mac is another way
         client.pairing = .idle
         typed = !scannerUsable
@@ -2436,6 +2448,63 @@ struct VersionLine: View {
         print("details for support, copied:\n\(details)")
         #endif
         StreamClient.copyFromSill(details)
+    }
+}
+
+/// The connect screen's line for a cold launch's Default Computer opening (DefaultMacPolicy): which Mac is being
+/// opened, whether it could be reached and is still trying quietly, and Stop, which ends it and leaves the list.
+struct DefaultOpeningBanner: View {
+    let opening: DefaultMacPolicy.Attempt
+    let stop: () -> Void
+
+    private var failed: Bool { opening.phase == .unreachable }
+    private var stillTrying: Bool { DefaultMacPolicy.stillTrying(opening) }
+    private var title: String {
+        failed ? DefaultMacPolicy.Copy.unreachable(name: opening.name, stillTrying: stillTrying)
+               : DefaultMacPolicy.Copy.opening(name: opening.name)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Group {
+                if failed {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Palette.muted)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Palette.accent)
+                }
+            }
+            .frame(width: 20)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(DefaultMacPolicy.Copy.note(failed: failed, stillTrying: stillTrying))
+                    .font(.system(size: 13))
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(action: stop) {
+                Text(DefaultMacPolicy.Copy.stop)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Palette.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(DefaultMacPolicy.Copy.stopLabel(name: opening.name))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.control))
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
     }
 }
 

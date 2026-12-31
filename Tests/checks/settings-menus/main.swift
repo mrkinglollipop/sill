@@ -60,7 +60,7 @@ let expected: [Page: [Row]] = [
     .pencil: [.pencil],
     .files: [.sendFiles, .getFiles, .syncFolder],
     .recording: [.recording],
-    .connection: [.connectionTest, .directWireless, .sillHostNote, .awayFromHome, .highFrameRateAway, .name, .keepInBackground, .liveActivities, .unlock],
+    .connection: [.connectionTest, .directWireless, .sillHostNote, .awayFromHome, .highFrameRateAway, .name, .defaultComputer, .keepInBackground, .liveActivities, .unlock],
     .look: [.appIcon, .cameraCorner, .hingeDown, .language],
     .about: [.tour, .tips, .thanks],
 ]
@@ -141,6 +141,7 @@ all.microphone = true; all.iPad = true; all.pencilRowsUnder = true; all.pictureI
 all.hideThumbnails = true; all.arrowKeys = true; all.macKeyCommands = true; all.touchMode = true; all.clipboard = true
 all.sendFiles = true; all.getFiles = true; all.syncFolder = true; all.camera = true; all.unlock = true; all.liveActivities = true; all.fullScreen = true
 all.appIcon = true; all.duo = true; all.laptopKeyboard = true; all.aroundCamera = true; all.fastScreen = true; all.language = true; all.tips = true
+all.savedMacs = true
 check("everything: every row shows but the line while loading", Row.allCases.allSatisfy { M.shows($0, all) == ($0 != .macStatus) })
 
 // An iPhone on a new Mac: no Pencil, no Look but the icon, no Mac key commands.
@@ -200,7 +201,9 @@ check("the same with neither: no heading over nothing", M.content(.sound, noMic)
 check("one of them alone, under the heading", M.content(.sound, { var h = noMic; h.camera = true; return h }()).device == [.deviceHeading, .camera]
       && M.content(.sound, { var h = noMic; h.microphone = true; return h }()).device == [.deviceHeading, .microphone])
 check("Connection: the Mac's, This iPad, High Frame Rate Away, the name, the background, Unlock", M.content(.connection, all).mac
-      == [.connectionTest, .problem, .directWireless, .sillHostNote, .awayFromHome] && M.content(.connection, all).device == [.deviceHeading, .highFrameRateAway, .name, .keepInBackground, .liveActivities, .unlock])
+      == [.connectionTest, .problem, .directWireless, .sillHostNote, .awayFromHome] && M.content(.connection, all).device == [.deviceHeading, .highFrameRateAway, .name, .defaultComputer, .keepInBackground, .liveActivities, .unlock])
+check("Default Computer shows only with a saved Mac, under this device's name", M.shows(.defaultComputer, all) && !M.shows(.defaultComputer, { var h = all; h.savedMacs = false; return h }())
+      && M.content(.connection, all).device.firstIndex(of: .defaultComputer)! == M.content(.connection, all).device.firstIndex(of: .name)! + 1)
 check("High Frame Rate Away: only where the screen shows more than 60 fps", !M.shows(.highFrameRateAway, phone)
       && !M.content(.connection, phone).device.contains(.highFrameRateAway) && M.shows(.highFrameRateAway, all))
 // MARK: - Two pages side by side (Noah, 2026-12-25)
@@ -292,7 +295,7 @@ check("Files: sending alone, getting alone", M.summary(.files, { var h = noFiles
 check("Recording", M.summary(.recording, all, device: "iPad") == "Start Recording, its sound"
       && M.summary(.recording, { var h = all; h.macHasSound = false; return h }(), device: "iPad") == "Start Recording")
 check("Connection and Security", M.summary(.connection, all, device: "iPhone")
-      == "A connection test, direct wireless, away from home, this iPhone’s name, the background, Live Activities, Unlock")
+      == "A connection test, direct wireless, away from home, this iPhone’s name, the default computer, the background, Live Activities, Unlock")
 check("Connection and Security, an older Mac and no Unlock", M.summary(.connection, { var h = older; h.unlock = false; return h }(), device: "iPad")
       == "A connection test, this iPad’s name, the background, Live Activities")
 check("Look", M.summary(.look, all, device: "iPhone") == "App Icon, Around the Camera, turning sideways, language" && M.summary(.look, phone, device: "iPhone") == "App Icon"

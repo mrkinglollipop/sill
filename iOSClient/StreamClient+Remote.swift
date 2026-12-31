@@ -275,6 +275,7 @@ extension StreamClient {
         pruneSavedPreviews()
         guard !savedMacsSeeded else { return }
         let kept = Set(savedMacs.map(\.macID))
+        if let id = defaultMacID, !kept.contains(id) { setDefaultMac(nil) }
         for macID in macGroups.keys where !kept.contains(macID) { setGroup(nil, for: macID) }
         storeNicknames(MacTitles.pruned(macNicknames, saved: kept))
         UnlockPasswordStore.keepOnly(savedMacs: kept)       // a Mac no longer saved keeps no password
@@ -294,6 +295,7 @@ extension StreamClient {
         setNickname(nil, for: macID)
         storeFavorites(FavoriteApps.moving(from: macID, to: nil, in: favoriteApps))
         removePreview(for: macID)
+        defaultMacForgotten(macID)
         UnlockPasswordStore.remove(macID: macID)            // its password for the lock screen goes too
         persistSavedMacs()
         status = String(localized: "Forgot \(name). It still lists this \(Self.deviceWord) until you remove it in Sill’s Settings on the Mac.")
@@ -311,6 +313,7 @@ extension StreamClient {
     func carryGroup(from old: String, to new: String) {
         storeGroups(ConnectionList.carryingGroup(from: old, to: new, in: macGroups))
         storeNicknames(MacTitles.carrying(from: old, to: new, in: macNicknames))
+        defaultMacCarried(from: old, to: new)
         storeFavorites(FavoriteApps.moving(from: old, to: new, in: favoriteApps))
     }
 
@@ -1039,6 +1042,7 @@ extension StreamClient {
     /// the VPN path.
     func connectRemotely(_ macID: String) {
         endQuickOpen()
+        endDefaultLaunch()
         reconnect = nil
         dialSaved(macID, why: .connectRemotely)
     }
@@ -1136,6 +1140,7 @@ extension StreamClient {
         if QuickOpen.isLink(url) { quickOpen(link: url); return }
         switch PairLink.parse(url.absoluteString) {
         case .success(let link):
+            endDefaultLaunch(cancelDial: !connected)
             pendingLink = link
             #if DEBUG
             print("remote: a link to pair with \(link.name) is waiting for the confirmation")
