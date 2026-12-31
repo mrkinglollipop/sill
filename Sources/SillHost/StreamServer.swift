@@ -1233,9 +1233,8 @@ final class StreamServer {
 
     /// On `queue`: a replacement could not be bound, or failed once bound. Refused on its old port,
     /// it takes any port. Refused there too, the listener has failed and the existing rule applies
-    /// (the app shows it and keeps running; the CLI exits). It never goes back to the old flag: the
-    /// listener runs what the setting says, or has visibly failed. `peerToPeer` takes the wanted
-    /// value, so the next change either way replaces the dead listener: a toggle is also a retry.
+    /// (the app shows it and keeps running; the CLI exits). A DNS registration failure skips the
+    /// port fallback and takes the normal retry path, which can suppress peer-to-peer.
     /// Failed while turning it off, the devices on peer-to-peer Wi-Fi are still disconnected (the
     /// app keeps running): off means no AWDL, listener or not.
     private func replacementFailed(_ e: NWError, swap n: Int) {
@@ -1322,14 +1321,14 @@ final class StreamServer {
         startRefresh(.removed)
     }
 
-    /// On `queue`: the listener failed, and its registration with it. ListenerRetry tries it again; a
-    /// series of tries under way stops.
+    /// On `queue`: a listener that is no longer current cannot contribute a registration or a probe.
     private func invalidateRegistration() {
         announcingReplacement = false
         portLock.lock(); registeredName = nil; portLock.unlock()
         peerProbeItem?.cancel(); peerProbeItem = nil
     }
 
+    /// A failed listener ends the refresh series; ListenerRetry takes over.
     private func registrationGone() {
         invalidateRegistration()
         refreshItem?.cancel(); refreshItem = nil
