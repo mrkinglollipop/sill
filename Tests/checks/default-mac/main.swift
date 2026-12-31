@@ -140,9 +140,9 @@ check("a widget's link wins over the default", text(6, "iOSClient/StreamClient+Q
 check("a pairing link wins over the default", text(7, "iOSClient/StreamClient+Remote.swift").contains("endDefaultLaunch(cancelDial: !connected)"))
 check("the connect screen shows the banner with Stop", content.contains("DefaultOpeningBanner(opening: opening, stop: { client.stopDefaultLaunch() })"))
 check("the Mac's touch-and-hold menu sets or clears the default", content.contains("Label(isDefault ? DefaultMacPolicy.Copy.selectedMenu : DefaultMacPolicy.Copy.setMenu"))
-check("Settings has the default computer row and menu", menus.contains("case defaultComputer") && panel.contains("defaultComputerControl") && panel.contains("client.setDefaultMac"))
+check("Settings has the default computer row and menu", menus.contains("case name, defaultComputer") && panel.contains("defaultComputerControl") && panel.contains("client.setDefaultMac"))
 check("the default is kept on the device only", client.contains("SavedLists.defaultMac.store(next, from: self)"))
-check("a forgotten Mac is no longer the default", stream.contains("defaultMacForgotten(macID)"))
+check("a forgotten Mac is no longer the default", text(7, "iOSClient/StreamClient+Remote.swift").contains("defaultMacForgotten(macID)"))
 
 if failed > 0 { print("\(failed) failed, \(passed) passed"); exit(1) }
 print("default-mac: \(passed) checks pass")
