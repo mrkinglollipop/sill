@@ -49,7 +49,7 @@ host_files+=(NativeTouchPolicy TouchscreenReports CaptureScale)
 host_files+=(FilterLog FilterSigns)
 # Why a device's input goes nowhere (#730) is LostInput's, which NativeTouchPolicy names.
 host_files+=(LostInput)
-host_files+=(DevicePace)
+host_files+=(DevicePace AutoBitrate)
 # When silence rests (AudioPipeline and StreamServer, 2026-12-23) is AudioQuiet's; a side before it lacks the file.
 host_files+=(AudioQuiet)
 # How long a sound start is waited for (AudioPipeline's AudioStart, #706) is AnswerWithin's.
@@ -119,8 +119,11 @@ side() {
     # lines compile under LINK_JUDGE (summarize.py reads the new build's). One with the sound's files
     # compiles them under SILL_AUDIO.
     local defines="" settings=""
+    if grep -q 'func awaySourceHasRoom' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines='.define("PACING_AWAY_SOURCE")'
+    fi
     if ! grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?' "$pkg/Sources/Harness/StreamServer.swift"; then
-        defines='.define("PACING_SERVE_BEFORE_HOME_PAIRING")'
+        defines="${defines:+$defines, }.define(\"PACING_SERVE_BEFORE_HOME_PAIRING\")"
     fi
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"

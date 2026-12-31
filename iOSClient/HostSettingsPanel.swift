@@ -1423,7 +1423,7 @@ struct HostSettingsPanel: View {
             // The link cannot carry the quality (the Mac's own judgement, docs/remote-bundle-plan.md
             // §6.7): what it recommends, with a button that picks it. From an older Mac, which
             // judges nothing, the round-trip test away from home as before.
-            // A stream made fast by High Frame Rate Away: 60 fps first, this device's own switch, before a lower quality.
+            // A stream made fast by High Frame Rate Away: 60 fps only if there's no lower quality to try.
             if let callout = AwayCopy.callout(link: state.link, away: state.away, mac: mac, rateFromSwitch: client.rateFromSwitch) {
                 Callout(text: callout.text, button: callout.button.map { b in
                     Callout.Action(title: b.title, spoken: b.spoken) {

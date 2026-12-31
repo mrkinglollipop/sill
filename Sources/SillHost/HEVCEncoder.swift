@@ -131,6 +131,10 @@ final class HEVCEncoder {
     private var slowState: EncoderSlowState?
     /// A new session, made and prepared, that the next frame handed over goes into.
     private var replacement: VTCompressionSession?
+    private var average: Int       // under lock
+    private var averageTold: Int   // encodeQueue alone
+    private var averageRefusal: OSStatus?   // under lock
+    var onAverageRefused: ((OSStatus) -> Void)?
 
     private let encodeQueue = DispatchQueue(label: "sill.encode", qos: .userInteractive)
     /// The watchdog must not share `encodeQueue`: when VideoToolbox hangs, it hangs *inside*
@@ -164,6 +168,8 @@ final class HEVCEncoder {
         self.quiet = quiet
         self.fps = fps
         self.bitrate = bitrate
+        average = bitrate
+        averageTold = bitrate
         self.prioritizeSpeed = prioritizeSpeed
         self.hdr = hdr
         self.room = room
@@ -386,24 +392,83 @@ final class HEVCEncoder {
     /// Every connected device says it takes no picture now (the server's `pictureRests`): a captured frame is kept as the
     /// last one, for the keyframe the first device back asks for, and none is encoded. Set before the first frame.
     var rests: (() -> Bool)?
+    /// Set before the first frame. A home-only stream always returns true.
+    var linkHasRoom: ((_ countWithheld: Bool) -> Bool)?
+    private var deferredForLink: Frame?    // under lock
+    private var linkRetryArmed = false    // under lock
 
     /// Capture queue. Returns at once.
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         let resting = rests?() == true
+        let blocked = !resting && linkHasRoom?(true) == false
         lock.lock()
         let now = CACurrentMediaTime()
         // A session's first frame always goes in: it brings the parameter sets.
-        if resting, !mailbox.dead, lastFrame != nil {
+        if (resting || blocked), !mailbox.dead, lastFrame != nil {
             lastFrame = pixelBuffer
             lastFrameAt = now
+            deferredForLink = resting ? nil : Frame(buffer: pixelBuffer, pts: pts)
+            if blocked { retryLinkLocked() }
             lock.unlock()
-            bump("enc.rest")
+            bump(resting ? "enc.rest" : "enc.linkHold")
             return
         }
+        deferredForLink = nil
         if !mailbox.dead { slowState?.captured(at: now) }
         let admission = admitLocked(Frame(buffer: pixelBuffer, pts: pts), now: now)
         lock.unlock()
         count(admission)
+    }
+
+    /// Keep only the last capture while the away link cannot yet take another delta. This
+    /// retry matters when the capture goes still before the link drains.
+    private func retryDeferredLinkFrame() {
+        let resting = rests?() == true
+        let blocked = !resting && linkHasRoom?(false) == false
+        lock.lock()
+        linkRetryArmed = false
+        guard let frame = deferredForLink, !mailbox.dead, !resting else {
+            deferredForLink = nil
+            lock.unlock()
+            return
+        }
+        if blocked {
+            retryLinkLocked()
+            lock.unlock()
+            return
+        }
+        deferredForLink = nil
+        let now = CACurrentMediaTime()
+        slowState?.captured(at: now)
+        let admission = admitLocked(frame, now: now)
+        lock.unlock()
+        count(admission)
+    }
+
+    private func retryLinkLocked() {
+        guard !linkRetryArmed else { return }
+        linkRetryArmed = true
+        watchdogQueue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.retryDeferredLinkFrame() }
+    }
+
+    /// The running average can change without rebuilding the session; its peak limit stays put
+    /// (changing DataRateLimits live can make that limit irreversible in VideoToolbox).
+    var averageCeiling: Int { bitrate }
+    var averageError: OSStatus? { lock.withLock { averageRefusal } }
+
+    func setAverage(_ bits: Int) {
+        lock.withLock { average = min(bitrate, max(1, bits)) }
+    }
+
+    /// On encodeQueue, after any session replacement and before handing over the next frame.
+    private func tellAverage(_ session: VTCompressionSession, _ bits: Int) {
+        guard bits != averageTold else { return }
+        averageTold = bits
+        let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFNumber)
+        if status != noErr {
+            lock.withLock { averageRefusal = status }
+            onAverageRefused?(status)
+        }
     }
 
     private typealias Admission = EncoderMailbox<Frame>.Admission
@@ -447,6 +512,7 @@ final class HEVCEncoder {
         guard var session else { return }
         lock.lock()
         let now = CACurrentMediaTime()
+        let bits = average
         let handOver = mailbox.handOver(id, pts: frame.pts, now: now)
         // A new session is waiting (the slow state): this frame goes into it. The old one holds no
         // frame now, since this one was let in only once the last came back.
@@ -456,6 +522,7 @@ final class HEVCEncoder {
             retired = session
             session = next
             self.session = next
+            averageTold = bitrate
             slowState?.swapped(at: now)
         }
         lock.unlock()
@@ -473,6 +540,7 @@ final class HEVCEncoder {
             VTCompressionSessionCompleteFrames(retired, untilPresentationTimeStamp: .invalid)
             Self.retire(retired)
         }
+        tellAverage(session, bits)
         if handOver.ptsFixed { bump("enc.ptsFixed") }
         // A new session starts with a keyframe anyway; forcing it keeps the retry below for it.
         let forced = handOver.keyframe || retired != nil
