@@ -68,7 +68,7 @@ check(AttemptLog.networkReason(54) == "posix-54" && AttemptLog.token(AttemptLog.
 
 // The Hello's additive field and an older reader
 struct OldHello: Codable, Equatable {
-    var appVersion: String?, build: String?, protocol: Int?, device: String?
+    var appVersion: String?, build: String?, `protocol`: Int?, device: String?
 }
 var hello = Hello(appVersion: "1.0", build: "42", protocol: 1, device: "iPad")
 hello.attempt = id
