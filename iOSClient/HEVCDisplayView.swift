@@ -652,7 +652,11 @@ final class HEVCDisplayView: UIView {
         if let ownRenderer, !hdr.isOn {
             clock.came(at: arrived, own: true, stamp: stamp, turn: turn)
             switch ownRenderer.decode(sample, isKeyframe: isKeyframe, arrived: arrived, at: turn?.at) {
-            case .wait: if !feedsSystem { waitedCount += 1 }
+            case .wait:
+                if !feedsSystem {
+                    waitedCount += 1
+                    back = false      // the only renderer refused the keyframe: keep waiting
+                }
             case .restart: back = true
             case .decode: break
             }
@@ -663,7 +667,7 @@ final class HEVCDisplayView: UIView {
             if let timer = decodeTimer, !timer.decode(sample, arrived: arrived) { decodeTimer = nil }
         }
         guard feedsSystem else {
-            if resuming { decoder.keyframeEnqueued() }
+            if back, resuming { decoder.keyframeEnqueued() }
             if back { onPictureBack?() }
             return
         }
