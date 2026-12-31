@@ -1938,7 +1938,7 @@ final class StreamServer {
     }
 
     private static func attemptErrorReason(_ error: NWError?) -> String {
-        if let error, case .posix(let code) = error { return AttemptLog.networkReason(code) }
+        if let error, case .posix(let code) = error { return AttemptLog.networkReason(code.rawValue) }
         return "connection-error"
     }
 
