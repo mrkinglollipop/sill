@@ -1281,12 +1281,24 @@ final class StreamClient: ObservableObject {
     /// Kind 22 decoded on the network queue but not yet published on main. A deadline must not
     /// mistake it for silence during that handoff. Stored by connection so an old dial cannot
     /// supply the new one's reason.
-    private let pendingGoodbyeLock = NSLock()
+    private let pendingEndLock = NSLock()
     private var pendingGoodbyes: [ObjectIdentifier: Goodbye] = [:]
+    private var pendingPinRefusals: [ObjectIdentifier: (StreamClient) -> Void] = [:]
 
     private func takePendingGoodbye(from c: NWConnection) -> Goodbye? {
-        pendingGoodbyeLock.lock(); defer { pendingGoodbyeLock.unlock() }
+        pendingEndLock.lock(); defer { pendingEndLock.unlock() }
         return pendingGoodbyes.removeValue(forKey: ObjectIdentifier(c))
+    }
+
+    /// Consume the verify callback's decision on main, before a deadline can replace its connection.
+    @discardableResult
+    private func finishPendingPinRefusal(from c: NWConnection) -> Bool {
+        pendingEndLock.lock()
+        let refusal = pendingPinRefusals.removeValue(forKey: ObjectIdentifier(c))
+        pendingEndLock.unlock()
+        guard connection === c, !connected, let refusal else { return false }
+        refusal(self)
+        return true
     }
     /// The Mac's own words from the goodbye that ended the last session, when it was a notice
     /// ("update", or a reason this build does not know): the connect screen's status line
@@ -3078,15 +3090,21 @@ final class StreamClient: ObservableObject {
             #if DEBUG
             print("home: this device's pin refused the key that answered as \(name) (-9808)")
             #endif
-            DispatchQueue.main.async {
-                guard self.connection === c, !self.connected else { return }
+            // Verification runs on the network queue. Record the refusal now: a deadline's
+            // main-queue block can already be posted and beat this callback to main.
+            self.pendingEndLock.lock()
+            self.pendingPinRefusals[ObjectIdentifier(c)] = { client in
                 if let fallback {
-                    self.dialUnconstrained(after: c, fallback, name: name, macID: macID, trust: trust, row: row, why: "met another key (-9808)")
+                    client.dialUnconstrained(after: c, fallback, name: name, macID: macID, trust: trust, row: row, why: "met another key (-9808)")
                     return
                 }
-                self.connectionLost(c, error: .tls(DiscoveryPolicy.pinRefused))
+                client.closeAttempt(for: c, by: .network, reason: "tls")
+                // Apply the refusal in this turn, not after a competing deadline or close.
+                client.endSession(error: .tls(DiscoveryPolicy.pinRefused))
                 c.cancel()
             }
+            self.pendingEndLock.unlock()
+            DispatchQueue.main.async { self.finishPendingPinRefusal(from: c) }
         }) else { return false }
         // One connection at a time. A tap on the connect screen racing the reconnect timer used to
         // open two: both then read from whichever `connection` pointed at, interleaving headers
@@ -5087,6 +5105,7 @@ final class StreamClient: ObservableObject {
                     c.cancel()
                     return
                 }
+                if self.finishPendingPinRefusal(from: c) { return }
                 switch c.state {
                 case .failed(let error):
                     self.connectionLost(c, error: error)
@@ -5111,6 +5130,7 @@ final class StreamClient: ObservableObject {
         // the move that carries the session on: SessionLink.release ends fences only.)
         if let released = link.release(c) { fenceEnded(c, released, why: "the direct connection closed") }
         DispatchQueue.main.async {
+            if self.finishPendingPinRefusal(from: c) { return }
             if let error {
                 self.closeAttempt(for: c, by: .network, reason: Self.attemptErrorReason(error))
             } else {
@@ -6650,9 +6670,9 @@ final class StreamClient: ObservableObject {
             // (GoodbyePolicy, when the connection ends). One that does not decode is a reason this
             // build does not know: its own words, and no reconnect.
             let goodbye = Wire.decode(Goodbye.self, from: data) ?? Goodbye(reason: "")
-            pendingGoodbyeLock.lock()
+            pendingEndLock.lock()
             pendingGoodbyes[ObjectIdentifier(c)] = goodbye
-            pendingGoodbyeLock.unlock()
+            pendingEndLock.unlock()
             closeAttempt(for: c, by: .host, reason: AttemptLog.goodbyeReasonToken(goodbye.reason))
             DispatchQueue.main.async {
                 let pending = self.takePendingGoodbye(from: c)

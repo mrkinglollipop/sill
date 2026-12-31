@@ -15,8 +15,12 @@ checks = {
         "watchReplacementRegistration(on: l)" in body("settled"),
     "a silent current replacement goes through listener failure and ordinary backoff":
         all(s in deadline for s in ("queue.asyncAfter", "l === listener", "announcingReplacement",
-                                    "listenerFailed(", "l.cancel()"))
+                                    "listenerFailed("))
         and "scheduleRetry()" in body("didFailListener"),
+    "silent Bonjour leaves the bound home socket serving until the next swap":
+        "l.cancel()" not in deadline and "l.stateUpdateHandler = nil" not in deadline
+        and "beginSwap(retry: true)" in body("scheduleRetry")
+        and "old.cancel()" in body("beginSwap") and "bindReplacement(on: oldPort" in body("beginSwap"),
     "confirmation, failure and a new swap retire the old deadline":
         "cancelRegistrationDeadline()" in body("confirmedRegistration")
         and "cancelRegistrationDeadline()" in body("invalidateRegistration")

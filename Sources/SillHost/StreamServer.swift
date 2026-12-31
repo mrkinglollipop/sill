@@ -1064,9 +1064,10 @@ final class StreamServer {
         guard announcingReplacement, onListenerFailed != nil || testsRegistrationTimeout else { return }
         let item = DispatchWorkItem { [weak self, weak l] in
             guard let self, let l, l === listener, announcingReplacement else { return }
+            // The service is unconfirmed, not the socket. Keep accepting clients with a known
+            // address through backoff. beginSwap cancels this listener only as its replacement
+            // starts, reusing the port as soon as Network.framework releases it.
             l.serviceRegistrationUpdateHandler = nil
-            l.stateUpdateHandler = nil
-            l.cancel()
             print("Listener: replacement did not confirm its Bonjour registration.")
             listenerFailed(.dns(-65568), on: l)   // kDNSServiceErr_Timeout; use the ordinary backoff
         }
@@ -1135,6 +1136,9 @@ final class StreamServer {
             replacementFailed(e, swap: n)
             return
         }
+        // Bonjour may say it failed after our deadline. The same failed registration already
+        // has a replacement scheduled, even if the system has now stopped the socket too.
+        guard retryItem == nil else { return }
         didFailListener(e)
     }
 

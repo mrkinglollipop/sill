@@ -40,3 +40,13 @@ errors before fallback. A finished pairing watch no longer holds later taps, and
 Metal renderer rearms its first-draw witness on session clear, rejecting queued draws from an old
 generation. The Python integration checks for these review items failed before their fixes; the
 Swift transition fixture also exercises the production window-reset and deadline bodies.
+
+Second review: a synthetic registration deadline no longer closes the live home socket. The
+ordinary retry keeps serving known addresses during backoff, then uses the existing same-port
+cancel-and-bind path without waiting for Bonjour to accept connections. The loopback fixture
+now dials the original home port during the 5-second backoff and checks on that same connection
+for frames after the replacement confirms. On iOS the TLS verifier writes a pending refusal
+against its connection before posting to main. The deadline checks it alongside the pending
+goodbye; the ordinary close path also honors it. A refusal from a replaced connection does
+nothing. Both new source checks failed before the changes. The deterministic Swift fixture
+covers the order where the deadline is posted first, then the verifier refuses, then main runs.
