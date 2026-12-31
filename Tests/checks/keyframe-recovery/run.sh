@@ -14,3 +14,4 @@ if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py"; exit
 rm -f "$out/check"
 swiftc -O iOSClient/KeyframeRecovery.swift "$here/main.swift" -o "$out/check"
 "$out/check"
+python3 "$here/rules.py"
