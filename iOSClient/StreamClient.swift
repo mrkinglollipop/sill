@@ -3178,7 +3178,9 @@ final class StreamClient: ObservableObject {
                 // end is one dial that did not connect when it is the automatic reconnect's
                 // (StreamClient+Remote's `sessionEnded`).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                    guard let self, self.connection === c, !self.connected else { return }
+                    guard let self, self.connection === c, !self.connected, case .waiting = c.state else { return }
+                    self.closeAttempt(for: c, by: .device, reason: "home-wait-deadline")
+                    self.connectionLost(c, error: e)
                     c.cancel()
                 }
             case .failed(let e):
@@ -3246,7 +3248,9 @@ final class StreamClient: ObservableObject {
                 #if DEBUG
                 print("reconnect: \(name) not ready in \(Self.reconnectDialWait) s (\(c.state)); letting it go and looking again")
                 #endif
-                self.noteHomeDialFailure(timedOut: true)
+                let error: NWError?
+                if case .waiting(let why) = c.state { error = why } else { error = nil }
+                self.noteHomeDialFailure(timedOut: true, error: error)
                 self.connection = nil
                 self.closeAttempt(for: c, by: .device, reason: "timeout")
                 c.cancel()                                                 // its .cancelled finds it replaced
