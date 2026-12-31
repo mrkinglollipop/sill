@@ -132,7 +132,7 @@ extension StreamClient {
     }
 
     /// The rate the Mac's stream runs at because of this device's High Frame Rate Away, nil when it does not
-    /// (`StreamFrameRate.rateFromSwitch`): what the link's callout and line offer to lower first. Main thread.
+    /// (`StreamFrameRate.rateFromSwitch`): what the link's callout and line can offer to lower. Main thread.
     var rateFromSwitch: Int? {
         let on = Self.highFrameRateAwayOn
         return StreamFrameRate.rateFromSwitch(route: remoteRoute, highFrameRateAway: on,

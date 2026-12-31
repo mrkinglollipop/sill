@@ -137,6 +137,8 @@ final class StreamServer {
         var keyframeSeq = 0
         var remoteQueue = Backlog.RemoteQueue()
         var lastRemoteKeyframe = (end: 0, bytes: 0)
+        var remoteLastReached: Int?
+        var remoteUsualAge: (ms: Int, at: TimeInterval)?
         /// Home clients: frame pacing, in-flight keyframe wave and deferred recovery requests.
         var homePacing = HomePacing()
         /// Its link (docs/remote-bundle-plan.md §6): this second's frames sent and withheld (not
@@ -344,6 +346,8 @@ final class StreamServer {
     /// carried rate is first measured. Called on the network queue, from the once-a-second sweep and
     /// `resetLinks`.
     var onClientLinkChanged: ((NWConnection, LinkJudge.Verdict) -> Void)?
+    /// One sweep's readings together, so two devices don't advance the stream's ladder twice.
+    var onLinkSecond: (([(NWConnection, AutoBitrate.Second, Int)]) -> Void)?
     /// Network queue: a device's picture is looked at by nobody from now on (its person left Sill: DeviceTakes), or is again (`takes`).
     var onPictureTaken: ((NWConnection, _ takes: Bool) -> Void)?
     /// The Mac's pointer (PointerWatch): who moves it, sampled at each tick and, while it moves over
@@ -1853,6 +1857,7 @@ final class StreamServer {
         lastSweepAt = now
         if test.expired(uptime) { endTest(told: .stopped) }
         var waiting: [Client] = []
+        var awaySeconds: [(NWConnection, AutoBitrate.Second, Int)] = []
         var homeWaiting: [Client] = []
         var otherHomeKeyframeInFlight = false
         var calmHome = 0   // home clients that have lost nothing for HomePacing.calmAfter
@@ -1865,6 +1870,17 @@ final class StreamServer {
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
             guard !client.evicted else { continue }
+            if client.route.isRemote, client.takes.takesPicture, !client.imageBusy, test.owner == nil {
+                let ack = reached(client)
+                let crossed = ack.map { $0 > (client.remoteLastReached ?? 0) } ?? (second.taken > 0)
+                client.remoteLastReached = ack
+                let usual = client.remoteUsualAge.flatMap { now - $0.at < 1.6 ? $0.ms : nil }
+                // A relay can ACK for the device. Its TCP reading cannot tell us what that device carries.
+                let carried = client.route.origin == .relay ? nil : client.remoteQueue.carriedBits.map { $0 / 1000 }
+                let sample = AutoBitrate.Second(link: second, ageMs: usual, carriedKbps: carried, cameKbps: nil,
+                                                queued: remoteWaiting(client, reached: ack), crossed: crossed)
+                awaySeconds.append((client.connection, sample, client.lastRemoteKeyframe.bytes))
+            }
             // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
             if client.fileSlot != nil { pumpFileSlot(client) }
             let silent = now - client.lastHeardAt
@@ -1923,6 +1939,7 @@ final class StreamServer {
                 waiting.append(client)
             }
         }
+        if !awaySeconds.isEmpty { onLinkSecond?(awaySeconds) }
         // A client that lost a frame asks for its keyframe when a later frame comes (`paceRemote`,
         // `HomePacing`). Once the window has gone still, none comes, and it would keep the picture
         // from before the drop until the window next changes: the end of a scroll, the last letters
@@ -2516,9 +2533,9 @@ final class StreamServer {
                             client.worstRttSincePrint = -1
                         }
                         if client.route.isRemote {
-                            let uptime = ProcessInfo.processInfo.systemUptime
-                            client.catalog.reported(rttMs: stats.rttMs, now: uptime)
-                            client.remoteQueue.report(rttMs: stats.rttMs, now: uptime)
+                            client.catalog.reported(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
+                            client.remoteQueue.report(rttMs: stats.rttMs, now: ProcessInfo.processInfo.systemUptime)
+                            client.remoteUsualAge = AutoBitrate.usual(ageMs: stats.frameAgeMs, rttMs: stats.rttMs).map { ($0, now) }
                         }
                         self.onClientStats?(c, stats)
                     }

@@ -40,7 +40,8 @@ package final class StreamCoordinator {
     }
     private var wantedFPS: Int { ruling(software: nil).rate }
     /// What the next pipeline will run at: the software encoder is not asked for more than 60.
-    private var effectiveFPS: Int { ruling(software: useSoftwareEncoder ? softwareMost : nil).rate }
+    private var nominalFPS: Int { ruling(software: useSoftwareEncoder ? softwareMost : nil).rate }
+    private var effectiveFPS: Int { min(nominalFPS, awayHeldFPS ?? nominalFPS) }
     /// The rate the devices ask, held to the Frame Rate limit, to the software encoder's most while it carries the stream
     /// and, when given, to a display's refresh rate, and which of them holds it (StreamRate.ruling).
     private func ruling(software: Int?, displayHz: Double? = nil) -> StreamRate.Ruling {
@@ -77,10 +78,18 @@ package final class StreamCoordinator {
     }
     /// The bitrate knob is per 60 fps; a faster stream gets proportionally more so each frame
     /// keeps its share of bits.
-    private var streamBitrate: Int { StreamBits.bitrate(per60: bitrate, fps: fps) }
+    private var configuredStreamBitrate: Int { StreamBits.bitrate(per60: bitrate, fps: fps) }
+    private var streamBitrate: Int { min(configuredStreamBitrate, awayChoice?.bits ?? configuredStreamBitrate) }
+    private var awayAuto: AutoAwayQuality?
+    private var awayAverageRefused = false
+    private var awayChoice: AutoAwayQuality.Choice? { awayRunning ? awayAuto?.choice : nil }
+    private var awayHeldFPS: Int? { awayRunning ? awayAuto?.heldFPS : nil }
     /// The quality the pipeline runs: the away pair while it runs the away quality (`awayRunning`),
     /// else the home pair (HostConfig.effective).
-    private var scale: CGFloat { config.effective(away: awayRunning).captureScale }
+    private var scale: CGFloat {
+        let cap = config.effective(away: awayRunning).captureScale
+        return min(cap, awayChoice.map { CGFloat($0.scale) } ?? cap)
+    }
     private var bitrate: Int { config.effective(away: awayRunning).bitrate }
     private var prioritizeSpeed: Bool { config.prioritizeSpeed }
 
@@ -1362,6 +1371,9 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in self?.linkChanged(id, verdict) }
         }
+        server.onLinkSecond = { [weak self] reads in
+            Task { @MainActor in await self?.qualitySecond(reads) }
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -1400,6 +1412,7 @@ package final class StreamCoordinator {
                 // A chosen size: the picture the devices left allow, and a measure of the encoder that waited for none.
                 self.lookAtVirtualDesktopBudget()
                 self.routes[id] = nil
+                if self.routes.isEmpty { self.awayAuto = nil; self.awayAverageRefused = false }
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.titleBarLetsGo(id)
@@ -2325,11 +2338,16 @@ package final class StreamCoordinator {
     private func restartNeeded(for new: HostConfig, away: Bool) -> Bool {
         guard active != .none else { return false }
         let wanted = StreamRate.ruling(asked: streamAsked, limit: new.maxFPS, software: nil, displayHz: nil).rate
-        let effective = useSoftwareEncoder ? min(wanted, softwareMost) : wanted
+        let nominal = useSoftwareEncoder ? min(wanted, softwareMost) : wanted
+        let sameAwayQuality = away && awayRunning && new.awayBitrate == config.awayBitrate
+            && new.awayCaptureScale == config.awayCaptureScale && new.maxFPS == config.maxFPS
+        if awayChoice != nil, away && awayRunning, !sameAwayQuality { return true }
+        if !away, awayRunning, streamBitrate != configuredStreamBitrate { return true }
+        let effective = sameAwayQuality ? min(nominal, awayHeldFPS ?? nominal) : nominal
         if active == .desktop, new.headlessDisplay, headlessRaise(wanted: effective) != nil { return true }
         let newFPS = streamRate(for: active, wanted: effective)
         let pair = new.effective(away: away)
-        let newScale = useSoftwareEncoder ? min(pair.captureScale, 1.0) : pair.captureScale
+        let newScale = sameAwayQuality ? captureScale : useSoftwareEncoder ? min(pair.captureScale, 1.0) : pair.captureScale
         if newFPS != fps || newScale != captureScale { return true }
         if pair.bitrate != bitrate || new.prioritizeSpeed != config.prioritizeSpeed { return true }
         if new.virtualDisplay != config.virtualDisplay, case .window = active { return true }
@@ -2342,6 +2360,9 @@ package final class StreamCoordinator {
     /// or at once when nothing running depends on what changed. Logs one "Settings:" line when the
     /// settings changed; a flip alone prints nothing here (`routesChanged` said it).
     private func adopt(_ next: HostConfig, away: Bool) {
+        if !away || next.awayBitrate != config.awayBitrate || next.awayCaptureScale != config.awayCaptureScale || next.maxFPS != config.maxFPS {
+            awayAuto = nil
+        }
         awayRunning = away
         let old = config
         guard next != old else { return }
@@ -2917,6 +2938,74 @@ package final class StreamCoordinator {
     private func judgeLinks(_ quality: LinkJudge.Quality?) {
         if LinkJudge.judgedAfresh(from: judgedQuality, to: quality) { server.resetLinks() }
         judgedQuality = quality
+        awayAuto?.restarted()
+    }
+
+    /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
+    /// preference, is ever changed. Nothing steps while a home device shares the stream.
+    private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
+        guard awayRunning, awayWanted, active != .none, let encoder, !encoder.isDead, !placeholderStreams, !switching,
+              !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
+              !status.snapshot.devices.contains(where: \.recording) else { return }
+        if !awayAverageRefused, let error = encoder.averageError {
+            // Also catches a refusal on the stream's first picture, before the encoder was installed.
+            awayAverageRefused = true
+            print("Away quality: encoder refused a live bitrate change (\(error)); using an encoder restart.")
+            await select(active)
+            return
+        }
+        let viewers = reads.compactMap { connection, read, keyframe -> (ObjectIdentifier, AutoBitrate.Second, Int)? in
+            let id = ObjectIdentifier(connection)
+            guard routes[id]?.isAway == true, !unwatched.contains(id) else { return nil }
+            return (id, read, keyframe)
+        }
+        guard let (who, sample, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
+        let top = ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
+        let limits = awayLimits(top: top, viewers: viewers.map(\.0), displayHz: streamDisplayHz)
+        let before = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: fps)
+        let retained = awayAuto.flatMap { $0.limits == limits ? $0 : nil }
+        var next = retained ?? AutoAwayQuality(limits: limits, keeping: awayAuto)
+        let move = next.close(sample, keyframe: keyframe)
+        // Do not interrupt a fresh touch for a structural trial. The source gate keeps the
+        // queue in check while it waits, and a bitrate-only step needs no such pause.
+        if move?.to.scale != move?.from.scale || move?.to.fps != move?.from.fps {
+            let now = CFAbsoluteTimeGetCurrent()
+            if touching.values.contains(where: { now - $0.at < 1 }) { return }
+        }
+        awayAuto = next
+        let after = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: streamRate(for: active))
+        guard before != after else { return }
+        func words(_ q: AutoAwayQuality.Choice) -> String {
+            "\(LinkJudge.mbps(kbps: q.bits / 1000)) Mbps, \(CaptureScale.times(q.scale)), \(q.fps) fps"
+        }
+        print("Away quality: \(words(before)) → \(words(after)) for \(deviceName(id: who)) (\(move?.why ?? "display or viewport changed")).")
+        if before.scale != after.scale || before.fps != after.fps || awayAverageRefused || after.bits > encoder.averageCeiling {
+            await select(active)
+        } else {
+            encoder.setAverage(after.bits)
+            status.update { $0.stream?.mbps = max(1, (after.bits + 500_000) / 1_000_000) }
+        }
+    }
+
+    private func awayLimits(top: Int, viewers: [ObjectIdentifier], displayHz: Double?) -> AutoAwayQuality.Limits {
+        let screens = viewers.compactMap { viewports[$0]?.screen }
+        let canUse80 = screens.count == viewers.count && !screens.isEmpty
+            && screens.allSatisfy { $0.phone == true && ($0.hz ?? 0) >= 120 }
+        let hz = screens.compactMap(\.hz) + [displayHz.map { Int($0.rounded()) }].compactMap { $0 }
+        let rates = AutoAwayQuality.rateSteps(top: top, screens: hz, canUse80: canUse80)
+        let scale = useSoftwareEncoder ? min(1, config.awayCaptureScale) : config.awayCaptureScale
+        return AutoAwayQuality.Limits(bitsPer60: config.awayBitrate, scale: Double(scale), rates: rates)
+    }
+
+    /// The shared stream listens to the worst active receiver, not whichever callback ran last.
+    private func lessPressure(_ a: AutoBitrate.Second, than b: AutoBitrate.Second) -> Bool {
+        let activeA = a.link.heard && a.crossed && a.link.sent + a.link.withheld > 0
+        let activeB = b.link.heard && b.crossed && b.link.sent + b.link.withheld > 0
+        if activeA != activeB { return activeB }
+        if LinkJudge.isShort(a.link) != LinkJudge.isShort(b.link) { return LinkJudge.isShort(b.link) }
+        let ageA = a.ageMs ?? 0, ageB = b.ageMs ?? 0
+        if ageA != ageB { return ageA < ageB }
+        return (a.carriedKbps ?? Int.max) > (b.carriedKbps ?? Int.max)
     }
 
     /// A device's link changed: behind or stalled becomes its report (the running quality, what was
@@ -4637,6 +4726,11 @@ package final class StreamCoordinator {
         // devices ask, and a window that cannot go there is held below.
         windowHz = nil
         if case .window(let id) = source, !virtualDisplay { windowHz = Self.displayHz(under: id) }
+        if awayRunning, awayAuto == nil, source != .none {
+            let viewers = routes.keys.filter { !unwatched.contains($0) }
+            let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: viewers, displayHz: windowHz)
+            awayAuto = AutoAwayQuality(limits: limits, protectOpening: true)
+        }
         fps = streamRate(for: source)
         // The devices' links: judged afresh when the stream comes back at another quality or not at
         // all, kept through a restart that keeps it (a window picked, a rotation, a resize).
@@ -4770,7 +4864,7 @@ package final class StreamCoordinator {
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
-                                                           refreshHz: fps, home: home, explicitPick: bringForward,
+                                                           refreshHz: awayChoice == nil ? fps : nominalFPS, home: home, explicitPick: bringForward,
                                                            fills: config.fillPicture)
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
@@ -5395,9 +5489,22 @@ package final class StreamCoordinator {
         // The Virtual Desktop on its way to another rate: by the one it will have.
         let displayHz = source == .desktop && refresh.sills ? StreamRate.coming(rate: fps, now: refresh.hz, wanted: virtualDesktopRateWanted) : refresh.hz
         let shown = hdrShown(source) ?? HDRPolicy.Shown.none
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
+        let encoderCeiling = awayChoice != nil && !awayAverageRefused
+            ? min(configuredStreamBitrate, max(4_000_000, streamBitrate * 3)) : streamBitrate
+        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: encoderCeiling, prioritizeSpeed: prioritizeSpeed,
                                   software: useSoftwareEncoder, hdr: hdr, room: shown.said,
                                   layers: DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps))
+        if awayRunning, !awayAverageRefused {
+            enc.setAverage(streamBitrate)
+            enc.onAverageRefused = { [weak self, weak enc] error in
+                Task { @MainActor in
+                    guard let self, let enc, self.encoder === enc, self.awayRunning, !self.awayAverageRefused else { return }
+                    self.awayAverageRefused = true
+                    print("Away quality: encoder refused a live bitrate change (\(error)); using an encoder restart.")
+                    if self.active != .none, !self.switching { await self.select(self.active) }
+                }
+            }
+        }
         enc.onLayersRefused = { [weak self] in Task { @MainActor in self?.publishSettings() } }
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in

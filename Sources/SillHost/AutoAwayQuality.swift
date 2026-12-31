@@ -1,0 +1,152 @@
+import Foundation
+
+/// The shared away stream sheds bits first, then pixels, then pictures. The saved quality is
+/// only a ceiling. Each structural step starts a new pipeline; bitrate changes do not.
+struct AutoAwayQuality {
+    struct Limits: Equatable {
+        var bitsPer60: Int
+        var scale: Double
+        var rates: [Int]
+    }
+
+    struct Choice: Equatable {
+        var bits: Int
+        var scale: Double
+        var fps: Int
+    }
+
+    struct Move {
+        var from: Choice
+        var to: Choice
+        var why: String
+    }
+
+    private struct Shape {
+        var scale: Double
+        var fps: Int
+
+        var floor: Int {
+            if scale > 1 { return 3_200_000 }
+            if scale > 0.67 { return 1_600_000 }
+            return max(350_000, AutoBitrate.least * fps / 60)
+        }
+    }
+
+    let limits: Limits
+    private let shapes: [Shape]
+    private var level = 0
+    private var bits: AutoBitrate
+    private var good = 0
+    private var wait = AutoBitrate.firstWait
+    private var trial: (before: Choice, seconds: Int, bad: [Bool])?
+    private var settle = 0
+    private var ages: [Int] = []
+
+    init(limits: Limits, keeping old: AutoAwayQuality? = nil, protectOpening: Bool = false) {
+        self.limits = limits
+        let rate = limits.rates.first ?? 60
+        let small = min(limits.scale, 0.67)
+        var spatial = [limits.scale]
+        if limits.scale > 1 { spatial.append(1) }
+        if small < spatial.last! { spatial.append(small) }
+        shapes = spatial.map { Shape(scale: $0, fps: rate) }
+            + limits.rates.dropFirst().filter { $0 < rate }.map { Shape(scale: small, fps: $0) }
+        let previous = old?.choice
+        if let old, let previous {
+            let fps = previous.fps == old.limits.rates.first ? rate : previous.fps
+            level = shapes.firstIndex { $0.scale <= previous.scale && $0.fps <= fps } ?? shapes.count - 1
+            wait = old.wait
+            settle = AutoBitrate.settles
+        } else if protectOpening {
+            // A first keyframe has to cross before we know what the link really carries.
+            // Start no larger than Standard, without reducing the requested cadence.
+            level = shapes.firstIndex { $0.scale <= 1 } ?? 0
+            settle = AutoBitrate.settles
+        }
+        let shape = shapes[level]
+        let opening = previous?.bits ?? (protectOpening ? 1_600_000 : nil)
+        bits = AutoBitrate(top: max(1, limits.bitsPer60 * shape.fps / 60),
+                           floor: min(shape.floor, opening ?? shape.floor), starting: opening)
+    }
+
+    var choice: Choice {
+        let shape = shapes[level]
+        return Choice(bits: bits.bits, scale: shape.scale, fps: shape.fps)
+    }
+
+    /// Only network pressure may hold a new viewport below the rate it asks for. Opening at
+    /// 60 because the viewport has not said 120 yet is not such a hold.
+    var heldFPS: Int? { choice.fps == shapes[0].fps ? nil : choice.fps }
+
+    /// As in the upstream AutoFrameRate draft, keep only even rates for a 60 Hz screen. 80 is
+    /// possible as a step from 120 only if both ends can actually use it (e.g. ProMotion).
+    static func rateSteps(top: Int, screens: [Int], canUse80: Bool) -> [Int] {
+        let slow = screens.contains { $0 > 0 && $0 < 80 }
+        let rates = top == 80 ? [40] : [80, 60, 40, 30].filter {
+            if $0 == 80 { return canUse80 && !slow }
+            return $0 != 40 || !slow
+        }
+        return [top] + rates.filter { $0 < top }
+    }
+
+    mutating func restarted() {
+        settle = AutoBitrate.settles
+        good = 0
+        bits.restarted()
+    }
+
+    /// Called once per second in motion with the most constrained watching device's link.
+    mutating func close(_ second: AutoBitrate.Second, keyframe: Int) -> Move? {
+        if settle > 0 { settle -= 1; return nil }
+        let offered = second.link.sent + second.link.withheld
+        guard second.link.heard, second.crossed, offered > 0, 3 * offered >= choice.fps else {
+            good = 0
+            return nil
+        }
+        let before = choice
+        if let age = second.ageMs { ages = (ages + [age]).suffix(AutoBitrate.bestOver) }
+        let late = second.ageMs.map { $0 > min(ages.min() ?? $0, AutoBitrate.bestMost) + AutoBitrate.lateBy } ?? false
+        let bad = late || LinkJudge.isShort(second.link)
+        let used = Double(second.link.taken) * 8 >= AutoBitrate.used * Double(before.bits)
+        good = !bad && used ? good + 1 : 0
+
+        if var probe = trial {
+            probe.bad = (probe.bad + [bad]).suffix(AutoBitrate.down.of)
+            if probe.bad.filter({ $0 }).count >= AutoBitrate.down.bad {
+                trial = nil
+                wait = min(AutoBitrate.mostWait, wait * 2)
+                return step(to: level + 1, bits: probe.before.bits, reason: "trial failed; next in \(wait) good seconds")
+            }
+            probe.seconds = bad ? 0 : probe.seconds + 1
+            trial = probe.seconds >= AutoBitrate.triedFor ? nil : probe
+            return nil
+        }
+
+        if let move = bits.close(second, load: .init(fps: before.fps, keyframe: keyframe, running: before.bits), allowRise: level == 0) {
+            good = 0
+            if move.from != move.to {
+                return Move(from: before, to: choice, why: AutoBitrate.reason(move.why))
+            }
+            if case .least = move.why, level + 1 < shapes.count {
+                return step(to: level + 1, bits: before.bits, reason: "still late at this picture's lowest bitrate")
+            }
+        }
+
+        guard level > 0, good >= wait else { return nil }
+        let move = step(to: level - 1, bits: before.bits, reason: "steady for \(wait) seconds; trying")
+        trial = (before, 0, [])
+        return move
+    }
+
+    private mutating func step(to newLevel: Int, bits start: Int, reason: String) -> Move {
+        let old = choice
+        level = newLevel
+        let shape = shapes[level]
+        // Do not add bandwidth and pixels or rate in the same structural trial.
+        bits = AutoBitrate(top: max(1, limits.bitsPer60 * shape.fps / 60),
+                           floor: min(shape.floor, start), starting: start)
+        good = 0
+        settle = AutoBitrate.settles
+        return Move(from: old, to: choice, why: reason)
+    }
+}
