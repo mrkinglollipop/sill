@@ -36,7 +36,8 @@ MUTANTS = [
     ("C1 the cost unsaid", RULE, ' While no device is connected, this Mac’s Wi\\u{2011}Fi pauses for a moment about twice a second.', ''),
     ("C2 the second device unsaid", RULE, "; no other device can connect directly until that one leaves", ""),
     # the wiring
-    ("W1 a rest disconnects direct devices", SERVER, "        if !direct.on { disconnectPeerToPeerClients() }\n    }\n\n    /// On `queue`, once the setting", "        if !peerToPeer { disconnectPeerToPeerClients() }\n    }\n\n    /// On `queue`, once the setting"),
+    ("W1 a rest disconnects direct devices", SERVER, "if !swapIsRetry, !direct.on { disconnectPeerToPeerClients() }",
+     "if !swapIsRetry, !peerToPeer { disconnectPeerToPeerClients() }"),
     ("W2 turned off while resting: direct devices stay", SERVER, "            print(direct.unchangedLine)\n            if !direct.on { disconnectPeerToPeerClients() }", "            print(direct.unchangedLine)"),
     ("W3 a rest refuses a held direct device", SERVER, "swap == .idle, !direct.on, runsPeerToPeer(c)", "swap == .idle, !peerToPeer, runsPeerToPeer(c)"),
     ("W4 the setting ignores the rest", SERVER, "peerFallback.offersDirect(wanted: direct.offered) }", "peerFallback.offersDirect(wanted: direct.on) }"),
