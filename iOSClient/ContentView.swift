@@ -2457,7 +2457,7 @@ struct DefaultOpeningBanner: View {
     let opening: DefaultMacPolicy.Attempt
     let stop: () -> Void
 
-    private var failed: Bool { opening.phase == .unreachable }
+    private var failed: Bool { opening.phase == .unreachable || opening.quiet }
     private var stillTrying: Bool { DefaultMacPolicy.stillTrying(opening) }
     private var title: String {
         failed ? DefaultMacPolicy.Copy.unreachable(name: opening.name, stillTrying: stillTrying)
