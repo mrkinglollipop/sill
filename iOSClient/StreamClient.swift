@@ -761,6 +761,10 @@ final class StreamClient: ObservableObject {
                 self.keyframeAskWork?.cancel(); self.keyframeAskWork = nil
             }
         }
+        view.onPictureDrawn = { [weak self] renderer in
+            guard let self, let c = self.connection else { return }
+            self.attemptLine(for: c, event: "picture-drawn", details: [("renderer", renderer)], once: true)
+        }
         onParameterSets = { ps in view.apply(ps) }
         onFrame = { data, isKey, stamp in view.enqueue(data, isKeyframe: isKey, stamp: stamp) }
         onBlank = { view.blank() }
@@ -790,6 +794,73 @@ final class StreamClient: ObservableObject {
         }
     }
     var onFrame: ((_ data: Data, _ isKeyframe: Bool, _ stamp: Double) -> Void)?
+
+    // MARK: Attempt correlation (AttemptLog)
+
+    /// Open connection attempts by connection, under `attemptLock`. The device's lines carry the
+    /// attempt UUID its hello sends and coarse milestones only: no address, Mac or device name, or
+    /// pairing data. The host writes its own lines with the same UUID from the hello.
+    private let attemptLock = NSLock()
+    private var attempts: [ObjectIdentifier: AttemptLog] = [:]
+
+    /// One attempt milestone line for `c`, if that connection's attempt is still open; said once
+    /// for a `once` milestone, and never after the attempt closed. Any thread.
+    func attemptLine(for c: NWConnection, event: String, details: [(String, String)] = [], once: Bool = false) {
+        attemptLock.lock(); defer { attemptLock.unlock() }
+        let key = ObjectIdentifier(c)
+        guard var attempt = attempts[key] else { return }
+        let line = attempt.line(event: event, details: details, once: once)
+        attempts[key] = attempt
+        if let line { print(line) }
+    }
+
+    /// Starts the attempt for a connection about to send its hello: a fresh UUID, and the dial
+    /// milestone with its coarse route. Returns the canonical UUID for the hello. Any thread.
+    @discardableResult
+    func beginAttempt(for c: NWConnection, route: String) -> String {
+        let key = ObjectIdentifier(c)
+        attemptLock.lock()
+        if let existing = attempts[key] { attemptLock.unlock(); return existing.id }
+        let attempt = AttemptLog.make(side: .device)
+        attempts[key] = attempt
+        attemptLock.unlock()
+        attemptLine(for: c, event: "dial", details: [("route", route)])
+        return attempt.id
+    }
+
+    /// Closes `c`'s attempt once, with who closed it and why; a later close for the same
+    /// connection is a no-op. Any thread.
+    func closeAttempt(for c: NWConnection, by: AttemptLog.Initiator, reason: String) {
+        attemptLock.lock(); defer { attemptLock.unlock() }
+        guard let closed = attempts.removeValue(forKey: ObjectIdentifier(c)) else { return }
+        var attempt = closed
+        if let line = attempt.close(by: by, reason: AttemptLog.token(reason) ?? "other") { print(line) }
+    }
+
+    /// A coarse, fixed route token for the attempt lines: never an address or interface name.
+    static func attemptRouteToken(_ route: DiscoveryPolicy.Method?) -> String {
+        switch route {
+        case .wired?: return "wired"
+        case .ethernet?: return "ethernet"
+        case .wifi?: return "wifi"
+        case .direct?: return "direct"
+        case nil: return "unknown"
+        }
+    }
+
+    private static func attemptRouteToken(_ kind: MoveKind) -> String {
+        switch kind {
+        case .fromDirect, .fromRemote: return "network"
+        case .toCable: return "cable"
+        case .toEthernet: return "ethernet"
+        case .toWifi: return "wifi"
+        }
+    }
+
+    private static func attemptErrorReason(_ error: NWError?) -> String {
+        if let error, case .posix(let code) = error { return AttemptLog.networkReason(code.rawValue) }
+        return "connection-error"
+    }
 
     // Discovery (main thread). Two browsers: the network one always runs and never uses
     // peer-to-peer; the nearby one runs only when DiscoveryPolicy says, never while connected.
@@ -1082,8 +1153,9 @@ final class StreamClient: ObservableObject {
     #endif
 
     // Sessions and reconnecting (main thread; StreamClient+Remote.swift).
-    /// Why a remote dial was made: its failure copy and its retries depend on it.
-    enum DialReason: Equatable { case tap, automatic, connectRemotely, afterPairing, launchArgument }
+    /// Why a remote dial was made: its failure copy and its retries depend on it. `fallback` is a
+    /// foreground connection to a saved home row that did not answer, moved to Remote.
+    enum DialReason: Equatable { case tap, automatic, connectRemotely, afterPairing, launchArgument, fallback }
 
     /// The current connection's facts: set when it starts, cleared when it ends.
     struct Session {
@@ -1146,6 +1218,20 @@ final class StreamClient: ObservableObject {
         var rowListing: Double?
         var rowDials = 0
         var lastRowDialAt: Double?
+        /// That listed home row failed without an answer (no answer or a transient route failure,
+        /// never a refusal): Remote may be tried while the row stays listed
+        /// (DiscoveryPolicy.fallbackRoute) instead of waiting out its redials. Cleared when the row
+        /// is listed afresh, on return from the background, or by a row dial that connects.
+        var rowUnresponsive = false
+        /// A fresh listing or a returning window gets another ordinary home dial.
+        mutating func restartHomeAttempts() {
+            rowDials = 0
+            lastRowDialAt = nil
+            rowUnresponsive = false
+        }
+        /// This reconnect came from an initial tap's unresponsive home row: its status says
+        /// "Connecting to … remotely…" rather than "Reconnecting…".
+        var initial = false
         /// An unsaved Mac on an open door (`p=0`): the key its lost session saw, which every dial of
         /// its row pins (DiscoveryPolicy.reconnectKey, reconnectTrust: the security scan's finding 3,
         /// 2026-10-29); another key ends the reconnect, and a tap takes any key. A plain door under the
@@ -1193,6 +1279,28 @@ final class StreamClient: ObservableObject {
     /// A kind 22 on the current connection: why the Mac is about to close it, and what to do then
     /// (GoodbyePolicy). One that does not decode reads as reason "", a reason this build does not know.
     var goodbye: Goodbye?
+    /// Kind 22 decoded on the network queue but not yet published on main. A deadline must not
+    /// mistake it for silence during that handoff. Stored by connection so an old dial cannot
+    /// supply the new one's reason.
+    private let pendingEndLock = NSLock()
+    private var pendingGoodbyes: [ObjectIdentifier: Goodbye] = [:]
+    private var pendingPinRefusals: [ObjectIdentifier: (StreamClient) -> Void] = [:]
+
+    private func takePendingGoodbye(from c: NWConnection) -> Goodbye? {
+        pendingEndLock.lock(); defer { pendingEndLock.unlock() }
+        return pendingGoodbyes.removeValue(forKey: ObjectIdentifier(c))
+    }
+
+    /// Consume the verify callback's decision on main, before a deadline can replace its connection.
+    @discardableResult
+    private func finishPendingPinRefusal(from c: NWConnection) -> Bool {
+        pendingEndLock.lock()
+        let refusal = pendingPinRefusals.removeValue(forKey: ObjectIdentifier(c))
+        pendingEndLock.unlock()
+        guard connection === c, !connected, let refusal else { return false }
+        refusal(self)
+        return true
+    }
     /// The Mac's own words from the goodbye that ended the last session, when it was a notice
     /// ("update", or a reason this build does not know): the connect screen's status line
     /// (GoodbyePolicy), and for "update" the App Store link under it, shown while the status line
@@ -2255,8 +2363,7 @@ final class StreamClient: ObservableObject {
         rebuildIfDue(.network, cameForward: true)
         if nearbyBrowser != nil { rebuildIfDue(.nearby, cameForward: true) }
         if var r = reconnect {
-            r.rowDials = 0
-            r.lastRowDialAt = nil
+            r.restartHomeAttempts()
             reconnect = r
         }
         discoveryChanged()
@@ -2806,6 +2913,7 @@ final class StreamClient: ObservableObject {
             return
         }
         #endif
+        endAfterPairingWatch()
         // Its Mac is asking already, since this device was plugged in: the tap connects after Allow.
         if let ask = homeAsk, ask.isWaiting, ask.target.row == mac.id {
             homeAsk?.plugged = false
@@ -2983,21 +3091,28 @@ final class StreamClient: ObservableObject {
             #if DEBUG
             print("home: this device's pin refused the key that answered as \(name) (-9808)")
             #endif
-            DispatchQueue.main.async {
-                guard self.connection === c, !self.connected else { return }
+            // Verification runs on the network queue. Record the refusal now: a deadline's
+            // main-queue block can already be posted and beat this callback to main.
+            self.pendingEndLock.lock()
+            self.pendingPinRefusals[ObjectIdentifier(c)] = { client in
                 if let fallback {
-                    self.dialUnconstrained(after: c, fallback, name: name, macID: macID, trust: trust, row: row, why: "met another key (-9808)")
+                    client.dialUnconstrained(after: c, fallback, name: name, macID: macID, trust: trust, row: row, why: "met another key (-9808)")
                     return
                 }
-                self.connectionLost(c, error: .tls(DiscoveryPolicy.pinRefused))
+                client.closeAttempt(for: c, by: .network, reason: "tls")
+                // Apply the refusal in this turn, not after a competing deadline or close.
+                client.endSession(error: .tls(DiscoveryPolicy.pinRefused))
                 c.cancel()
             }
+            self.pendingEndLock.unlock()
+            DispatchQueue.main.async { self.finishPendingPinRefusal(from: c) }
         }) else { return false }
         // One connection at a time. A tap on the connect screen racing the reconnect timer used to
         // open two: both then read from whichever `connection` pointed at, interleaving headers
         // and payloads, while the other was never read and the host evicted it after 4 s.
         if let old = connection {
             connection = nil
+            closeAttempt(for: old, by: .device, reason: "replaced")
             old.cancel()      // its .cancelled callback is ignored: connectionLost checks identity
         }
         cancelRemoteDial()
@@ -3030,7 +3145,7 @@ final class StreamClient: ObservableObject {
         // came after such a message, and a Mac with a device floor refuses a device whose first
         // message is not its hello. Over TLS (a TLS home door) the send waits for the handshake, so
         // the hello is the first message inside TLS.
-        sendHello(on: c, pinned: Self.pinsSavedKey(trust))
+        sendHello(on: c, pinned: Self.pinsSavedKey(trust), route: peerToPeer ? "direct" : "network")
         var wasReady = false   // the handler runs on `queue`, one state at a time
         c.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -3055,6 +3170,7 @@ final class StreamClient: ObservableObject {
                         self.openKeys[name] = key
                     }
                     self.setRoute(from: path, fresh: true)
+                    self.attemptLine(for: c, event: "ready", details: [("route", direct ? "direct" : Self.attemptRouteToken(self.route))])
                     self.pathSignals = PathSignals()
                     self.lastPongAt = ProcessInfo.processInfo.systemUptime
                     self.sessionCameIn(ethernet)
@@ -3096,8 +3212,12 @@ final class StreamClient: ObservableObject {
                 // end is one dial that did not connect when it is the automatic reconnect's
                 // (StreamClient+Remote's `sessionEnded`).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                    guard let self, self.connection === c, !self.connected else { return }
-                    c.cancel()
+                    self?.resolveHomeDialDeadline(c) { client in
+                        guard case .waiting(let error) = c.state else { return }
+                        client.closeAttempt(for: c, by: .device, reason: "home-wait-deadline")
+                        client.connectionLost(c, error: error)
+                        c.cancel()
+                    }
                 }
             case .failed(let e):
                 print("connection failed: \(e)")
@@ -3127,14 +3247,18 @@ final class StreamClient: ObservableObject {
             // its first window list within DiscoveryPolicy.tapDialDeadline, or it ends with words, so
             // "Connecting to…" never stays (a wired dial's fallback counts afresh from its own dial).
             DispatchQueue.main.asyncAfter(deadline: .now() + DiscoveryPolicy.tapDialDeadline) { [weak self] in
-                guard let self, self.connection === c, !self.connected, self.reconnect == nil else { return }
-                #if DEBUG
-                print("session: \(name) not connected in \(DiscoveryPolicy.tapDialDeadline) s (\(c.state)); giving up")
-                #endif
-                self.connection = nil
-                c.cancel()                                   // its .cancelled finds it replaced
-                self.tearDown(status: DiscoveryPolicy.HomeCopy.noAnswer(mac: name))
-                self.updateDiscovery()
+                self?.resolveHomeDialDeadline(c) { client in
+                    guard client.reconnect == nil else { return }
+                    if client.homeDialTimedOut(c, name: name, macID: macID) { return }
+                    #if DEBUG
+                    print("session: \(name) not connected in \(DiscoveryPolicy.tapDialDeadline) s (\(c.state)); giving up")
+                    #endif
+                    client.connection = nil
+                    client.closeAttempt(for: c, by: .device, reason: "timeout")
+                    c.cancel()                                   // its .cancelled finds it replaced
+                    client.tearDown(status: DiscoveryPolicy.HomeCopy.noAnswer(mac: name))
+                    client.updateDiscovery()
+                }
             }
         }
         ethernetDialing = ethernet.map { (c, $0) }
@@ -3158,14 +3282,20 @@ final class StreamClient: ObservableObject {
             // 2026-10 nothing looked again (tearDown never does), and a row that stayed listed was
             // dialled twice in all. A wired dial gets this through its fallback, which has none.
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.reconnectDialWait) { [weak self] in
-                guard let self, self.connection === c, !self.connected, self.reconnect != nil, c.state != .ready else { return }
-                #if DEBUG
-                print("reconnect: \(name) not ready in \(Self.reconnectDialWait) s (\(c.state)); letting it go and looking again")
-                #endif
-                self.connection = nil
-                c.cancel()                                                 // its .cancelled finds it replaced
-                self.tearDown(status: self.status, restartSearch: false)
-                self.reconnectIfListed()
+                self?.resolveHomeDialDeadline(c) { client in
+                    guard client.reconnect != nil, c.state != .ready else { return }
+                    #if DEBUG
+                    print("reconnect: \(name) not ready in \(Self.reconnectDialWait) s (\(c.state)); letting it go and looking again")
+                    #endif
+                    let error: NWError?
+                    if case .waiting(let why) = c.state { error = why } else { error = nil }
+                    client.noteHomeDialFailure(timedOut: true, error: error, ready: client.firstListDeadline != nil)
+                    client.connection = nil
+                    client.closeAttempt(for: c, by: .device, reason: "timeout")
+                    c.cancel()                                                 // its .cancelled finds it replaced
+                    client.tearDown(status: client.status, restartSearch: false)
+                    client.reconnectIfListed()
+                }
             }
         }
         return true
@@ -3289,8 +3419,9 @@ final class StreamClient: ObservableObject {
     /// (`desktopStart`, DesktopDisplays); not on a connection a running session moves to, which shows what it showed.
     /// `hdr`: this device's screen shows HDR (HDRScreen), so a Mac may send it a 10-bit picture.
     /// `virtual`: a quick launch goes to the Virtual Desktop, so the connection asks for it outright.
-    static func helloPayload(pinned: Bool, starts: Bool = true, virtual: Bool = false) -> Data {
+    static func helloPayload(pinned: Bool, starts: Bool = true, virtual: Bool = false, attempt: String? = nil) -> Data {
         var hello = helloBase
+        hello.attempt = attempt.flatMap { AttemptLog.validID($0) }
         if HDRScreen.shows { hello.hdr = HDRWire.generation }
         if starts, virtual { hello.desktopStart = DesktopDisplays.startOutright } else if starts, startsOnVirtualDesktop { hello.desktopStart = DesktopDisplays.startGeneration }
         hello.name = CustomDeviceName.sent(stored: UserDefaults.standard.string(forKey: CustomDeviceName.key), pinned: pinned)
@@ -3307,10 +3438,12 @@ final class StreamClient: ObservableObject {
     /// and each one's fallback; nothing else goes out on it before the hand-over); a remote dial's
     /// winner before it becomes the session's (`adopt`). Never on a pairing connection, whose one
     /// message is kind 19. Older Macs skip it. Any thread.
-    private func sendHello(on c: NWConnection, pinned: Bool, starts: Bool = true) {
-        let payload = Self.helloPayload(pinned: pinned, starts: starts, virtual: starts && quickOpenStartsOnVirtual)
+    private func sendHello(on c: NWConnection, pinned: Bool, starts: Bool = true, route: String) {
+        let attemptID = beginAttempt(for: c, route: route)
+        let payload = Self.helloPayload(pinned: pinned, starts: starts, virtual: starts && quickOpenStartsOnVirtual, attempt: attemptID)
         let message = StreamMessage(kind: .hello, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
         c.send(content: message.serialized(), completion: .contentProcessed { _ in })
+        attemptLine(for: c, event: "hello")
         #if DEBUG
         if let hello = Wire.decode(Hello.self, from: payload) {
             print("hello: sent Sill \(hello.appVersion ?? "?") (\(hello.build ?? "?")), protocol \(hello.protocol ?? 0)\(hello.name == nil ? "" : ", with this device's name")\(hello.desktopStart == nil ? "" : ", starting on the Virtual Desktop")")
@@ -3579,7 +3712,8 @@ final class StreamClient: ObservableObject {
         // message (inside TLS at a TLS home door). Nothing else goes out on it before the
         // hand-over: what the session sends meanwhile waits in SessionLink (a fence, a hold), which
         // releases it onto `c` only after.
-        sendHello(on: c, pinned: Self.pinsSavedKey(kind == .fromRemote ? homeMoveTrust : session?.home), starts: false)
+        sendHello(on: c, pinned: Self.pinsSavedKey(kind == .fromRemote ? homeMoveTrust : session?.home), starts: false,
+                  route: Self.attemptRouteToken(kind))
         moving = Move(connection: c, kind: kind, ethernet: ethernet)
         // A move up gives up; a reconnect over the cable (`sessionDead`) has the row as listed for
         // its fallback instead, whose own dial has the move's 5 s.
@@ -3602,6 +3736,7 @@ final class StreamClient: ObservableObject {
             case .ready:
                 guard !wasReady else { self.sessionReadyAgain(c); return }   // as in `connect`
                 wasReady = true
+                self.attemptLine(for: c, event: "ready", details: [("route", Self.attemptRouteToken(kind))])
                 if let homeViewport { c.send(content: homeViewport, completion: .contentProcessed { _ in }) }
                 self.probeMove(c, untilMacInfo: kind == .fromRemote)
             case .waiting(let e):
@@ -3646,6 +3781,7 @@ final class StreamClient: ObservableObject {
             // must find the move over (`moveProbed` checks `moving`) rather than hand the session to
             // a dead connection.
             self.moveEnded(c)
+            self.closeAttempt(for: c, by: .device, reason: "move-timeout")
             c.cancel()
         }
     }
@@ -3666,6 +3802,7 @@ final class StreamClient: ObservableObject {
         }
         #endif
         startMove(to: fallback, kind: move.kind, fallback: nil)   // `moving` from here: `c`'s moveEnded does nothing
+        closeAttempt(for: c, by: .device, reason: "replaced")
         c.cancel()
     }
 
@@ -3678,6 +3815,7 @@ final class StreamClient: ObservableObject {
         print("path: the dial on \(moving?.ethernet == nil ? "the cable" : "the Mac's Ethernet") \(why)")
         #endif
         moveEnded(c)   // before the cancel, as at the move's 5 s
+        closeAttempt(for: c, by: .device, reason: "move-abandoned")
         c.cancel()
     }
 
@@ -3823,6 +3961,7 @@ final class StreamClient: ObservableObject {
     /// refused it again while that lasts, as with another Mac (`moveProbed`). Main thread.
     private func moveSaidGoodbye(_ c: NWConnection, _ goodbye: Goodbye) {
         guard let move = moving, move.connection === c else { return }   // given up meanwhile
+        closeAttempt(for: c, by: .host, reason: AttemptLog.goodbyeReasonToken(goodbye.reason))
         let reason = goodbye.reason.isEmpty ? "unreadable" : goodbye.reason
         if sessionDead {
             print("path: the Mac said goodbye (\(reason)) on the new connection: the session ends with its words")
@@ -3871,6 +4010,7 @@ final class StreamClient: ObservableObject {
         // their next turn, since each checks that it is still `connection`, and its read loop goes on
         // only until the fence's pong (`deliver`), or stops at once without a fence.
         let reconnected = sessionDead
+        closeAttempt(for: old, by: .device, reason: "moved")
         let fenced = kind != .toWifi && !reconnected
         // Which Mac this is, by the new connection's own key, before it takes the session over: what the person shares goes
         // on without a gap, and nothing goes to another Mac.
@@ -4665,7 +4805,11 @@ final class StreamClient: ObservableObject {
             print("session: \(next?.word ?? "no word"), read from \(witness)path \(interfaces)")
         }
         #endif
-        if next != route { route = next }
+        let changed = next != route
+        if changed { route = next }
+        if changed, connected, let c = connection {
+            attemptLine(for: c, event: "route", details: [("route", Self.attemptRouteToken(next))])
+        }
     }
 
     #if DEBUG
@@ -4707,6 +4851,7 @@ final class StreamClient: ObservableObject {
     func adopt(_ c: NWConnection, session s: Session, key: Data) {
         if let old = connection {
             connection = nil
+            closeAttempt(for: old, by: .device, reason: "replaced")
             old.cancel()
         }
         abandonMove()
@@ -4745,7 +4890,8 @@ final class StreamClient: ObservableObject {
         }
         // The winner is `.ready` already: its hello goes out before anything the session sends,
         // which only starts once it is `connection`.
-        sendHello(on: c, pinned: true)   // a remote session is always pinned to a saved Mac's key
+        sendHello(on: c, pinned: true, route: s.route.isRemote ? "remote" : "network")   // a remote session is always pinned to a saved Mac's key
+        attemptLine(for: c, event: "ready", details: [("route", s.route.isRemote ? "remote" : "network")])
         sessionKeyForgotten()
         connection = c
         sessionKeyKnown(key)             // the winner's, checked against its pin as the handshake ran
@@ -4780,6 +4926,7 @@ final class StreamClient: ObservableObject {
         cancelRemoteDial()
         let c = connection
         connection = nil
+        if let c { closeAttempt(for: c, by: .device, reason: "user") }
         c?.cancel()
         tearDown(status: Self.lookingOnNetwork)
         setStatus(Self.lookingOnNetwork, kind: .searchingNetwork)
@@ -4946,6 +5093,33 @@ final class StreamClient: ObservableObject {
         }
     }
 
+    /// Drain messages and state events already delivered on the connection's queue before a home
+    /// deadline takes it away. Those events post to main in order; after a goodbye or a terminal
+    /// failure, use the normal end path instead of treating the Mac as not answering.
+    func resolveHomeDialDeadline(_ c: NWConnection, expired: @escaping (StreamClient) -> Void) {
+        queue.async { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === c, !self.connected else { return }
+                self.goodbye = self.takePendingGoodbye(from: c) ?? self.goodbye
+                if self.goodbye != nil {
+                    self.connectionLost(c)
+                    c.cancel()
+                    return
+                }
+                if self.finishPendingPinRefusal(from: c) { return }
+                switch c.state {
+                case .failed(let error):
+                    self.connectionLost(c, error: error)
+                    c.cancel()
+                case .cancelled:
+                    self.connectionLost(c)
+                default:
+                    expired(self)
+                }
+            }
+        }
+    }
+
     /// The connection ended: the Mac went away (host quit, Wi-Fi dropped, connection reset, a
     /// goodbye), or a remote dial's winner failed before its window list. `end` overrides what the
     /// error says (a message no Sill sends). A session at home whose connection ran over the cable
@@ -4957,7 +5131,14 @@ final class StreamClient: ObservableObject {
         // the move that carries the session on: SessionLink.release ends fences only.)
         if let released = link.release(c) { fenceEnded(c, released, why: "the direct connection closed") }
         DispatchQueue.main.async {
+            if self.finishPendingPinRefusal(from: c) { return }
+            if let error {
+                self.closeAttempt(for: c, by: .network, reason: Self.attemptErrorReason(error))
+            } else {
+                self.closeAttempt(for: c, by: .unknown, reason: "closed")
+            }
             guard self.connection === c else { return }   // stale callback from a connection we already replaced
+            self.goodbye = self.takePendingGoodbye(from: c) ?? self.goodbye
             // A Disconnect waiting for its keyframe: the person's leave stands, with no reconnect.
             if self.freshPictureWait != nil { self.finishDisconnect(); return }
             // A move carries the session on (`rescue`), not when this device closed the connection
@@ -6079,12 +6260,18 @@ final class StreamClient: ObservableObject {
         case .closed(let error):
             // EOF (the host closed cleanly) or a read error, between messages or in the middle of
             // one: both mean the Mac is gone.
-            if let error { print("read error: \(error)") }
+            if let error {
+                print("read error: \(error)")
+                closeAttempt(for: c, by: .network, reason: Self.attemptErrorReason(error))
+            } else {
+                closeAttempt(for: c, by: .host, reason: "closed")
+            }
             connectionLost(c, error: error)
         case .tooBig(let header):
             // Nothing a Sill host sends is bigger (docs/remote-access-plan.md §3.7): closed, and on
             // a remote dial that is "not Sill".
             print("closing: the host announced a \(header.payloadLength)-byte message (kind \(header.kind.rawValue))")
+            closeAttempt(for: c, by: .device, reason: "message-too-big")
             connectionLost(c, end: .notSill)
             c.cancel()
         }
@@ -6155,11 +6342,13 @@ final class StreamClient: ObservableObject {
             // The recording takes every frame as it came, before the display's own waits (Picture in Picture's
             // pause, a flushed layer, a locked Mac's blank): docs/recording-plan.md, rule 5.
             recordingTap?.frame(data, stamp: header.timestamp, isKeyframe: header.isKeyframe, arrival: arrival)
+            attemptLine(for: c, event: "frame-received", details: [("keyframe", header.isKeyframe ? "yes" : "no")], once: true)
             onFrame?(data, header.isKeyframe, header.timestamp)
         case .identityProof:
             quantumProofArrived(data, on: c)
         case .windowList:
             guard let list = Wire.decode(WindowList.self, from: data) else { return }
+            attemptLine(for: c, event: "first-list", once: true)
             let from = connection
             // A Mac switched to another user (docs/locked-mac-plan.md): its picture goes at once, here,
             // before any later frame (the Mac sends a black placeholder; an older one's last frame would stay
@@ -6482,10 +6671,14 @@ final class StreamClient: ObservableObject {
             // (GoodbyePolicy, when the connection ends). One that does not decode is a reason this
             // build does not know: its own words, and no reconnect.
             let goodbye = Wire.decode(Goodbye.self, from: data) ?? Goodbye(reason: "")
-            let from = connection
+            pendingEndLock.lock()
+            pendingGoodbyes[ObjectIdentifier(c)] = goodbye
+            pendingEndLock.unlock()
+            closeAttempt(for: c, by: .host, reason: AttemptLog.goodbyeReasonToken(goodbye.reason))
             DispatchQueue.main.async {
-                guard self.connection === from else { return }
-                self.goodbye = goodbye
+                let pending = self.takePendingGoodbye(from: c)
+                guard self.connection === c, let pending else { return }
+                self.goodbye = pending
             }
         case .camera:
             // Share Camera (StreamClient+Camera): the Mac's demand (type 3), the only type it sends. Only from the
