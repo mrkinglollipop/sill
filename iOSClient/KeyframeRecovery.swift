@@ -130,3 +130,41 @@ struct KeyframeRecovery {
         return .askNow
     }
 }
+
+/// What the display's decoder needs before it can take a sample: an installed format (made from
+/// the stream's parameter sets), and a keyframe after any change or interruption. The parameter
+/// sets come before every keyframe on the wire, so a repeated set switches nothing; a format that
+/// could not be made leaves no format installed, and the same sets are tried again next time they
+/// come. A sample that cannot be built, or a flush, holds deltas back until a keyframe reaches the
+/// layer. Pure; `Tests/checks/keyframe-recovery` checks it.
+struct HEVCDecoderReadiness<Format> {
+    enum FormatUpdate {
+        case unchanged
+        case installed(Format)
+        case failed
+    }
+
+    private var installed: (parameterSets: Data, format: Format)?
+    private(set) var waitingForKeyframe = true
+    var format: Format? { installed?.format }
+
+    mutating func updateFormat(parameterSets: Data, makeFormat: () -> Format?) -> FormatUpdate {
+        if installed?.parameterSets == parameterSets { return .unchanged }
+        waitForKeyframe()
+        guard let format = makeFormat() else {
+            installed = nil
+            return .failed
+        }
+        installed = (parameterSets, format)
+        return .installed(format)
+    }
+
+    func formatForSample(isKeyframe: Bool) -> Format? {
+        guard !waitingForKeyframe || isKeyframe else { return nil }
+        return format
+    }
+
+    mutating func waitForKeyframe() { waitingForKeyframe = true }
+
+    mutating func keyframeEnqueued() { waitingForKeyframe = false }
+}
