@@ -1152,8 +1152,9 @@ final class StreamClient: ObservableObject {
     #endif
 
     // Sessions and reconnecting (main thread; StreamClient+Remote.swift).
-    /// Why a remote dial was made: its failure copy and its retries depend on it.
-    enum DialReason: Equatable { case tap, automatic, connectRemotely, afterPairing, launchArgument }
+    /// Why a remote dial was made: its failure copy and its retries depend on it. `fallback` is a
+    /// foreground connection to a saved home row that did not answer, moved to Remote.
+    enum DialReason: Equatable { case tap, automatic, connectRemotely, afterPairing, launchArgument, fallback }
 
     /// The current connection's facts: set when it starts, cleared when it ends.
     struct Session {
@@ -1216,6 +1217,14 @@ final class StreamClient: ObservableObject {
         var rowListing: Double?
         var rowDials = 0
         var lastRowDialAt: Double?
+        /// That listed home row failed without an answer (no answer or a transient route failure,
+        /// never a refusal): Remote may be tried while the row stays listed
+        /// (DiscoveryPolicy.fallbackRoute) instead of waiting out its redials. Cleared when the row
+        /// is listed afresh, on return from the background, or by a row dial that connects.
+        var rowUnresponsive = false
+        /// This reconnect came from an initial tap's unresponsive home row: its status says
+        /// "Connecting to … remotely…" rather than "Reconnecting…".
+        var initial = false
         /// An unsaved Mac on an open door (`p=0`): the key its lost session saw, which every dial of
         /// its row pins (DiscoveryPolicy.reconnectKey, reconnectTrust: the security scan's finding 3,
         /// 2026-10-29); another key ends the reconnect, and a tap takes any key. A plain door under the
@@ -2327,6 +2336,7 @@ final class StreamClient: ObservableObject {
         if var r = reconnect {
             r.rowDials = 0
             r.lastRowDialAt = nil
+            r.rowUnresponsive = false
             reconnect = r
         }
         discoveryChanged()
@@ -3200,6 +3210,7 @@ final class StreamClient: ObservableObject {
             // "Connecting to…" never stays (a wired dial's fallback counts afresh from its own dial).
             DispatchQueue.main.asyncAfter(deadline: .now() + DiscoveryPolicy.tapDialDeadline) { [weak self] in
                 guard let self, self.connection === c, !self.connected, self.reconnect == nil else { return }
+                if self.homeDialTimedOut(c, name: name, macID: macID) { return }
                 #if DEBUG
                 print("session: \(name) not connected in \(DiscoveryPolicy.tapDialDeadline) s (\(c.state)); giving up")
                 #endif
@@ -3235,6 +3246,7 @@ final class StreamClient: ObservableObject {
                 #if DEBUG
                 print("reconnect: \(name) not ready in \(Self.reconnectDialWait) s (\(c.state)); letting it go and looking again")
                 #endif
+                self.noteHomeDialFailure(timedOut: true)
                 self.connection = nil
                 self.closeAttempt(for: c, by: .device, reason: "timeout")
                 c.cancel()                                                 // its .cancelled finds it replaced

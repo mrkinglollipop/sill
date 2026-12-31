@@ -681,7 +681,7 @@ extension StreamClient {
         print("remote: dial of \(name) failed: \(failure)\(candidate.map { " (\($0.key)\($0.remembered ? ", remembered" : ""))" } ?? ""): “\(words)”")
         #endif
         switch why {
-        case .automatic:
+        case .automatic, .fallback:
             guard var r = reconnect, r.macID == macID else { return }
             switch failure {
             case .revoked, .wrongMac, .remoteOff:
@@ -693,7 +693,8 @@ extension StreamClient {
                 r.remoteFailures += 1
                 r.nextRemoteAt = ProcessInfo.processInfo.systemUptime + DiscoveryPolicy.remoteRetryDelay(afterFailures: r.remoteFailures)
                 r.lastDial = Reconnect.Dial(failure: failure, candidate: candidate, report: report)
-                status = String(localized: "Reconnecting to \(name) remotely…")
+                status = why == .fallback ? String(localized: "Connecting to \(name) remotely…")
+                                           : String(localized: "Reconnecting to \(name) remotely…")
             }
             reconnect = r
             reconnectIfListed()
@@ -779,6 +780,9 @@ extension StreamClient {
             #if DEBUG
             print("reconnect: the dial of \(hostName) did not connect (\(error.map { "\($0)" } ?? end.map { "\($0)" } ?? "closed"))")
             #endif
+            // No answer or a transient route failure of a saved Remote Access Mac's listed home
+            // row lets the reconnect try Remote now (noteHomeDialFailure); a refusal does not.
+            noteHomeDialFailure(timedOut: error == nil && end == nil, error: error, end: end)
             tearDown(status: status, restartSearch: false)
             reconnectIfListed()
             return
@@ -884,6 +888,90 @@ extension StreamClient {
                          afterQuit: afterQuit, openKey: openKey)
     }
 
+    /// Whether a row is the Mac this reconnect is for (by its tag, else by name, never a row
+    /// whose tag names another Mac and never one whose pin already failed).
+    private func rowMatches(_ m: FoundMac, _ r: Reconnect) -> Bool {
+        if pinRefusedRows.contains(m.id) { return false }
+        return DiscoveryPolicy.reconnectMatches(savedID: r.macID, bonjourName: r.bonjourName, rowMacID: m.macID,
+                                                rowName: m.name, rowCarriesTag: m.carriesTag)
+    }
+
+    /// The automatic reconnect's dial of its Mac's home row did not connect: if the Mac is a saved
+    /// Remote Access one and the end was no answer or a transient route failure (never a goodbye, a
+    /// TLS refusal, a connection refusal or a pin/pairing refusal), remembers that the listed row
+    /// is unresponsive so `reconnectIfListed` may try Remote without waiting out its redials.
+    /// Main thread.
+    @discardableResult
+    func noteHomeDialFailure(timedOut: Bool = false, error: NWError? = nil, end: RemoteDialPolicy.End? = nil) -> Bool {
+        guard var r = reconnect, let id = r.macID ?? session?.macID, let mac = savedMac(id) else { return false }
+        var timed = timedOut, noWindowList = false, notSill = false
+        var tls: Int32?, posix: Int32?, dns: Int32?, goodbye: String?
+        if let error {
+            switch error {
+            case .posix(let code): posix = Int32(code.rawValue)
+            case .dns(let code): dns = Int32(code)
+            case .tls(let status): tls = status
+            default: break
+            }
+        }
+        if let end {
+            switch end {
+            case .timeout: timed = true
+            case .posix(let code): posix = code
+            case .dns(let code): dns = code
+            case .tls(let code), .tlsAfterReady(let code): tls = code
+            case .notSill: notSill = true
+            case .goodbye(let reason): goodbye = reason
+            case .noWindowList: noWindowList = true
+            }
+        }
+        let eligible = DiscoveryPolicy.remoteFallbackEligible(
+            saved: true, pinned: mac.fingerprintData != nil, remoteAllowed: r.remoteAllowed,
+            hasAddress: SavedMacs.hasAddress(mac, now: Date().timeIntervalSince1970),
+            revoked: mac.revoked == true, newKey: mac.newKey == true)
+        let fallback = eligible && DiscoveryPolicy.homeFallsBack(timedOut: timed, noWindowList: noWindowList, goodbye: goodbye,
+                                                                 tls: tls, posix: posix, dns: dns, notSill: notSill)
+        r.rowUnresponsive = fallback
+        reconnect = r
+        return fallback
+    }
+
+    /// A tap's (or another foreground initial dial's) home connection did not connect within
+    /// `DiscoveryPolicy.tapDialDeadline`: for a saved Remote Access Mac, try its Remote addresses
+    /// now rather than ending with "didn't answer". True when it did; false keeps the old words for
+    /// an unsaved Mac, one with no address, a revoked/new-key record, or a pairing's own watch.
+    /// Main thread.
+    @discardableResult
+    func homeDialTimedOut(_ c: NWConnection, name: String, macID: String?) -> Bool {
+        guard connection === c, !connected, reconnect == nil, afterPairingWatch == nil,
+              let s = session, !s.route.isRemote, let id = macID ?? s.macID, let mac = savedMac(id),
+              DiscoveryPolicy.remoteFallbackEligible(saved: true, pinned: mac.fingerprintData != nil, remoteAllowed: true,
+                                                      hasAddress: SavedMacs.hasAddress(mac, now: Date().timeIntervalSince1970),
+                                                      revoked: mac.revoked == true, newKey: mac.newKey == true)
+        else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        var r = lostReconnect(session: s, saved: mac, name: name, remoteAllowed: true)
+        r.initial = true
+        r.rowUnresponsive = true
+        r.rowDials = 1
+        r.lastRowDialAt = now
+        // The listing of the row just dialed: the fallback does not count as a new listing.
+        let network = macs.first { $0.route == .network && rowMatches($0, r) }
+        let direct = macs.first { $0.route == .direct && rowMatches($0, r) }
+        if let row = network ?? direct { r.rowListing = row.direct ? directSince[row.name] : sightings.since[row.name] }
+        reconnect = r
+        #if DEBUG
+        print("session: \(name) not connected in \(DiscoveryPolicy.tapDialDeadline) s (\(c.state)); trying Remote")
+        #endif
+        connection = nil
+        c.cancel()
+        cancelRemoteDial()
+        tearDown(status: status)
+        dialSaved(id, why: .fallback)
+        updateDiscovery()
+        return true
+    }
+
     /// The automatic reconnect's look, at every browser change, path change and due time
     /// (§7.4): the Mac's network row at once (over its cable first when it says "Wired": `dial`);
     /// its Direct row only once that has stayed Direct for `directWait` and the network last listed
@@ -910,17 +998,10 @@ extension StreamClient {
         // Picture in Picture; seen again, it looks at once (StreamClient+Window's `windowSeen`).
         guard WindowSessionPolicy.dials(windowPlace, pictureInPicture: pictureInPictureState.active) else { return false }
         let now = ProcessInfo.processInfo.systemUptime
-        let dialingAutomatically = remoteDial != nil || session?.why == .automatic
+        let dialingAutomatically = remoteDial != nil || session?.why == .automatic || session?.why == .fallback
         guard connection == nil || dialingAutomatically else { return false }
-        func matches(_ m: FoundMac) -> Bool {
-            // A row whose key was another's when the reconnect took it by name: never again (§7.6).
-            if pinRefusedRows.contains(m.id) { return false }
-            // By its tag; else by name, never a row whose tag names another Mac (DiscoveryPolicy.rowMac).
-            return DiscoveryPolicy.reconnectMatches(savedID: r.macID, bonjourName: r.bonjourName, rowMacID: m.macID,
-                                                    rowName: m.name, rowCarriesTag: m.carriesTag)
-        }
-        let network = macs.first { $0.route == .network && matches($0) }
-        let direct = macs.first { $0.route == .direct && matches($0) }
+        let network = macs.first { $0.route == .network && rowMatches($0, r) }
+        let direct = macs.first { $0.route == .direct && rowMatches($0, r) }
         // The network's sightings are by the name it lists: the Direct row's, else the name last
         // used with the Mac.
         let listedName = direct?.name ?? r.bonjourName
@@ -947,12 +1028,62 @@ extension StreamClient {
                     r.rowListing = listing
                     r.rowDials = 0
                     r.lastRowDialAt = nil
+                    r.rowUnresponsive = false
+                }
+                var homeDue = false
+                // A listed saved Remote Access Mac whose row failed without an answer: try Remote
+                // now instead of waiting out the row's redials (DiscoveryPolicy.fallbackRoute). The
+                // row stays preferred when its slower probe is due; a Remote dial in flight for the
+                // same listing is left alone so the two routes do not flap, while a fresh listing
+                // cleared `rowUnresponsive` above and takes over as before.
+                if let id, let saved = savedMac(id), r.rowUnresponsive,
+                   DiscoveryPolicy.remoteFallbackEligible(saved: true, pinned: saved.fingerprintData != nil,
+                                                           remoteAllowed: r.remoteAllowed,
+                                                           hasAddress: SavedMacs.hasAddress(saved, now: Date().timeIntervalSince1970),
+                                                           revoked: saved.revoked == true, newKey: saved.newKey == true) {
+                    if remoteDial != nil || connection != nil {
+                        reconnect = r
+                        return false
+                    }
+                    let probe = DiscoveryPolicy.homeProbeDue(failed: r.rowDials, lastDialAt: r.lastRowDialAt,
+                                                             foreground: appInForeground, now: now)
+                    let remoteDue = DiscoveryPolicy.remoteDialDue(listed: true, lostAt: r.lostAt,
+                                                                  networkLeftAt: savedSightings.leftAt[id],
+                                                                  rememberedDirect: r.rememberedDirect,
+                                                                  pathChangedSinceLoss: pathSignature != r.pathAtLoss,
+                                                                  now: now, homeUnresponsive: true, foreground: appInForeground)
+                    let remoteReady = remoteDue.dial && now >= r.nextRemoteAt
+                    switch DiscoveryPolicy.fallbackRoute(homeDue: probe.dial, remoteDue: remoteReady,
+                                                         remoteTried: r.remoteFailures > 0) {
+                    case .remote:
+                        if dialingAutomatically, let c = connection { connection = nil; c.cancel(); tearDown(status: status, restartSearch: false) }
+                        reconnect = r
+                        dialSaved(id, why: r.initial ? .fallback : .automatic)
+                        return true
+                    case .home:
+                        homeDue = true
+                    case nil:
+                        reconnect = r
+                        var next = probe.recheckAt
+                        if remoteDue.dial { next = [next, r.nextRemoteAt].compactMap { $0 }.min() }
+                        else if let at = remoteDue.recheckAt { next = [next, at].compactMap { $0 }.min() }
+                        if !appInForeground, now < r.lostAt + DiscoveryPolicy.redialWindow {
+                            next = [next, r.lostAt + DiscoveryPolicy.redialWindow].compactMap { $0 }.min()
+                        }
+                        if let at = next {
+                            let work = DispatchWorkItem { [weak self] in self?.reconnectIfListed() }
+                            reconnectCheck = work
+                            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, at - now), execute: work)
+                        }
+                        return false
+                    }
                 }
                 let line = DiscoveryPolicy.reconnectLine(mac: r.name, failed: r.rowDials, direct: mac.direct)
-                let due = DiscoveryPolicy.redialRow(failed: r.rowDials, lastDialAt: r.lastRowDialAt, foreground: appInForeground, now: now)
+                let due: (dial: Bool, recheckAt: Double?) = homeDue ? (dial: true, recheckAt: Optional<Double>.none)
+                    : DiscoveryPolicy.redialRow(failed: r.rowDials, lastDialAt: r.lastRowDialAt, foreground: appInForeground, now: now)
                 guard due.dial else {
                     // Listed, and not dialled now: the line for the dials so far ("…may be asleep…",
-                    // "Stopped trying…"), and the next look. No remote dial while a row lists the Mac.
+                    // "Stopped trying…"), and the next look.
                     reconnect = r
                     if status != line { status = line }
                     #if DEBUG
@@ -1019,7 +1150,10 @@ extension StreamClient {
         // Only a Mac this device has an address of: one paired at home with its Remote Access off waits for its row.
         if let id = r.macID, r.remoteAllowed, let mac = savedMac(id), !dialingAutomatically,
            SavedMacs.hasAddress(mac, now: Date().timeIntervalSince1970) {
-            if now >= r.lostAt + DiscoveryPolicy.redialWindow {
+            // In the foreground, keep retrying with the back-off while connecting, past the 120 s
+            // window; in the background stop when that window ends, as before.
+            let windowOpen = appInForeground || now < r.lostAt + DiscoveryPolicy.redialWindow
+            if !windowOpen {
                 r.remoteAllowed = false
                 reconnect = r
                 status = String(localized: "Stopped trying to reach \(r.name). Tap it to try again.")
@@ -1027,13 +1161,15 @@ extension StreamClient {
             } else {
                 let due = DiscoveryPolicy.remoteDialDue(listed: network != nil || direct != nil, lostAt: r.lostAt,
                                                         networkLeftAt: savedSightings.leftAt[id], rememberedDirect: r.rememberedDirect,
-                                                        pathChangedSinceLoss: pathSignature != r.pathAtLoss, now: now)
+                                                        pathChangedSinceLoss: pathSignature != r.pathAtLoss, now: now,
+                                                        homeUnresponsive: r.rowUnresponsive && network == nil && direct == nil,
+                                                        foreground: appInForeground)
                 if due.dial, now >= r.nextRemoteAt {
-                    dialSaved(id, why: .automatic)
+                    dialSaved(id, why: r.initial ? .fallback : .automatic)
                     return true
                 }
                 let next = due.dial ? r.nextRemoteAt : due.recheckAt
-                wake = [wake, next, r.lostAt + DiscoveryPolicy.redialWindow].compactMap { $0 }.min()
+                wake = [wake, next, appInForeground ? nil : r.lostAt + DiscoveryPolicy.redialWindow].compactMap { $0 }.min()
             }
         }
         if let at = wake {
