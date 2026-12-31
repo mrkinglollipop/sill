@@ -397,7 +397,7 @@ struct StreamScreen: View {
     /// Shake to Show Controls (Settings › This iPad): on unless turned off (FullScreenPolicy.shakeShows).
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// Start in Full Screen (#416): its switch, and this session's start (FullScreenPolicy.Start).
-    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = false
+    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn
     @State private var start = FullScreenPolicy.Start()
     /// Pinch (Settings › This iPad, PinchRouting, PR #261): Zoom Picture unless Zoom on ‹Mac› is chosen. Watched to
     /// undo the picture's zoom as fingers' pinch changes hands (`fingersPinch`), and for the tour's pinch row.

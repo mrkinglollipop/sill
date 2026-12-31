@@ -176,7 +176,7 @@ struct HostSettingsPanel: View {
     @AppStorage(LaptopFlat.switchKey) private var laptopFlat = LaptopFlat.defaultOn
     /// Shake to Show Controls (full screen, docs/full-screen-plan.md): on unless turned off, never sent.
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
-    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = false
+    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn
     /// Record Sound (#284, #303's key): the Mac's sound in the next recording, while it sends it; on unless turned
     /// off, never sent.
     @AppStorage(StreamClient.recordSoundKey) private var recordSound = true

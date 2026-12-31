@@ -424,8 +424,10 @@ enum FullScreenPolicy {
 
     // MARK: Start in Full Screen
 
-    /// Start in Full Screen (#416; Settings, under Full Screen), a Bool on this device, off unless turned on.
+    /// Start in Full Screen (#416; Settings, under Full Screen), a Bool on this device, on unless the person turns it off.
     static let startKey = "Sill.startInFullScreen"
+    /// The default for a device that never chose: on, so a session starts with the controls hidden.
+    static let startDefaultOn = true
 
     /// Start in Full Screen as one stream screen keeps it: with the switch on, the controls hide by themselves once, at a
     /// session's start, and never again in it, so controls the person brought back stay until the next session (the
