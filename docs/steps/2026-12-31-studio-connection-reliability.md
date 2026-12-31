@@ -30,3 +30,13 @@ and closure. A host that receives Hello uses the same UUID for the route, first 
 to the connection, and closure; the host cannot correlate a connection that fails before Hello.
 The new fields contain fixed reason/route tokens, not addresses or pairing material. A renderer
 snapshot subtracts dropped frames before treating any increase as a displayed picture.
+
+Review follow-up: an advertised replacement has a 65-second confirmation deadline in the app;
+a binding alone is not recovery. The silent-LAN loopback variant leaves the first ordinary
+replacement unanswered, checks that the next backoff is 5 seconds, and checks Remote Access stays
+on its original socket. A returning iPad window resets all three home-dial fields together; a late
+failure from the prior look cannot restore them. Home deadlines inspect decoded goodbyes and final
+errors before fallback. A finished pairing watch no longer holds later taps, and the retained
+Metal renderer rearms its first-draw witness on session clear, rejecting queued draws from an old
+generation. The Python integration checks for these review items failed before their fixes; the
+Swift transition fixture also exercises the production window-reset and deadline bodies.
