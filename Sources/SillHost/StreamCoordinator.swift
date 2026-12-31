@@ -5241,24 +5241,28 @@ package final class StreamCoordinator {
         // screen, whatever stop a device chose, which comes back after the unlock. Read now, ahead of the
         // lock's own change (`lockChanged`), so no other display's lock screen is ever built on.
         catalog.mainOnly = lockReading.locked
-        guard catalog.display != nil else { return nil }
-        // Sill's own windows (Settings, Log, the pairing window with its code) never go out
-        // in a Desktop stream. Fixed here at pipeline start: a running SCStream is never
-        // reconfigured, so a host that can show a pairing code (remote access) looks for
-        // Sill among every window when the last on-screen look missed it; excluding nothing
-        // would let a pairing window opened later reach the devices. Without Sill anywhere
-        // (the CLI has no windows), as before.
-        var resolved: SCRunningApplication? = nil
-        if catalog.ownApplication == nil, remote != nil {
-            resolved = await catalog.resolveOwnApplication()
-            guard !shuttingDown else { return nil }
-        }
         guard let d = catalog.display else { return nil }
-        let own = catalog.ownApplication ?? resolved      // the newest look's, read with its display
-        // But one: the Open panel a device's Get Files put up, while the pick lasts (PickPanel, `showFilesPick`).
-        let panel = pickShow?.window.map { [$0] } ?? []
-        let displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: panel) }
-            ?? SCContentFilter(display: d, excludingWindows: [])
+        // Sill's own windows (Settings, the log, the pairing window with its code) show in the
+        // Desktop picture. The privacy curtain's black windows stay out, or a darkened Mac would
+        // show the device only black; if any of them cannot be resolved, fall back to leaving
+        // Sill's whole app out for this stream. Fixed here at pipeline start: a running SCStream
+        // is never reconfigured.
+        let curtainNumbers = darken.curtainWindowNumbers
+        let curtain = curtainNumbers.isEmpty ? [] : await catalog.ownWindows(curtainNumbers)
+        guard !shuttingDown, catalog.display != nil else { return nil }
+        let found = Set(curtain.map { CGWindowID($0.windowID) })
+        let displayFilter: SCContentFilter
+        switch OwnApp.desktopFilter(curtain: curtainNumbers, found: found) {
+        case .allWindows(let except):
+            displayFilter = SCContentFilter(display: d, excludingWindows: curtain.filter { except.contains(CGWindowID($0.windowID)) })
+        case .excludingOwnApp:
+            var own = catalog.ownApplication
+            if own == nil { own = await catalog.resolveOwnApplication() }
+            guard !shuttingDown else { return nil }
+            displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: []) }
+                ?? SCContentFilter(display: d, excludingWindows: [])
+            print("Desktop: Sill's privacy curtain windows could not all be resolved; leaving Sill's windows out of this Desktop picture.")
+        }
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)

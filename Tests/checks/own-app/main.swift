@@ -43,6 +43,12 @@ for _ in 0..<5000 {
     check((got == nil) == (pid == own) && made.count == before + (pid == own ? 0 : 1), "\(pid) asked by \(own)")
 }
 
+check(OwnApp.desktopFilter(curtain: [], found: []) == .allWindows(except: []), "Desktop picture: no curtain up, Sill's own windows show")
+check(OwnApp.desktopFilter(curtain: [7, 8], found: [7, 8]) == .allWindows(except: [7, 8]), "a curtain up: its black windows are left out, Sill's others stay")
+check(OwnApp.desktopFilter(curtain: [7], found: [7, 9]) == .allWindows(except: [7]), "only the curtain's own numbers are left out")
+check(OwnApp.desktopFilter(curtain: [7, 8], found: [7]) == .excludingOwnApp, "a curtain window that could not be resolved leaves Sill's whole app out")
+check(OwnApp.desktopFilter(curtain: [7], found: []) == .excludingOwnApp, "no curtain window resolved: never show black")
+
 check(OwnApp.asksFocus(front: 501, own: own, ownKey: false), "another app in front: asked what has the keyboard")
 check(!OwnApp.asksFocus(front: own, own: own, ownKey: false), "Sill in front: nobody")
 check(!OwnApp.asksFocus(front: 501, own: own, ownKey: true), "a window of Sill's with the keyboard over another app: nobody")

@@ -804,7 +804,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `unminimize`, a window back from the Dock; an extension of WindowSizer) and
   `OwnApp` (Sill never works on itself for a device, 2026-12-27: an ask for its own app refused at the door, `refuses`, with
   the Desktop instead where `showsDesktop`; its own process never asked through Accessibility, `element`, `asksFocus`,
-  `asksWhatLies`; pure, `Tests/checks/own-app`, whose rules.py holds every host file to it) with
+  `asksWhatLies`; the Desktop picture shows Sill's own windows and leaves out only the privacy curtain's black windows,
+  `desktopFilter`; pure, `Tests/checks/own-app`, whose rules.py holds every host file to it) with
   `AppElement` (the one maker of an app's Accessibility element in the host); the coordinator drives them (StreamCoordinator.swift's "The Virtual
   Desktop": its stop, its make and removal through SillDisplays, its windows, following its device in
   place (`followVirtualDesktopInPlace`, `driveInPlace`; the device it is for kept as devices come and go,
@@ -1136,7 +1137,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `Curtain` and `LocalInput`: the dry run's `DryCurtain` and a test host's
   `FileInput`, whose file also takes `displays N` and `pointer showing|hidden`,
   everywhere but in Sill.app itself), `PrivacyCurtain.swift` (Sill.app's seams: `WindowCurtain`, the
-  black windows at level 1501; `CurtainView`, their black and the hint, drawn
+  black windows at level 1501, their window numbers reported for the Desktop picture's filter (`windowNumbers`,
+  `PrivacyScreen.curtainWindowNumbers`); `CurtainView`, their black and the hint, drawn
   offscreen for the previews; `PointerHider`, the pointer hidden over the black
   with CGDisplayHideCursor once Sill's connection may set it from the background,
   and hidden again (a show and a hide in one turn) when the rule says so: after the

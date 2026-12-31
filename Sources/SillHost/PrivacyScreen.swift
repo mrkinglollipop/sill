@@ -41,6 +41,9 @@ protocol Curtain: AnyObject {
     /// it) or lets every click through again. Sill.app's black windows are non-activating panels, so a click on one
     /// never brings Sill to the front.
     func clicks(taken: Bool)
+    /// The black windows up now, by window number (empty when none, or in the dry run): the Desktop picture leaves
+    /// them out so a darkened Mac does not show the device only black.
+    var windowNumbers: Set<CGWindowID> { get }
 }
 
 /// The seam where Sill learns of input it cannot observe (run 9 of PR #400): secure input (a password field or Secure
@@ -117,6 +120,9 @@ final class PrivacyScreen {
     /// than `DarkenPolicy.displaysReport` ago (the coordinator's: VirtualDesktopLife's rule, read, never acted on); nil
     /// answers no.
     var sillDisplayGoes: (@MainActor (Double) -> Bool)?
+    /// The black curtain windows up now, by window number: the Desktop picture leaves them out while showing Sill's
+    /// own windows.
+    var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }
     /// When macOS last reported a display change while darkening is on (Sill.app's DisplayChanges; a test host's
     /// `displays N`): the hold for Sill's own display lasts until the displays have been still `DarkenPolicy.displaysSettle`.
     private var lastDisplayChange: Double?
@@ -593,6 +599,7 @@ final class DryCurtain: Curtain {
     /// Sill.app would hold a hide now: the rule said hidden and the calls are found here.
     private var wouldHold = false
     var pointerHeld: Bool { wouldHold }
+    var windowNumbers: Set<CGWindowID> { [] }
 
     /// Rule 15, renewed: says what Sill.app would do, and counts it as Sill.app does (the cause's key).
     func renewPointer(_ cause: DarkenPolicy.PointerCause) {

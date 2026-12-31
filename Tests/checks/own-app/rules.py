@@ -39,6 +39,14 @@ rule("!$0.isTerminated && $0.processIdentifier != getpid()" in last and last.cou
 catalog = part(host["WindowCatalog.swift"], "private func installedAppsFound(", "\n    }\n")
 rule(catalog.index("let found = all.filter { !SillItself.isIt($0.bundleID) }") < catalog.index("let apps = found.map"), "the Apps list a device gets leaves Sill out")
 
+capture = switch[switch.index("private func desktopCapture()"):]
+rule("let curtainNumbers = darken.curtainWindowNumbers" in capture and "OwnApp.desktopFilter(curtain: curtainNumbers" in capture
+     and "SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: [])" in capture
+     and "excludingApplications: [own], exceptingWindows: panel" not in capture,
+     "the Desktop picture shows Sill's own windows and leaves out only the resolved privacy curtain (falling back to the whole app)")
+rule("var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }" in host["PrivacyScreen.swift"]
+     and "var windowNumbers: Set<CGWindowID>" in host["PrivacyCurtain.swift"], "the privacy curtain reports its black windows' numbers")
+
 panels = part(read("Sources/SillMenuBar/FilePanels.swift"), "private static func activateSill()", "\n    }\n")
 rule("AXUIElementCreateApplication(getpid())" in panels and not re.search(r"async|Dispatch|Task|detach", panels), "Sill.app's one call to itself stays on the main thread")
 print(f"rules: {sum(rules)} passed, {len(rules) - sum(rules)} failed")
