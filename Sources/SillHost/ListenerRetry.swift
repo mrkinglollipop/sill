@@ -29,6 +29,29 @@ package enum ListenerRetry {
         advertises ? registered : ready
     }
 
+    /// An advertised AWDL listener can bind successfully and then fail in DNS-SD a minute later.
+    /// Try ordinary LAN first. Re-offer AWDL only after a confirmed LAN registration and an idle grace.
+    package struct PeerFallback {
+        package static let probeDelay: TimeInterval = 300
+        private var suppressed = false
+
+        package init() {}
+
+        package mutating func failed(dnsError: Int32?, peerToPeer: Bool, advertises: Bool) -> Bool {
+            guard dnsError == -65568, peerToPeer, advertises else { return false } // kDNSServiceErr_Timeout
+            suppressed = true
+            return true
+        }
+
+        package func offersDirect(wanted: Bool) -> Bool { wanted && !suppressed }
+
+        package func canProbe(wanted: Bool, registered: Bool, hasClients: Bool) -> Bool {
+            suppressed && wanted && registered && !hasClients
+        }
+
+        package mutating func probe() { suppressed = false }
+    }
+
     /// The log's line when a try is due: the wait in whole seconds and which try it is.
     package static func waitLine(failures: Int) -> String {
         "Listener: trying again in \(Int(delay(afterFailures: failures))) s (try \(failures))."

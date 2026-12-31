@@ -28,6 +28,23 @@ check(!ListenerRetry.recovered(ready: true, registered: false, advertises: true)
 check(ListenerRetry.recovered(ready: true, registered: false, advertises: false), "not advertised: ready ends the run")
 check(!ListenerRetry.recovered(ready: false, registered: false, advertises: false), "not advertised: nothing yet")
 
+// The Studio's Dec 31 loop: a DNS timeout with Direct Wireless offered must back off from AWDL,
+ // not retry that same mode every time. A healthy LAN confirmation is required before probing again.
+var fallback = ListenerRetry.PeerFallback()
+check(fallback.failed(dnsError: -65568, peerToPeer: true, advertises: true), "registration timeout falls back")
+check(!fallback.offersDirect(wanted: true), "a failed AWDL listener is replaced by ordinary LAN")
+check(!fallback.canProbe(wanted: true, registered: false, hasClients: false), "LAN must confirm before probing")
+check(!fallback.canProbe(wanted: true, registered: true, hasClients: true), "never probe over a working session")
+check(fallback.canProbe(wanted: true, registered: true, hasClients: false), "a later idle probe is allowed")
+fallback.probe()
+check(fallback.offersDirect(wanted: true), "the idle probe tries Direct Wireless again")
+check(!fallback.offersDirect(wanted: false), "the setting off is never overridden")
+check(!fallback.failed(dnsError: -65568, peerToPeer: false, advertises: true), "an ordinary LAN timeout is not an AWDL fault")
+check(!fallback.failed(dnsError: -65563, peerToPeer: true, advertises: true), "ServiceNotRunning still uses ordinary retry")
+check(fallback.offersDirect(wanted: true), "ordinary retry preserves Direct Wireless")
+check(!fallback.failed(dnsError: -65568, peerToPeer: true, advertises: false), "an unadvertised host does not fall back")
+check(fallback.failed(dnsError: -65568, peerToPeer: true, advertises: true), "a failed probe falls back again")
+
 // The words.
 same(ListenerRetry.waitLine(failures: 1), "Listener: trying again in 2 s (try 1).", "the log's line before the first try")
 same(ListenerRetry.waitLine(failures: 7), "Listener: trying again in 30 s (try 7).", "the log's line before the seventh")
@@ -46,19 +63,11 @@ let status = squeeze(source("Sources/SillMenuBar/StatusText.swift"))
 check(!server.isEmpty && !coordinator.isEmpty && !status.isEmpty, "the sources read")
 func has(_ text: String, _ piece: String, _ what: String) { check(text.contains(squeeze(piece)), what) }
 
-has(server, """
-    print("Listener failed: \\(e)")
-    guard let handler = onListenerFailed else { exit(1) }   // the CLI, as always
-    handler(e)
-    scheduleRetry()
-    default:
-    """, "a failed listener: the CLI exits as always, the app tries again")
-has(server, """
-    handler(e)
-    onListenerState?(.failed(e))
-    if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }
-    scheduleRetry()
-    """, "a replacement that failed on every port: tried again too, without disconnecting anyone for it")
+has(server, "listenerFailed(e, on: l)", "the Network.framework failure enters the retry path")
+has(server, "didFailListener(e) if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }",
+    "a replacement that failed uses the same retry path without disconnecting anyone for a retry")
+has(server, "else if !testsRegistrationTimeout { exit(1) }", "the CLI still exits on failure")
+has(server, "fallBackFromDirect(after: e) scheduleRetry()", "the retry uses the new fallback state")
 has(server, "listenerFailures += 1", "each failure counts")
 has(server, "print(ListenerRetry.waitLine(failures: listenerFailures))", "each wait is said in the log")
 has(server, "queue.asyncAfter(deadline: .now() + ListenerRetry.delay(afterFailures: listenerFailures), execute: item)",
@@ -69,12 +78,11 @@ has(server, "guard started, swap == .idle, retry || wantedPeerToPeer != peerToPe
 has(server, "retryItem?.cancel(); retryItem = nil      // this replacement is the try",
     "any replacement is the try: no second one after it")
 has(server, "swapIsRetry = retry", "the replacement knows it is a try")
-has(server, """
-    if swapIsRetry {
-    print(ListenerRetry.backLine(port: l.port?.rawValue, advertised: serviceNameAndType != nil))
-    return
-    }
-    """, "a try once listening: its own line, and no Direct Wireless disconnects")
+has(server, "if swapIsRetry { print(ListenerRetry.backLine(port: l.port?.rawValue, advertised: registered))",
+    "a retry has its own confirmation line")
+has(server, "if announcingReplacement { announcingReplacement = false reportReplacement(on: l, registered: true) }",
+    "only a Bonjour confirmation reports the replacement as advertised")
+check(!server.contains("reportReplacement(on: l, registered: true) } if !swapIsRetry"), "setting a service is not confirmation")
 has(server, "if ListenerRetry.recovered(ready: true, registered: false, advertises: serviceNameAndType != nil) { listenerFailures = 0 }",
     "ready ends the run where nothing is advertised")
 has(server, "if ListenerRetry.recovered(ready: false, registered: true, advertises: true) { listenerFailures = 0 }",

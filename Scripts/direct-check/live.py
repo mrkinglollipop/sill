@@ -12,7 +12,7 @@ none). Each host lives under 45 s. The hop itself is hop.py's, which is not for 
     Scripts/direct-check/live.py OUT
 
 Needs .build/release/SillHost. Exits 1 when a verdict fails."""
-import importlib.util, os, re, sys
+import importlib.util, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -55,6 +55,50 @@ def rest(out):
     verdict(len(h.all(REST)) == 1 and len(h.all(ON)) == 1 and not h.all(r"disconnecting|Listener failed"), "one rest, one offer, nobody disconnected for it")
 
 
+def timeout(out):
+    print("== timeout: AWDL re-offer loses Bonjour; ordinary LAN comes back, remote stays up", flush=True)
+    h = Host(out, "timeout", {"SILL_TEST_REGISTRATION_TIMEOUT": "1",
+                              "SILL_TEST_SERVICE_TYPE": "_silltest._tcp",
+                              "SILL_TEST_REMOTE_DIR": os.path.abspath(os.path.join(out, "timeout-remote"))},
+             args=("--direct-wireless", "--remote"), want_ports=2)
+    try:
+        line = r"^Remote access: listening on port (\\d+)"
+        h.wait_for(line)
+        remote_port = port(h, line)
+        if remote_port is None:
+            verdict(False, "identified the remote listener")
+            return
+        remote = int(remote_port)
+        h.port = next(p for p in h.ports if p != remote)
+
+        def listener_fds():
+            result = subprocess.run(["lsof", "-nP", "-a", "-p", str(h.p.pid), "-iTCP", "-sTCP:LISTEN"],
+                                    check=True, capture_output=True, text=True)
+            return {int(m.group(2)): m.group(1) for row in result.stdout.splitlines()
+                    if (m := re.search(r"^\\S+\\s+\\S+\\s+\\S+\\s+(\\S+).*127\\.0\\.0\\.1:(\\d+) \\(LISTEN\\)", row))}
+
+        remote_fd = listener_fds().get(remote)
+        client(h, out, "timeout-trigger", h.now() + 0.1, 5, args=("desktop",)).join()
+        failed = h.wait_for(r"^Listener failed: .*65568", timeout=15)
+        verdict(failed is not None and h.first(r"retrying ordinary home discovery first") is not None,
+                "the re-offered peer-to-peer listener failed with the Studio's DNS timeout")
+        recovered = h.wait_for(r"^Listener: listening on port \\d+ again, advertised again\\.")
+        confirmed = h.first(r"^Test registration confirmed: peer-to-peer off", after=failed or h.now())
+        verdict(failed is not None and confirmed is not None and recovered is not None
+                and failed < confirmed <= recovered and recovered - failed < 9,
+                "ordinary LAN registered before the recovery log, within the first retry")
+        verdict(remote_fd is not None and listener_fds().get(remote) == remote_fd and len(h.all(line)) == 1,
+                "the remote listener kept its original socket throughout recovery")
+        if recovered is not None:
+            ready = r"^Listener: listening on port (\\d+) again"
+            client(h, out, "timeout-recovered", h.now() + 0.1, 2, args=("desktop",), port=int(port(h, ready))).join()
+            verdict(frames(out, "timeout-recovered")[0] > 0, "ordinary LAN serves the next client")
+        verdict(len(h.all(r"^Listener failed:")) == 1 and not h.all(r"trying Direct Wireless again"),
+                "no immediate AWDL retry loop")
+    finally:
+        h.stop()
+
+
 def direct(out):
     print("== direct: nothing rests under a device connected directly", flush=True)
     h = Host(out, "direct", {"SILL_TEST_PEER_TO_PEER_INTERFACE": "lo0"}, args=("--direct-wireless",))
@@ -72,7 +116,7 @@ def off(out):
 if __name__ == "__main__":
     if len(sys.argv) != 2: raise SystemExit(__doc__)
     out = sys.argv[1]; os.makedirs(out, exist_ok=True)
-    rest(out); direct(out); off(out)
+    rest(out); direct(out); off(out); timeout(out)
     bad = [w for ok, w in privacy.verdicts if not ok]
     print(f"direct-check: {len(privacy.verdicts) - len(bad)} of {len(privacy.verdicts)} hold")
     sys.exit(1 if bad else 0)

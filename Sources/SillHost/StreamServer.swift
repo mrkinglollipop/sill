@@ -601,7 +601,9 @@ final class StreamServer {
     private let testHost: Bool
     private let wiredHomeOnly: Bool
     private var peerToPeer = false                   // what `listener` was built with
-    private var wantedPeerToPeer = false             // the newest request: `direct.offered`
+    private var wantedPeerToPeer: Bool { peerFallback.offersDirect(wanted: direct.offered) }
+    private var peerFallback = ListenerRetry.PeerFallback()
+    private var peerProbeItem: DispatchWorkItem?
     /// Direct Wireless Connection: the setting, and whether it rests (DirectRest).
     private var direct = DirectRest()
     /// DirectRest's wait under way: to rest, or to offer it again.
@@ -617,12 +619,13 @@ final class StreamServer {
     /// The replacement under way tries a failed listener again (ListenerRetry, issue #318), rather
     /// than following Direct Wireless: its own line once listening, and no peer-to-peer disconnects.
     private var swapIsRetry = false
+    private var announcingReplacement = false
     /// Failures in a row of the listener (ListenerRetry); 0 once one registers or, unadvertised, is ready.
     private var listenerFailures = 0
     /// The next try of a failed listener, while one waits.
     private var retryItem: DispatchWorkItem?
     /// The name Bonjour registered while that registration lasts (ServiceRefresh): set by `.add`, cleared by
-    /// `.remove` and by a failed listener, kept through a replacement (whose own `.add` follows). Behind `portLock`.
+    /// `.remove`, failure or replacement. A new listener must confirm its own registration. Behind `portLock`.
     private var registeredName: String?
     /// The registration's refresh (ServiceRefresh): what started the series under way, its next try, and the
     /// last network seen. Sill.app's, and a test host's under SILL_TEST_REGISTRATION; the CLI's never.
@@ -674,7 +677,7 @@ final class StreamServer {
         if test, Self.testLoopback { print("Test listener: loopback only (SILL_TEST_LOOPBACK); reach this host at 127.0.0.1.") }
         listener = try Self.makeListener(peerToPeer: false, port: nil, door: door, loopback: test && Self.testLoopback,
                                          wiredHomeOnly: wiredHomeOnly)
-        listener.service = makeService()
+        if !testsRegistrationTimeout { listener.service = makeService() }
         wire(listener)
         door?.server = self
     }
@@ -893,18 +896,8 @@ final class StreamServer {
                 catchRecordUp()
                 if ListenerRetry.recovered(ready: true, registered: false, advertises: serviceNameAndType != nil) { listenerFailures = 0 }
             case .failed(let e):
-                if case .settling(let n) = swap {
-                    // A replacement failed after binding: its own fallback (another port, else the
-                    // rule below), reported from there.
-                    l.cancel()
-                    replacementFailed(e, swap: n)
-                    return
-                }
-                registrationGone()   // a failed listener's registration went with it: ListenerRetry's now
-                print("Listener failed: \(e)")
-                guard let handler = onListenerFailed else { exit(1) }   // the CLI, as always
-                handler(e)
-                scheduleRetry()
+                listenerFailed(e, on: l)
+                return
             default:
                 break
             }
@@ -920,10 +913,8 @@ final class StreamServer {
                 if !testEventsScheduled { testEventsScheduled = true; scheduleTestRegistrationEvents() }
             }
             if case .add(let endpoint) = change, case .service(let name, _, _, _) = endpoint {
-                if ListenerRetry.recovered(ready: false, registered: true, advertises: true) { listenerFailures = 0 }
-                defer { catchRecordUp() }
-                registered(name)
-                if !serviceIsTest { onServiceRegistered?(name) }
+                confirmedRegistration(name, on: l)
+                catchRecordUp()
             } else if case .remove(let endpoint) = change {
                 // An old name going (a rename's, or a "(2)" no longer needed) is no loss of the one registered now.
                 var name: String?
@@ -946,7 +937,7 @@ final class StreamServer {
         queue.async { [self] in
             directItem?.cancel(); directItem = nil
             direct.set(on: on, devices: directDevices)
-            wantedPeerToPeer = direct.offered
+            schedulePeerProbe()
             onDirectResting?(direct.resting)
             guard started else { return }
             beginSwap()
@@ -970,6 +961,7 @@ final class StreamServer {
     /// offered again, after DirectRest's wait, if that is still right by then. The listener is replaced
     /// exactly as for the setting; connections outlive it.
     private func directDevicesChanged() {
+        schedulePeerProbe()
         switch direct.changed(directDevices) {
         case .stay:
             directItem?.cancel(); directItem = nil
@@ -979,7 +971,7 @@ final class StreamServer {
                 guard let self else { return }
                 directItem = nil
                 guard direct.waited(directDevices) else { return }
-                wantedPeerToPeer = direct.offered
+                schedulePeerProbe()
                 onDirectResting?(direct.resting)
                 beginSwap()
             }
@@ -999,8 +991,9 @@ final class StreamServer {
         swap = .cancelling(n)
         let old = listener
         let oldPort = old.port   // nil for a listener that failed or was never ready: any port then
-        // Its registration ending is not the Mac leaving: the status keeps the name through the
-        // replacement, whose own registration brings it back.
+        // Accepted connections stay, but the old listener's advertisement no longer counts.
+        invalidateRegistration()
+        if serviceNameAndType != nil, !serviceIsTest { onServiceRegistered?(nil) }
         old.serviceRegistrationUpdateHandler = nil
         old.stateUpdateHandler = { [weak self] state in
             guard let self, case .cancelled = state, swap == .cancelling(n) else { return }
@@ -1050,14 +1043,98 @@ final class StreamServer {
         guard swap == .settling(n), l === listener else { return }
         swap = .idle
         if wantedPeerToPeer != peerToPeer { beginSwap(); return }
-        l.service = makeService()
+        announcingReplacement = serviceNameAndType != nil
+        offerService(on: l)
+        if !announcingReplacement { reportReplacement(on: l, registered: false) }
+        if !swapIsRetry, !direct.on { disconnectPeerToPeerClients() }
+    }
+
+    private func reportReplacement(on l: NWListener, registered: Bool) {
         if swapIsRetry {
-            print(ListenerRetry.backLine(port: l.port?.rawValue, advertised: serviceNameAndType != nil))
+            print(ListenerRetry.backLine(port: l.port?.rawValue, advertised: registered))
+        } else {
+            let at = l.port.map { " on port \($0.rawValue)" } ?? ""
+            print("Direct wireless \(direct.word): listening\(at) again" + (registered ? ", advertised again." : "."))
+        }
+    }
+
+    /// Do not call a TCP bind an advertisement. Only the current listener's Bonjour `.add` says so.
+    private func confirmedRegistration(_ name: String, on l: NWListener) {
+        if ListenerRetry.recovered(ready: false, registered: true, advertises: true) { listenerFailures = 0 }
+        registered(name)
+        if !serviceIsTest { onServiceRegistered?(name) }
+        if announcingReplacement {
+            announcingReplacement = false
+            reportReplacement(on: l, registered: true)
+        }
+        schedulePeerProbe()
+    }
+
+    /// Test only: on loopback, stand in for Bonjour rather than advertising even a private test type.
+    /// The AWDL re-offer after a rest fails after the socket is ready; ordinary LAN is confirmed later.
+    private static let testRegistrationTimeout = ProcessInfo.processInfo.environment["SILL_TEST_REGISTRATION_TIMEOUT"] == "1"
+
+    private var testsRegistrationTimeout: Bool { loopbackOnly && serviceIsTest && Self.testRegistrationTimeout }
+
+    private func offerService(on l: NWListener) {
+        guard testsRegistrationTimeout, let name = serviceNameAndType?.name else { l.service = makeService(); return }
+        let timeout = peerToPeer && swapCount > 0
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self, weak l] in
+            guard let self, let l, l === listener, swap == .idle else { return }
+            if timeout { listenerFailed(.dns(-65568), on: l) }
+            else {
+                print("Test registration confirmed: peer-to-peer \(peerToPeer ? "on" : "off").")
+                confirmedRegistration(name, on: l)
+            }
+        }
+    }
+
+    private func listenerFailed(_ e: NWError, on l: NWListener) {
+        if case .settling(let n) = swap {
+            l.cancel()
+            replacementFailed(e, swap: n)
             return
         }
-        let at = l.port.map { " on port \($0.rawValue)" } ?? ""
-        print("Direct wireless \(direct.word): listening\(at) again" + (serviceNameAndType == nil ? "." : ", advertised again."))
-        if !direct.on { disconnectPeerToPeerClients() }
+        didFailListener(e)
+    }
+
+    private func didFailListener(_ e: NWError) {
+        registrationGone()
+        print("Listener failed: \(e)")
+        if let handler = onListenerFailed { handler(e) }
+        else if !testsRegistrationTimeout { exit(1) }   // the CLI, as always
+        onListenerState?(.failed(e))
+        fallBackFromDirect(after: e)
+        scheduleRetry()
+    }
+
+    /// Only the home listener reaches here. The separate Remote Access listener is untouched.
+    private func fallBackFromDirect(after error: NWError) {
+        guard case .dns(let code) = error,
+              peerFallback.failed(dnsError: code, peerToPeer: peerToPeer, advertises: serviceNameAndType != nil)
+        else { return }
+        print("Listener: Bonjour timed out with Direct Wireless; retrying ordinary home discovery first.")
+    }
+
+    /// Give Direct Wireless another chance after five idle minutes with ordinary Bonjour registered.
+    /// A new client or a lost registration cancels that chance; repeated timeouts use the same grace.
+    private func schedulePeerProbe() {
+        guard peerFallback.canProbe(wanted: direct.offered, registered: registeredServiceName != nil,
+                                    hasClients: !clients.isEmpty)
+        else { peerProbeItem?.cancel(); peerProbeItem = nil; return }
+        guard peerProbeItem == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            peerProbeItem = nil
+            guard peerFallback.canProbe(wanted: direct.offered, registered: registeredServiceName != nil,
+                                        hasClients: !clients.isEmpty)
+            else { return }
+            peerFallback.probe()
+            print("Listener: trying Direct Wireless again.")
+            beginSwap()
+        }
+        peerProbeItem = item
+        queue.asyncAfter(deadline: .now() + ListenerRetry.PeerFallback.probeDelay, execute: item)
     }
 
     /// On `queue`, once the setting is off and the listener runs without peer-to-peer: disconnects every client that still
@@ -1149,6 +1226,11 @@ final class StreamServer {
         return ClientLink.Interface(name: interface.name, type: type)
     }
 
+    private func isDNSRegistrationError(_ error: NWError) -> Bool {
+        if case .dns = error { return true }
+        return false
+    }
+
     /// On `queue`: a replacement could not be bound, or failed once bound. Refused on its old port,
     /// it takes any port. Refused there too, the listener has failed and the existing rule applies
     /// (the app shows it and keeps running; the CLI exits). It never goes back to the old flag: the
@@ -1158,21 +1240,16 @@ final class StreamServer {
     /// app keeps running): off means no AWDL, listener or not.
     private func replacementFailed(_ e: NWError, swap n: Int) {
         guard swap == .settling(n) else { return }
-        if let port = replacementPort {
+        // A DNS-SD error is not a port conflict; changing ports cannot fix this registration.
+        if let port = replacementPort, !isDNSRegistrationError(e) {
             let who = swapIsRetry ? "Listener" : "Direct wireless \(direct.word)"
             print("\(who): port \(port.rawValue) unavailable (\(e)); trying another port.")
             bindReplacement(on: nil, swap: n)
             return
         }
         swap = .idle
-        peerToPeer = wantedPeerToPeer
-        registrationGone()   // the listener it replaced, and its registration, are gone
-        print("Listener failed: \(e)")
-        guard let handler = onListenerFailed else { exit(1) }   // the CLI, as always
-        handler(e)
-        onListenerState?(.failed(e))
+        didFailListener(e)
         if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }
-        scheduleRetry()
     }
 
     /// On `queue`, after the listener failed (Sill.app only: the CLI has exited): its next try,
@@ -1239,6 +1316,7 @@ final class StreamServer {
     /// did). In Sill.app a series of tries starts, which sets it again if no new one comes.
     private func registrationRemoved() {
         portLock.lock(); let name = registeredName; registeredName = nil; portLock.unlock()
+        peerProbeItem?.cancel(); peerProbeItem = nil
         guard refreshes else { return }
         print(ServiceRefresh.removedLine(name: name))
         startRefresh(.removed)
@@ -1246,8 +1324,14 @@ final class StreamServer {
 
     /// On `queue`: the listener failed, and its registration with it. ListenerRetry tries it again; a
     /// series of tries under way stops.
-    private func registrationGone() {
+    private func invalidateRegistration() {
+        announcingReplacement = false
         portLock.lock(); registeredName = nil; portLock.unlock()
+        peerProbeItem?.cancel(); peerProbeItem = nil
+    }
+
+    private func registrationGone() {
+        invalidateRegistration()
         refreshItem?.cancel(); refreshItem = nil
         refreshCause = nil
     }
@@ -1299,7 +1383,7 @@ final class StreamServer {
         print(ServiceRefresh.stepLine(step, try: n))
         switch step {
         case .setService:
-            if swap == .idle { listener.service = makeService() }
+            if swap == .idle { offerService(on: listener) }
         case .replaceListener:
             beginSwap(retry: true)
         }
@@ -1352,7 +1436,7 @@ final class StreamServer {
             if wantedPeerToPeer != peerToPeer {
                 do {
                     let l = try makeListener(peerToPeer: wantedPeerToPeer, port: nil)
-                    l.service = makeService()
+                    if !testsRegistrationTimeout { l.service = makeService() }
                     wire(l)
                     listener = l
                     peerToPeer = wantedPeerToPeer
@@ -1363,7 +1447,7 @@ final class StreamServer {
             started = true
             // The TXT record is set by now (the coordinator sets it before start): a fresh tag; and the Mac's
             // name for Sill, which the coordinator may have set since init.
-            if txtRecord != nil || serviceNameAndType != nil { listener.service = makeService() }
+            if txtRecord != nil || serviceNameAndType != nil { offerService(on: listener) }
             listener.start(queue: queue)
             if refreshes { watchNetwork() }   // the registration's refresh at a network change (ServiceRefresh)
         }
@@ -1382,7 +1466,7 @@ final class StreamServer {
             retiredServiceNames.remove(name)
             serviceNameAndType = (name, s.type)
             guard started, swap == .idle else { return }
-            listener.service = makeService()
+            if !testsRegistrationTimeout { listener.service = makeService() }
             print("Advertised as \u{201C}\(name)\u{201D}" + (serviceIsTest ? " (the test registration)." : "."))
         }
     }
@@ -1395,7 +1479,7 @@ final class StreamServer {
     func updateService() {
         queue.async { [self] in
             guard started, swap == .idle, serviceNameAndType != nil, txtRecord != nil else { return }
-            listener.service = makeService()
+            if !testsRegistrationTimeout { listener.service = makeService() }
         }
     }
 
@@ -1413,7 +1497,7 @@ final class StreamServer {
     /// During a Direct Wireless replacement nothing: its advertising step reads what is said by then.
     private func catchRecordUp() {
         guard recordBehind, started, swap == .idle, txtRecord != nil, serviceNameAndType != nil, port != nil, registeredServiceName != nil else { return }
-        listener.service = makeService()
+        if !testsRegistrationTimeout { listener.service = makeService() }
     }
 
     /// The port the listener got, once it is ready: how test clients reach the synthetic host.

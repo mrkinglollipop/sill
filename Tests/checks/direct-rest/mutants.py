@@ -39,7 +39,7 @@ MUTANTS = [
     ("W1 a rest disconnects direct devices", SERVER, "        if !direct.on { disconnectPeerToPeerClients() }\n    }\n\n    /// On `queue`, once the setting", "        if !peerToPeer { disconnectPeerToPeerClients() }\n    }\n\n    /// On `queue`, once the setting"),
     ("W2 turned off while resting: direct devices stay", SERVER, "            print(direct.unchangedLine)\n            if !direct.on { disconnectPeerToPeerClients() }", "            print(direct.unchangedLine)"),
     ("W3 a rest refuses a held direct device", SERVER, "swap == .idle, !direct.on, runsPeerToPeer(c)", "swap == .idle, !peerToPeer, runsPeerToPeer(c)"),
-    ("W4 the setting ignores the rest", SERVER, "            direct.set(on: on, devices: directDevices)\n            wantedPeerToPeer = direct.offered", "            direct.set(on: on, devices: directDevices)\n            wantedPeerToPeer = on"),
+    ("W4 the setting ignores the rest", SERVER, "peerFallback.offersDirect(wanted: direct.offered) }", "peerFallback.offersDirect(wanted: direct.on) }"),
     ("W5 a device's coming unseen", SERVER, "        directDevicesChanged()\n        updateTicking()\n        updateSweep()\n        return true", "        updateTicking()\n        updateSweep()\n        return true"),
     ("W6 its leaving unseen", SERVER, "        directDevicesChanged()\n        updateTicking()\n        updateSweep()\n        updatePictureRests()\n        if client.audioCodec", "        updateTicking()\n        updateSweep()\n        updatePictureRests()\n        if client.audioCodec"),
     ("W7 the listener not replaced", SERVER, "                onDirectResting?(direct.resting)\n                beginSwap()\n", "                onDirectResting?(direct.resting)\n"),

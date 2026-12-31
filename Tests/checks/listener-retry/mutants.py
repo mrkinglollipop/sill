@@ -23,9 +23,8 @@ MUTANTS = [
     ("R9 advertised unsaid", RULE, '(advertised ? ", advertised again." : ".")', '"."'),
     ("R10 the old subtitle", RULE, '"\\(error). Sill is trying again."', '"\\(error). Quit and reopen Sill to try again."'),
     # the wiring
-    ("W1 a failure never tried again", SERVER, "                handler(e)\n                scheduleRetry()\n", "                handler(e)\n"),
-    ("W2 a failed replacement never tried again", SERVER, "        if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }\n        scheduleRetry()\n",
-     "        if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }\n"),
+    ("W1 a failure never tried again", SERVER, "        fallBackFromDirect(after: e)\\n        scheduleRetry()\\n", "        fallBackFromDirect(after: e)\\n"),
+    ("W2 a failed replacement never tried again", SERVER, "        didFailListener(e)\\n        if !direct.on", "        if !direct.on"),
     ("W3 a failed try disconnects peer-to-peer devices", SERVER, "if !direct.on, !swapIsRetry { disconnectPeerToPeerClients() }",
      "if !direct.on { disconnectPeerToPeerClients() }"),
     ("W4 failures never counted", SERVER, "        listenerFailures += 1\n", ""),

@@ -120,8 +120,8 @@ has(server, "serviceNameAndType != nil && (onListenerFailed != nil || (testHost 
 // The removal's lines after #542's names (build-b): a rename's old registration going returns first, so it starts
 // no refresh; any other removal feeds it.
 has(server, """
-    registered(name)
-    if !serviceIsTest { onServiceRegistered?(name) }
+    confirmedRegistration(name, on: l)
+    catchRecordUp()
     } else if case .remove(let endpoint) = change {
     // An old name going (a rename's, or a "(2)" no longer needed) is no loss of the one registered now.
     var name: String?
@@ -130,6 +130,7 @@ has(server, """
     registrationRemoved()
     if !serviceIsTest { onServiceRegistered?(nil) }
     """, "a registration and a removal feed the refresh, and reach the status as before (never a test one's)")
+has(server, "registered(name) if !serviceIsTest { onServiceRegistered?(name) }", "confirmation feeds the refresh and the status, except a test service")
 has(server, """
     portLock.lock(); registeredName = name; portLock.unlock()
     guard refreshCause != nil else { return }
@@ -138,23 +139,19 @@ has(server, """
     """, "a registration ends a series")
 has(server, """
     portLock.lock(); let name = registeredName; registeredName = nil; portLock.unlock()
+    peerProbeItem?.cancel(); peerProbeItem = nil
     guard refreshes else { return }
     print(ServiceRefresh.removedLine(name: name))
     startRefresh(.removed)
     """, "a removal clears the name and, where the refresh runs, starts a series")
+has(server, "private func didFailListener(_ e: NWError) { registrationGone()", "failure clears the registration")
+has(server, "swap = .idle didFailListener(e)", "a failed replacement also clears the registration")
 has(server, """
-    registrationGone()   // a failed listener's registration went with it: ListenerRetry's now
-    print("Listener failed: \\(e)")
-    """, "a failed listener clears the name and stops a series")
-has(server, """
-    registrationGone()   // the listener it replaced, and its registration, are gone
-    print("Listener failed: \\(e)")
-    """, "a replacement that failed on every port too")
-has(server, """
-    portLock.lock(); registeredName = nil; portLock.unlock()
+    private func registrationGone() {
+    invalidateRegistration()
     refreshItem?.cancel(); refreshItem = nil
     refreshCause = nil
-    """, "what a failure clears")
+    """, "a failure stops the refresh series")
 has(server, """
     guard refreshes, started,
     ServiceRefresh.starts(cause, running: refreshCause != nil, listenerFailing: listenerFailures > 0,
@@ -178,7 +175,7 @@ has(server, """
     """, "a try no longer needed ends the series")
 has(server, """
     case .setService:
-    if swap == .idle { listener.service = makeService() }
+    if swap == .idle { offerService(on: listener) }
     case .replaceListener:
     beginSwap(retry: true)
     }
