@@ -64,6 +64,8 @@ do {
     }
     check(!remote.fits(waiting: 20_000, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
           "a large unrelated transfer is not treated as a small audio packet or keep-alive")
+    check(!remote.sourceHasRoom(waiting: 1_100, keyframeBytes: 0, wait: 0, rtt: 0),
+          "an oversized delta waits for the previous video, even if only its tail is outstanding")
     check(!remote.sourceHasRoom(waiting: 33_000, keyframeBytes: 0, wait: 0, rtt: 0),
           "an undrained queue cannot add a large probe")
     for mbps in [3, 8, 20] {

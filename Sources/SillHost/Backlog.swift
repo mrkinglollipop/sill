@@ -124,9 +124,9 @@ package enum Backlog {
 
         package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval,
                                    videoDrained: Bool = false) -> Bool {
-            // After a large delta or a capacity drop, the old estimate must not reserve the
-            // entire queue. The actual frame is still checked before it is sent.
-            let reserve = min(2 * (deltaBytes ?? 8192), Int(budget(rtt: rtt) / 2))
+            // An oversized estimate means one frame at a time, not a permanent hold. Only
+            // the drained-video exception below can admit it behind audio or keep-alives.
+            let reserve = min(2 * (deltaBytes ?? 8192), Int(budget(rtt: rtt)))
             return fits(waiting: waiting, frame: reserve, keyframeBytes: keyframeBytes, wait: wait, rtt: rtt,
                         videoDrained: videoDrained)
         }
