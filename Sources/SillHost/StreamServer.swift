@@ -137,6 +137,7 @@ final class StreamServer {
         var keyframeSeq = 0
         var remoteQueue = Backlog.RemoteQueue()
         var lastRemoteKeyframe = (end: 0, bytes: 0)
+        var lastRemoteFrameEnd = 0
         var remoteLastReached: Int?
         var remoteUsualAge: (ms: Int, at: TimeInterval)?
         /// Home clients: frame pacing, in-flight keyframe wave and deferred recovery requests.
@@ -2680,7 +2681,8 @@ final class StreamServer {
                 if client.needsKeyframe {
                     if remoteReadyForKeyframe(client, waiting: head.waiting, now: now) { return true }
                 } else if client.remoteQueue.sourceHasRoom(waiting: head.waiting, keyframeBytes: head.keyframe,
-                                                           wait: head.age, rtt: client.remoteQueue.roundTrip(now: now)) { return true }
+                                                           wait: head.age, rtt: client.remoteQueue.roundTrip(now: now),
+                                                           videoDrained: head.videoDrained) { return true }
             }
             if countWithheld {
                 for client in viewers where !client.awaitingFirstKeyframe { client.withheldThisSecond += 1 }
@@ -3128,12 +3130,13 @@ final class StreamServer {
         max(client.pendingBytes, reached.map { client.handed - $0 } ?? 0)
     }
 
-    private func remoteHead(_ client: Client, now: TimeInterval) -> (waiting: Int, keyframe: Int, age: TimeInterval) {
+    private func remoteHead(_ client: Client, now: TimeInterval) -> (waiting: Int, keyframe: Int, age: TimeInterval, videoDrained: Bool) {
         let ack = reached(client)
         client.remoteQueue.observe(handed: client.handed, reached: ack, now: now)
         let key = ack.map { max(0, min(client.lastRemoteKeyframe.bytes, client.lastRemoteKeyframe.end - $0)) }
             ?? client.keyframeBytesInFlight
-        return (remoteWaiting(client, reached: ack), key, key > 0 ? 0 : client.frameTimes.lateWait(now: now))
+        let drained = client.inflightFrames == 0 && (ack.map { $0 >= client.lastRemoteFrameEnd } ?? true)
+        return (remoteWaiting(client, reached: ack), key, key > 0 ? 0 : client.frameTimes.lateWait(now: now), drained)
     }
     /// A keyframe needs the whole decoder entry point, but it should lead the queue rather
     /// than pile on behind a slow one. Control messages need not drain to zero.
@@ -3173,7 +3176,7 @@ final class StreamServer {
             let bytes = Self.wireBytes(data.count)
             client.remoteQueue.sentDelta(bytes: bytes)
             guard client.remoteQueue.fits(waiting: head.waiting, frame: bytes, keyframeBytes: head.keyframe,
-                                          wait: head.age, rtt: rtt) else {
+                                          wait: head.age, rtt: rtt, videoDrained: head.videoDrained) else {
                 loseRemoteFrame(client)
                 return false
             }
@@ -3447,6 +3450,7 @@ final class StreamServer {
             client.homePacing.keyframeSent(bytes: data.count)
         }
         if isFrame {
+            if remote { client.lastRemoteFrameEnd = client.handed }
             client.inflightFrames += 1
             if client.oldestUnackedFrameAt == nil { client.oldestUnackedFrameAt = now }
             lastFrameAt = ProcessInfo.processInfo.systemUptime

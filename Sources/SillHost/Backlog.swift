@@ -122,8 +122,13 @@ package enum Backlog {
             deltaBytes = deltaBytes.map { ($0 * 3 + bytes) / 4 } ?? bytes
         }
 
-        package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
-            fits(waiting: waiting, frame: 2 * (deltaBytes ?? 8192), keyframeBytes: keyframeBytes, wait: wait, rtt: rtt)
+        package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval,
+                                   videoDrained: Bool = false) -> Bool {
+            // After a large delta or a capacity drop, the old estimate must not reserve the
+            // entire queue. The actual frame is still checked before it is sent.
+            let reserve = min(2 * (deltaBytes ?? 8192), Int(budget(rtt: rtt) / 2))
+            return fits(waiting: waiting, frame: reserve, keyframeBytes: keyframeBytes, wait: wait, rtt: rtt,
+                        videoDrained: videoDrained)
         }
 
         package func readyForKeyframe(waiting: Int, rtt: TimeInterval) -> Bool {
@@ -131,13 +136,19 @@ package enum Backlog {
             return Double(waiting) <= flight + 4096
         }
 
-        package func fits(waiting: Int, frame: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
+        private func budget(rtt: TimeInterval) -> Double {
+            Double(carriedBits ?? Self.startingBits) / 8 * (Self.allowance + max(0, rtt))
+        }
+
+        package func fits(waiting: Int, frame: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval,
+                          videoDrained: Bool = false) -> Bool {
             guard wait <= Self.allowance else { return false }
             let queued = max(0, waiting - keyframeBytes)
-            let budget = Double(carriedBits ?? Self.startingBits) / 8 * (Self.allowance + max(0, rtt))
-            // One message must make progress on even the lowest link. Do not pile up a second
-            // unbounded message behind it; the ordered stream cannot take an old frame back.
-            return queued == 0 || Double(queued + frame) <= budget
+            // As with a completely idle connection, let one frame measure the link once the
+            // prior video is gone. Audio and keep-alives mean total waiting need not reach zero.
+            // A large control transfer still has to drain first.
+            return queued == 0 || Double(queued + frame) <= budget(rtt: rtt)
+                || (videoDrained && readyForKeyframe(waiting: waiting, rtt: rtt))
         }
     }
     // MARK: The frames a connection has not taken

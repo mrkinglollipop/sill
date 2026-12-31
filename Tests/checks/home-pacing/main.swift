@@ -53,6 +53,19 @@ do {
           "away holds raw frames before the next delta would break the reference chain")
     check(remote.sourceHasRoom(waiting: 71_000, keyframeBytes: 19_000, wait: 0, rtt: 0.15),
           "away source pacing exempts the leading keyframe but not its followers")
+    remote.sentDelta(bytes: 90_000)
+    for control in [36, 620, 1_100] {
+        check(remote.sourceHasRoom(waiting: control, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+              "away at 2 Mbps can recover from a large delta with \(control) bytes of continuous control in flight")
+        check(remote.fits(waiting: control, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+              "a large probe can actually be sent after video drains behind \(control) control bytes")
+        check(!remote.fits(waiting: control, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0),
+              "another large frame has to wait for the probe to drain")
+    }
+    check(!remote.fits(waiting: 20_000, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+          "a large unrelated transfer is not treated as a small audio packet or keep-alive")
+    check(!remote.sourceHasRoom(waiting: 33_000, keyframeBytes: 0, wait: 0, rtt: 0),
+          "an undrained queue cannot add a large probe")
     for mbps in [3, 8, 20] {
         var link = Backlog.RemoteQueue()
         link.observe(handed: 8_000_000, reached: 0, now: 1)
