@@ -76,6 +76,10 @@ final class WindowCurtain: Curtain {
 
     var pointerHeld: Bool { hider.hidden }
 
+    var windowNumbers: Set<CGWindowID> {
+        raised ? Set(windows.values.map { CGWindowID($0.windowNumber) }) : []
+    }
+
     func clicks(taken: Bool) {
         clicksTaken = taken && raised
         for window in windows.values { window.ignoresMouseEvents = !clicksTaken }

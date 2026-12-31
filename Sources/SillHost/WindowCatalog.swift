@@ -442,6 +442,14 @@ final class WindowCatalog {
     /// One of this process's own windows (Settings, the log, the pairing window with its code).
     static func isOwn(_ w: SCWindow) -> Bool { w.owningApplication?.processID == ownPID }
 
+    /// This process's own windows with these numbers, on screen: the privacy curtain's black windows, from one
+    /// bounded look, so the Desktop picture can leave them out and show Sill's other windows.
+    func ownWindows(_ numbers: Set<CGWindowID>) async -> [SCWindow] {
+        guard !numbers.isEmpty, !Self.screenless else { return [] }
+        guard let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 2) else { return [] }
+        return all.windows.filter { numbers.contains($0.windowID) && Self.isOwn($0) }
+    }
+
     /// This process's own window `number`, on screen: a device's Get Files' Open panel, the one window of Sill's a Desktop's
     /// capture ever takes in (PickPanel). Looked for until `seconds` have passed, as a panel's window comes up a moment after
     /// it opens; nil when macOS does not list it.
