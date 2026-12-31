@@ -242,7 +242,7 @@ final class StreamClient: ObservableObject {
     /// Default Computer (DefaultMacPolicy, StreamClient+DefaultMac): this device's chosen Mac ID
     /// (kept under `Sill.defaultMac`, never sent), and the launch's opening of it while it runs.
     @Published var defaultMacID: String?
-    @Published private(set) var defaultOpening: DefaultMacPolicy.Attempt?
+    @Published var defaultOpening: DefaultMacPolicy.Attempt?
     var defaultLaunchCheck: DispatchWorkItem?
     /// A quick launch under way, and whether it is what taps now (StreamClient+QuickOpen).
     var quickOpening: QuickOpenPolicy.Pending?

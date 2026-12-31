@@ -163,7 +163,7 @@ extension StreamClient {
             }
             #if DEBUG
             print("default: \(a.name) did not answer on try \(a.attempts) (\(a.lastRoute.map { "\($0)" } ?? "?")); "
-                  + (a.nextTryAt.map { "next in \(DefaultMacPolicy.wait(after: a.attempts)) s" } ?? "no more tries"))
+                  + (a.nextTryAt.map { _ in "next in \(DefaultMacPolicy.wait(after: a.attempts)) s" } ?? "no more tries"))
             #endif
         }
         continueDefaultLaunch()
