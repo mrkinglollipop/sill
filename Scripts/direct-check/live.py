@@ -93,7 +93,7 @@ def timeout(out):
                 "the remote listener kept its original socket throughout recovery")
         if recovered is not None:
             ready = r"^Listener: listening on port (\d+) again"
-            client(h, out, "timeout-recovered", h.now() + 0.1, 2, args=("desktop",), port=int(port(h, ready))).join()
+            client(h, out, "timeout-recovered", h.now() + 0.1, 2, args=("desktop",), port=port(h, ready)).join()
             verdict(frames(out, "timeout-recovered")[0] > 0, "ordinary LAN serves the next client")
         verdict(len(h.all(r"^Listener failed:")) == 1 and not h.all(r"trying Direct Wireless again"),
                 "no immediate AWDL retry loop")
