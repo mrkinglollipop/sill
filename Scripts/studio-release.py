@@ -970,6 +970,312 @@ def guard_resume(path: Optional[Path], created: bool) -> None:
             pass
 
 
+
+TCC_DB = Path("/Library/Application Support/com.apple.TCC/TCC.db")
+
+
+def read_tcc_permissions(bundle_id: str) -> Dict[str, Optional[bool]]:
+    """Read the system TCC grants for Sill's two services without asking macOS anything."""
+    result: Dict[str, Optional[bool]] = {"screenRecording": None, "accessibility": None}
+    if not TCC_DB.is_file():
+        return result
+    query = ("select service, auth_value from access where client = '%s' and service in "
+             "('kTCCServiceScreenCapture','kTCCServiceAccessibility');" % bundle_id.replace("'", "''"))
+    try:
+        p = subprocess.run(["/usr/bin/sqlite3", str(TCC_DB), query], text=True, capture_output=True, timeout=10)
+    except Exception:
+        return result
+    if p.returncode != 0:
+        return result
+    for line in (p.stdout or "").splitlines():
+        parts = line.split("|")
+        if len(parts) != 2:
+            continue
+        if parts[0] == "kTCCServiceScreenCapture":
+            result["screenRecording"] = parts[1].strip() == "2"
+        elif parts[0] == "kTCCServiceAccessibility":
+            result["accessibility"] = parts[1].strip() == "2"
+    return result
+
+
+def permission_missing_from_text(text: str) -> Dict[str, bool]:
+    missing: Dict[str, bool] = {}
+    if "Status: Screen Recording Is Off" in text or "Screen Recording: Not Allowed" in text:
+        missing["screenRecording"] = True
+    if "Accessibility is still off" in text or "Accessibility: Not Allowed" in text:
+        missing["accessibility"] = True
+    return missing
+
+
+def check_new_permissions(log_path: Path, baseline: Dict[str, int], bundle_id: str,
+                          old_tcc: Dict[str, Optional[bool]], wait_seconds: float = 5.0) -> Tuple[bool, Dict[str, Any]]:
+    """Compare the new app's own startup/status report and TCC with what the old app had."""
+    old_required = {
+        "screenRecording": old_tcc.get("screenRecording") is not False,
+        "accessibility": old_tcc.get("accessibility") is not False,
+    }
+    deadline = time.monotonic() + wait_seconds
+    text = ""
+    missing: Dict[str, bool] = {}
+    while True:
+        text = added_log_text(log_path, baseline)
+        missing = permission_missing_from_text(text)
+        if missing:
+            break
+        if any(line.strip().startswith("Status:") and "Status: Starting" not in line for line in text.splitlines()):
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    new_tcc = read_tcc_permissions(bundle_id)
+    reasons: List[str] = []
+    for key, label in (("screenRecording", "Screen Recording"), ("accessibility", "Accessibility")):
+        if not old_required.get(key):
+            continue
+        if missing.get(key):
+            reasons.append("new app reports %s off (old app had it)" % label)
+        if old_tcc.get(key) is True and new_tcc.get(key) is not True:
+            reasons.append("%s TCC grant changed from 2 to %r" % (label, new_tcc.get(key)))
+    return (not reasons, {"reason": "; ".join(reasons) if reasons else "ok",
+                          "old_tcc": old_tcc, "new_tcc": new_tcc, "missing": missing,
+                          "log_tail": "\\n".join(text.splitlines()[-8:])})
+
+
+def read_log_progress(path: Path, state: Dict[str, int]) -> Tuple[str, Dict[str, int]]:
+    if not path.exists():
+        return "", state
+    try:
+        st = path.stat()
+        ino = int(st.st_ino)
+        size = int(st.st_size)
+        if int(state.get("ino", 0)) == 0:
+            return path.read_text(errors="replace"), {"ino": ino, "size": size}
+        if ino == int(state.get("ino", 0)) and size >= int(state.get("size", 0)):
+            with path.open("rb") as f:
+                f.seek(int(state.get("size", 0)))
+                data = f.read()
+            return data.decode("utf-8", "replace"), {"ino": ino, "size": size}
+        return path.read_text(errors="replace"), {"ino": ino, "size": size}
+    except OSError:
+        return "", state
+
+
+def start_probation(req: Dict[str, Any], install_job_dir: Path, baseline: Dict[str, int],
+                    old_tcc: Dict[str, Optional[bool]], old_version: str, old_build: str,
+                    new_version: str, new_build: str, settle: float) -> Path:
+    prob_dir = Path(req["state_root"]) / "jobs" / ("probation-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid()))
+    if prob_dir.exists():
+        prob_dir = Path(str(prob_dir) + "-2")
+    prob_req = {
+        "kind": "probation", "app": req["app"], "bundle_id": req.get("bundle_id"),
+        "log_file": req["log_file"], "state_root": req["state_root"],
+        "guard_pause": req.get("guard_pause", ""), "old_live_app": str(install_job_dir / "old.app"),
+        "install_job_dir": str(install_job_dir), "install_job_id": install_job_dir.name,
+        "old_app_backup": req.get("old_app_backup"), "old_version": old_version, "old_build": old_build,
+        "new_version": new_version, "new_build": new_build, "new_start_baseline": baseline,
+        "old_permissions": old_tcc, "require_remote": bool(req.get("require_remote", True)),
+        "probation_seconds": float(req.get("probation_seconds", 1800)),
+        "picture_grace": float(req.get("picture_grace", 20)),
+        "restart_limit": int(req.get("restart_limit", 3)), "settle": settle,
+    }
+    aqua_python_job("probation", prob_req, prob_dir, wait=False)
+    return prob_dir
+
+
+def update_last_install(req: Dict[str, Any], **values: Any) -> None:
+    path = Path(req.get("state_root", str(state_root()))) / "last-install.json"
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        return
+    if data.get("job_id") and req.get("install_job_id") and data["job_id"] != req["install_job_id"]:
+        return
+    data.update(values)
+    json_write(path, data)
+
+
+def probation_rollback(req: Dict[str, Any], trigger: str, detail: Dict[str, Any],
+                       status_path: Path) -> Dict[str, Any]:
+    app = Path(req["app"])
+    log_path = Path(req["log_file"])
+    job_dir = Path(req["job_dir"])
+    install_dir = Path(req.get("install_job_dir", str(job_dir)))
+    exe = app_executable(app)
+    require_remote = bool(req.get("require_remote", True))
+    settle = float(req.get("settle", 2))
+    old_live = Path(req.get("old_live_app", str(install_dir / "old.app")))
+    old_backup = Path(req["old_app_backup"]) if req.get("old_app_backup") else None
+    pause, created = guard_pause(req)
+    restore = job_dir / "restore-old.app"
+    failed = job_dir / "failed-probation.app"
+    try:
+        if old_live.is_dir():
+            old_source = old_live
+            copy_needed = False
+        elif old_backup is not None and old_backup.is_dir():
+            old_source = old_backup
+            copy_needed = True
+        else:
+            raise Stop("neither the staged old app nor its backup is present")
+        old_id, old_version, old_build = app_version(old_source)
+        if app.exists():
+            _, cur_version, cur_build = app_version(app)
+            if cur_version == old_version and cur_build == old_build:
+                update_status(status_path, state="done", step="finished", already=True, trigger=trigger)
+                return {"ok": True, "state": "done", "already": True}
+        if copy_needed:
+            if restore.exists():
+                shutil.rmtree(restore)
+            ditto(old_source, restore)
+            verify_codesign(restore)
+        t_stop = time.monotonic()
+        stop_running(exe, graceful=8.0, force=True)
+        t_stop = time.monotonic()
+        if app.exists():
+            if failed.exists():
+                shutil.rmtree(failed)
+            os.rename(str(app), str(failed))
+        if copy_needed:
+            os.rename(str(restore), str(app))
+        else:
+            os.rename(str(old_live), str(app))
+        baseline = log_baseline(log_path)
+        open_app(app)
+        write_job_log(req, "probation rollback (%s): old app put back; waiting up to 15s for it to listen" % trigger)
+        ok, od = wait_healthy(exe, app, log_path, old_version, old_build, require_remote,
+                              15.0, settle, baseline)
+        if ok:
+            t_old = float(od.get("ready_at", time.monotonic()))
+            result: Dict[str, Any] = {
+                "ok": False, "state": "rolled_back", "trigger": trigger, "detail": detail,
+                "old_version": old_version, "old_build": old_build,
+                "old_pid": od["pid"], "old_ports": od["ports"], "old_started_ms": od["elapsed_ms"],
+                "failed_app": str(failed),
+                "unreachable_ms": int((t_old - t_stop) * 1000),
+            }
+            write_job_log(req, "PROBATION ROLLED BACK old app: pid %s ports %s; reason %s" %
+                          (od["pid"], ",".join(od["ports"]), trigger))
+            update_status(status_path, step="finished", **result)
+            return result
+        result = {"ok": False, "state": "old_failed", "trigger": trigger, "detail": detail,
+                  "old_version": old_version, "old_build": old_build, "old_failure": od,
+                  "unreachable_ms": int((time.monotonic() - t_stop) * 1000)}
+        write_job_log(req, "PROBATION ROLLBACK OLD APP DID NOT LISTEN: %s" % od.get("reason"))
+        update_status(status_path, step="finished", **result)
+        return result
+    finally:
+        guard_resume(pause, created)
+
+
+def job_probation(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
+    app = Path(req["app"])
+    log_path = Path(req["log_file"])
+    status_path = Path(req["status_path"])
+    exe = app_executable(app)
+    old_version, old_build = str(req["old_version"]), str(req["old_build"])
+    new_version, new_build = str(req["new_version"]), str(req["new_build"])
+    old_required = {
+        "screenRecording": req.get("old_permissions", {}).get("screenRecording") is not False,
+        "accessibility": req.get("old_permissions", {}).get("accessibility") is not False,
+    }
+    duration = float(req.get("probation_seconds", 1800))
+    grace = float(req.get("picture_grace", 20))
+    restart_limit = int(req.get("restart_limit", 3))
+    state: Dict[str, int] = dict(req.get("new_start_baseline") or {"ino": 0, "size": 0})
+    started = time.monotonic()
+    deadline = started + duration
+    startup_marker = "Sill %s (%s) running from %s" % (new_version, new_build, app)
+    startup_count = 0
+    restarts = 0
+    connections = 0
+    pictures = 0
+    pending_since: Optional[float] = None
+    partial = ""
+    trigger: Optional[str] = None
+    trigger_detail: Dict[str, Any] = {}
+    write_job_log(req, "probation started: %.0fs, picture grace %.0fs, restart limit %d" %
+                  (duration, grace, restart_limit))
+    update_status(status_path, state="running", step="probation", duration_seconds=int(duration))
+    last_status = 0.0
+    last_superseded_check = 0.0
+    while time.monotonic() < deadline:
+        now = time.monotonic()
+        if now - last_superseded_check >= 5.0:
+            last_superseded_check = now
+            try:
+                if app.exists():
+                    _, cur_version, cur_build = app_version(app)
+                    if cur_build != new_build or cur_version != new_version:
+                        update_status(status_path, state="done", step="finished", reason="superseded",
+                                      restarts=restarts, connections=connections, pictures=pictures)
+                        write_job_log(req, "probation superseded: installed %s (%s)" % (cur_version, cur_build))
+                        update_last_install(req, probation_state="superseded", probation_finished_at=now_iso())
+                        return {"ok": True, "state": "done", "superseded": True}
+            except Stop:
+                pass
+        chunk, state = read_log_progress(log_path, state)
+        if chunk:
+            partial += chunk
+            lines = partial.splitlines(keepends=True)
+            if lines and not lines[-1].endswith("\n"):
+                partial = lines.pop()
+            else:
+                partial = ""
+            for line in lines:
+                if startup_marker in line:
+                    startup_count += 1
+                    if startup_count > 1:
+                        restarts = startup_count - 1
+                        write_job_log(req, "probation: restart %d seen" % restarts)
+                    if restarts >= restart_limit and trigger is None:
+                        trigger = "restarts"
+                        trigger_detail = {"restarts": restarts, "limit": restart_limit}
+                if "Client connected:" in line:
+                    connections += 1
+                    pending_since = time.monotonic()
+                    write_job_log(req, "probation: device connected (#%d); waiting for a picture frame" % connections)
+                if re.search(r"\[1s\].*\bnet\.sent\s+([1-9][0-9]*)", line):
+                    pictures += 1
+                    if pending_since is not None:
+                        write_job_log(req, "probation: picture frame sent (%d counted)" % pictures)
+                    pending_since = None
+                if old_required["screenRecording"] and ("Status: Screen Recording Is Off" in line or "Screen Recording: Not Allowed" in line) and trigger is None:
+                    trigger = "permission"
+                    trigger_detail = {"reason": "new app reports Screen Recording off during probation"}
+                if old_required["accessibility"] and ("Accessibility is still off" in line or "Accessibility: Not Allowed" in line) and trigger is None:
+                    trigger = "permission"
+                    trigger_detail = {"reason": "new app reports Accessibility off during probation"}
+        now = time.monotonic()
+        if pending_since is not None and now - pending_since >= grace and trigger is None:
+            trigger = "no-picture"
+            trigger_detail = {"connections": connections, "pictures": pictures, "grace_seconds": grace}
+        if trigger is not None:
+            break
+        if now - last_status >= 5.0:
+            update_status(status_path, state="running", step="probation",
+                          seconds_left=max(0, int(deadline - now)), restarts=restarts,
+                          connections=connections, pictures=pictures,
+                          pending_picture=pending_since is not None)
+            last_status = now
+        time.sleep(0.5)
+    if trigger is None:
+        update_status(status_path, state="done", step="finished", passed=True, restarts=restarts,
+                      connections=connections, pictures=pictures)
+        write_job_log(req, "probation passed after %.0fs (connections %d, pictures %d, restarts %d)" %
+                      (duration, connections, pictures, restarts))
+        update_last_install(req, probation_state="passed", probation_finished_at=now_iso())
+        return {"ok": True, "state": "done", "passed": True, "restarts": restarts,
+                "connections": connections, "pictures": pictures}
+    write_job_log(req, "probation trigger %s: %s" % (trigger, json.dumps(trigger_detail, sort_keys=True)))
+    update_status(status_path, state="running", step="probation rollback: %s" % trigger,
+                  trigger=trigger, detail=trigger_detail, restarts=restarts,
+                  connections=connections, pictures=pictures)
+    result = probation_rollback(req, trigger, trigger_detail, status_path)
+    update_last_install(req, probation_state=result.get("state"), probation_finished_at=now_iso(),
+                        probation_reason=trigger)
+    return result
+
+
 def job_install(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
     app = Path(req["app"])
     new_app = Path(req["new_app"])
@@ -981,6 +1287,8 @@ def job_install(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
     exe = app_executable(app)
     old_id, old_version, old_build = app_version(app)
     new_id, new_version, new_build = app_version(new_app)
+    bundle_id = str(req.get("bundle_id", mac_bundle_id()))
+    old_tcc = read_tcc_permissions(bundle_id)
     pause, created = guard_pause(req)
     status_path = Path(req["status_path"])
     old_live = job_dir / "old.app"
@@ -988,6 +1296,10 @@ def job_install(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
     if old_live.exists() or failed_live.exists():
         guard_resume(pause, created)
         raise Stop("job folder already has an old or failed app: %s" % job_dir)
+    official_running = running_pids(OFFICIAL_SILL_APP / "Contents/MacOS/Sill")
+    if official_running:
+        guard_resume(pause, created)
+        raise Stop("official Sill is running (pid %s); quit it first; nothing changed about it" % ",".join(map(str, official_running)))
     was_running = bool(running_pids(exe))
     t_stopped = time.monotonic()
     try:
@@ -1018,34 +1330,60 @@ def job_install(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
             ok = False
             detail = {"reason": "could not open or check new app: %s" % error, "log_tail": ""}
             baseline = log_baseline(log_path)
+        probation_dir: Optional[Path] = None
+        if ok:
+            update_status(status_path, step="checking permissions")
+            perm_ok, perm_detail = check_new_permissions(log_path, baseline, bundle_id, old_tcc)
+            if not perm_ok:
+                ok = False
+                detail = perm_detail
+            else:
+                try:
+                    probation_dir = start_probation(req, job_dir, baseline, old_tcc,
+                                                    old_version, old_build, new_version, new_build, settle)
+                except Exception as error:
+                    ok = False
+                    detail = {"reason": "could not start probation: %s" % error}
         if ok:
             t_healthy = float(detail.get("ready_at", time.monotonic()))
-            shutil.rmtree(old_live, ignore_errors=True)
             result = {
                 "ok": True, "state": "done", "new_version": new_version, "new_build": new_build,
                 "old_version": old_version, "old_build": old_build,
                 "old_was_running": was_running, "new_pid": detail["pid"], "new_ports": detail["ports"],
                 "new_started_ms": detail["elapsed_ms"], "new_ready_ms": detail.get("ready_ms"),
+                "permissions": perm_detail,
+                "probation_job_dir": str(probation_dir) if probation_dir else "",
+                "probation_seconds": float(req.get("probation_seconds", 1800)),
                 "unreachable_ms": int((t_healthy - t_stopped) * 1000) if was_running else 0,
             }
             write_job_log(req, "NEW APP LISTENING: pid %s ports %s; Sill was unreachable for %s ms" %
                           (detail["pid"], ",".join(detail["ports"]), result["unreachable_ms"]))
+            write_job_log(req, "permissions: %s; probation %s for %.0fs" %
+                          (perm_detail.get("reason", "ok"), probation_dir,
+                           float(req.get("probation_seconds", 1800))))
             last_install = {
                 "installed_at": now_iso(), "job_id": job_dir.name,
-                "app": str(app), "bundle_id": req.get("bundle_id"),
+                "app": str(app), "bundle_id": bundle_id,
                 "old_version": old_version, "old_build": old_build,
                 "new_version": new_version, "new_build": new_build,
                 "backup_dir": req.get("backup_dir"),
                 "old_app_backup": req.get("old_app_backup"),
+                "old_live_app": str(old_live),
                 "require_remote": require_remote,
                 "log_file": str(log_path),
+                "old_permissions": old_tcc,
+                "probation_job_dir": str(probation_dir) if probation_dir else "",
+                "probation_started_at": now_iso(),
+                "probation_seconds": float(req.get("probation_seconds", 1800)),
+                "picture_grace": float(req.get("picture_grace", 20)),
+                "restart_limit": int(req.get("restart_limit", 3)),
             }
             json_write(Path(req["state_root"]) / "last-install.json", last_install)
             update_status(status_path, step="finished", **result)
             return result
-        update_status(status_path, state="running", step="new app unhealthy; restoring old app",
+        update_status(status_path, state="running", step="new app failed checks; restoring old app",
                       new_health=detail)
-        write_job_log(req, "new app unhealthy (%s)" % detail.get("reason"))
+        write_job_log(req, "new app failed (%s)" % detail.get("reason"))
         tail_new = added_log_text(log_path, baseline)
         write_job_log(req, "new log tail:\n" + "\n".join(tail_new.splitlines()[-20:]))
         stop_running(exe, graceful=3.0, force=True)
@@ -1339,6 +1677,9 @@ def job_main(request_path: str) -> int:
         elif kind == "rollback-mac":
             result = job_rollback(req, json.loads(status_path.read_text()))
             code = 0 if result.get("ok") else 1
+        elif kind == "probation":
+            result = job_probation(req, json.loads(status_path.read_text()))
+            code = 0 if result.get("ok") else (2 if result.get("state") == "rolled_back" else 1)
         else:
             raise Stop("unknown job kind %r" % kind)
     except Exception as error:
@@ -1691,6 +2032,92 @@ def require_remote_for(bundle_id: str, override: Optional[str]) -> bool:
     return value not in ("0", "false", "no")
 
 
+
+OFFICIAL_SILL_APP = Path("/Applications/Sill.app")
+
+
+def official_sill_preflight() -> Dict[str, Any]:
+    """Read-only check that only Sill Studio runs and official Sill is not a login item."""
+    official_exe = OFFICIAL_SILL_APP / "Contents/MacOS/Sill"
+    studio_exes = {
+        str(installed_app().resolve() / "Contents/MacOS/Sill"),
+        str(DEFAULT_APP.resolve() / "Contents/MacOS/Sill"),
+    }
+    running_official: List[int] = []
+    other_hosts: List[str] = []
+    p = subprocess.run(["/bin/ps", "-ww", "-axo", "pid=,args="], text=True, capture_output=True, timeout=10)
+    for line in (p.stdout or "").splitlines():
+        if "/Contents/MacOS/Sill" not in line:
+            continue
+        text = line.strip()
+        if any(exe in text for exe in studio_exes):
+            continue
+        if "/Library/Developer/" in text and "Sill.app/Contents/MacOS/Sill" not in text:
+            continue
+        other_hosts.append(text[:260])
+        if str(official_exe) in text:
+            try:
+                running_official.append(int(text.split(None, 1)[0]))
+            except ValueError:
+                pass
+    login_item: Dict[str, Any] = {"checked": False, "present": False, "error": None}
+    try:
+        q = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/sfltool", "dumpbtm"], text=True,
+                           capture_output=True, timeout=20)
+        if q.returncode != 0:
+            login_item["error"] = (q.stderr or q.stdout or "").strip()[-300:] or "sfltool failed"
+        else:
+            login_item["checked"] = True
+            blocks = re.split(r"\n\s*#\d+:\n", q.stdout or "")
+            for block in blocks:
+                if re.search(r"\bme\.saffer\.sill\.mac\b|/Applications/Sill\.app\b", block):
+                    login_item["present"] = True
+                    login_item["block"] = "\n".join(block.strip().splitlines()[:12])
+                    break
+    except Exception as error:
+        login_item["error"] = str(error)
+    exists = OFFICIAL_SILL_APP.is_dir()
+    info: Dict[str, Any] = {}
+    if exists:
+        try:
+            info = read_info(OFFICIAL_SILL_APP)
+        except Stop:
+            info = {}
+    return {
+        "official_exists": exists, "official_bundle_id": str(info.get("CFBundleIdentifier", "")),
+        "official_version": str(info.get("CFBundleShortVersionString", "")),
+        "official_build": str(info.get("CFBundleVersion", "")),
+        "running_official": running_official, "other_hosts": other_hosts,
+        "running_only_studio": not other_hosts, "login_item": login_item,
+    }
+
+
+def require_official_sill_clear(preflight: Dict[str, Any]) -> None:
+    problems: List[str] = []
+    if preflight.get("running_official"):
+        problems.append("official Sill is running (pid %s)" % ",".join(map(str, preflight["running_official"])))
+    if preflight.get("other_hosts"):
+        problems.append("another Sill host is running: %s" % "; ".join(preflight["other_hosts"]))
+    li = preflight.get("login_item", {})
+    if li.get("present"):
+        problems.append("official Sill is set to open at login: %s" % li.get("block", "").replace("\n", " | "))
+    elif not li.get("checked"):
+        problems.append("could not read login items without prompting (%s)" % li.get("error"))
+    if problems:
+        raise Stop("official Sill preflight failed (nothing changed about it): " + "; ".join(problems))
+
+
+def describe_official_sill(preflight: Dict[str, Any]) -> str:
+    if not preflight.get("official_exists"):
+        return "official Sill (/Applications/Sill.app): not present"
+    li = preflight.get("login_item", {})
+    state = "not checked" if not li.get("checked") else ("SET TO OPEN AT LOGIN" if li.get("present") else "not a login item")
+    running = "running pid %s" % ",".join(map(str, preflight["running_official"])) if preflight.get("running_official") else "not running"
+    other = "only Sill Studio runs" if preflight.get("running_only_studio") else "other Sill hosts running: " + "; ".join(preflight.get("other_hosts", []))
+    return "official Sill (%s %s, %s): %s; %s; %s" % (
+        preflight.get("official_version"), preflight.get("official_build"), OFFICIAL_SILL_APP, running, state, other)
+
+
 def cmd_install_mac(args: Any) -> int:
     build_dir = Path(args.build).expanduser().resolve()
     new_app = build_app_path(build_dir, "mac")
@@ -1701,6 +2128,8 @@ def cmd_install_mac(args: Any) -> int:
     if old_build == new_build:
         raise Stop("build %s is already installed; use rollback-mac to go back" % new_build)
     check = verify_mac_against_installed(new_app)
+    preflight = official_sill_preflight()
+    require_official_sill_clear(preflight)
     require_remote = require_remote_for(mac_bundle_id(), args.require_remote)
     if not args.dry_run:
         backup_folder, backup_record = ensure_mac_backup(new_build)
@@ -1713,9 +2142,13 @@ def cmd_install_mac(args: Any) -> int:
         say("WOULD install Mac app: %s (%s) -> %s (%s)" % (old_version, old_build, new_version, new_build))
         say("  backup: %s (copy of installed app, defaults, Application Support, keychain metadata)" % backup_folder)
         say("  requirement matches installed: %s" % check["requirement"])
+        say("  %s" % describe_official_sill(preflight))
         say("  pause guard: %s" % guard_pause_path())
         say("  stop old app, swap atomically, open new, require process + TCP listener + log lines within %.0fs, settle %.0fs" %
             (args.health_timeout, args.settle))
+        say("  check new app's permissions against old TCC grants and its own log (no prompt)")
+        say("  probation: %.0fs, picture grace %.0fs, restart limit %d; old app stays ready" %
+            (args.probation_seconds, args.picture_grace, args.restart_limit))
         say("  on failure: stop new, put old back, open old; rollback-mac uses %s" % old_app_backup)
         return 0
     job_dir = state_root() / "jobs" / ("install-mac-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid()))
@@ -1735,6 +2168,9 @@ def cmd_install_mac(args: Any) -> int:
         "settle": args.settle, "require_remote": require_remote,
         "guard_pause": str(guard_pause_path()) if guard_pause_path() is not None else "",
         "state_root": str(state_root()),
+        "probation_seconds": args.probation_seconds,
+        "picture_grace": args.picture_grace,
+        "restart_limit": args.restart_limit,
     }
     say("starting Mac swap in the desktop session; it continues even if this connection drops")
     code, status = aqua_python_job("install-mac", request, job_dir, wait=True, timeout=180)
@@ -1742,6 +2178,9 @@ def cmd_install_mac(args: Any) -> int:
         say("MAC INSTALLED: %s (%s), unreachable %s ms, pid %s, ports %s" %
             (status.get("new_version"), status.get("new_build"),
              status.get("unreachable_ms"), status.get("new_pid"), status.get("new_ports")))
+        say("permissions: %s" % (status.get("permissions", {}).get("reason", "ok")))
+        say("probation running for %.0fs; old app stays ready at %s" %
+            (status.get("probation_seconds", args.probation_seconds), status.get("probation_job_dir", "")))
         say("job log: %s" % (job_dir / "job.log"))
         return 0
     if status.get("state") == "rolled_back":
@@ -1878,6 +2317,9 @@ def cmd_install_all(args: Any) -> int:
     ios_app = build_app_path(build_dir, "ios")
     verify_mac_against_installed(mac_app)
     verify_ios_app(ios_app)
+    preflight = official_sill_preflight()
+    require_official_sill_clear(preflight)
+    say(describe_official_sill(preflight))
     for slot in ("iphone", "ipad"):
         dev = device_for_slot(slot)
         state, err = device_installed(dev["udid"])
@@ -1890,7 +2332,9 @@ def cmd_install_all(args: Any) -> int:
         if code != 0:
             return code
     sub = argparse.Namespace(build=str(build_dir), dry_run=args.dry_run, health_timeout=args.health_timeout,
-                             settle=args.settle, require_remote=args.require_remote)
+                             settle=args.settle, require_remote=args.require_remote,
+                             probation_seconds=args.probation_seconds, picture_grace=args.picture_grace,
+                             restart_limit=args.restart_limit)
     return cmd_install_mac(sub)
 
 
@@ -1914,12 +2358,28 @@ def cmd_status(args: Any) -> int:
             say("  running: no")
     else:
         say("Installed Mac app: missing at %s" % app)
+    try:
+        say(describe_official_sill(official_sill_preflight()))
+    except Exception as error:
+        say("official Sill preflight could not run: %s" % error)
     rec = state_root() / "last-install.json"
     if rec.is_file():
         try:
             data = json.loads(rec.read_text())
             say("Last Mac install: %s -> %s (%s), backup %s" %
                 (data.get("old_build"), data.get("new_build"), data.get("installed_at"), data.get("backup_dir")))
+            pjob = data.get("probation_job_dir")
+            if pjob and (Path(pjob) / "status.json").is_file():
+                try:
+                    pst = json.loads((Path(pjob) / "status.json").read_text())
+                    say("  probation: %s (%s)%s%s" %
+                        (pst.get("state"), pst.get("step"),
+                         ", reason %s" % pst.get("trigger") if pst.get("trigger") else "",
+                         ", restarts %s, connections %s, pictures %s" %
+                         (pst.get("restarts"), pst.get("connections"), pst.get("pictures"))
+                         if pst.get("connections") is not None else ""))
+                except Exception:
+                    pass
         except Exception:
             pass
     else:
@@ -1986,6 +2446,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--health-timeout", type=float, default=20.0)
     p.add_argument("--settle", type=float, default=2.0)
     p.add_argument("--require-remote", choices=("auto", "yes", "no"), default="auto")
+    p.add_argument("--probation-seconds", type=float, default=1800.0)
+    p.add_argument("--picture-grace", type=float, default=20.0)
+    p.add_argument("--restart-limit", type=int, default=3)
     add_dry(p)
     p.set_defaults(func=cmd_install_mac)
     p = sub.add_parser("rollback-mac", help="put the previous Mac app back and start it")
@@ -2005,6 +2468,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--health-timeout", type=float, default=20.0)
     p.add_argument("--settle", type=float, default=2.0)
     p.add_argument("--require-remote", choices=("auto", "yes", "no"), default="auto")
+    p.add_argument("--probation-seconds", type=float, default=1800.0)
+    p.add_argument("--picture-grace", type=float, default=20.0)
+    p.add_argument("--restart-limit", type=int, default=3)
     add_dry(p)
     p.set_defaults(func=cmd_install_all)
     p = sub.add_parser("status", help="show installed app, last jobs and profile")

@@ -27,8 +27,22 @@ Matthew's user.
   app and widget `group.me.saffer.sill`, but the only profile does not grant
   that group, so the signed test build carries exactly the current development
   entitlements (app identifier, team identifier, `get-task-allow`) and the
-  widget ships without the App Group shelf. A profile that grants the App
-  Group would be needed to enable it; creating one is outside this job.
+  widget ships without the App Group shelf. Without the shared App Group:
+  - the four Home/Lock Screen widgets ("Mac" in its square and Lock Screen
+    families, "A Mac and Its Apps", "Places First", "Several Macs") cannot read
+    the saved-Mac shelf (`QuickOpen.file` is nil). They show "Pair a Mac" or
+    open Sill's first screen instead of jumping to a paired Mac, Desktop or app.
+  - the Control Center button "Open a Mac" (and its Action/Lock Screen
+    versions) has no paired Macs to offer or open and stays a generic Sill
+    button.
+  - widget/Control Center quick-open links (`sill://open`) are ignored
+    ("no group").
+  - Sill's microphone Live Activity does not use the App Group and still works.
+  The installed 0.7.1 (2325) predates the widgets and Control Center extension
+  entirely: it has no `SillWidgets.appex` and no App Group entitlement. These
+  are limits of the new widgets/button, not a regression of anything 0.7.1 had.
+  A profile that grants the App Group would be needed to enable sharing;
+  creating one is outside this job.
 
 ## Commands
 
@@ -122,6 +136,15 @@ $S install-mac --build "$P"
 a locked iPad stops it before anything is installed. Each device install keeps
 its app data and pairing; never delete Sill to roll back.
 
+Before touching anything, the install also runs a read-only preflight:
+only Sill Studio is running as a Mac Sill host (no `/Applications/Sill.app` and
+no other `Contents/MacOS/Sill`), and the official Sill (`/Applications/Sill.app`,
+0.7.0, `me.saffer.sill.mac`) is not running and is not a login item
+(`sudo -n /usr/bin/sfltool dumpbtm`, no prompt). If that is not true the install
+stops and reports it; it never quits, disables or edits official Sill. On
+2027-01-01 official Sill was not running and had no login-item entry. `status`
+prints the same check line.
+
 The Mac swap runs as a temporary LaunchAgent in the Aqua session, so it keeps
 going if the Sill picture or the SSH connection disappears:
 
@@ -135,10 +158,37 @@ going if the Sill picture or the SSH connection disappears:
    `Sill <version> (<build>) running from <installed path>`, and (when Remote
    Access is on) `Remote access: listening`. Defaults: wait 20 s, then stay
    healthy for 2 s;
-4. on success, record `state/last-install.json` and leave the new app running;
-5. on failure, stop the new app, put the old one back, open it, and check it
-   listens too. The failed app and logs stay under
+4. check the new app's own permission report against what the old app had:
+   its log must not say `Status: Screen Recording Is Off` (or
+   `Accessibility is still off`), and the system TCC grants for
+   `kTCCServiceScreenCapture` and `kTCCServiceAccessibility` read read-only from
+   `/Library/Application Support/com.apple.TCC/TCC.db` must not be missing when
+   the old app had them. Nothing asks macOS for permission. If a permission the
+   old app had is missing, roll back;
+5. start a probation LaunchAgent for 30 minutes (`--probation-seconds 1800`);
+   the old app stays ready in the install job folder. It scans only the new
+   app's log from its startup:
+   - a `Client connected:` line followed within `--picture-grace` seconds
+     (default 20 s) by no `[1s]` stats line with a positive `net.sent` — the
+     host's count of picture frames actually sent — rolls back. A device that
+     simply never connects is not a failure;
+   - `--restart-limit` (default 3) further
+     `Sill <version> (<build>) running from <installed path>` startup lines
+     (four starts including the install, i.e. three crashes/restarts) roll back;
+   - a new `Status: Screen Recording Is Off` or `Accessibility is still off`
+     line rolls back if the old app had that permission;
+   - it exits quietly after 30 minutes, or when a later install/rollback
+     replaces the app;
+   on rollback it pauses the guard, stops the new app, puts the old one back,
+   opens it, checks it listens, and records why;
+6. on success, record `state/last-install.json` (including the probation job
+   folder) and leave the new app running;
+7. on failure at the initial checks, stop the new app, put the old one back,
+   open it, and check it listens too. The failed app and logs stay under
    `~/Library/Application Support/SillStudioRelease/jobs/`.
+
+`status` shows the probation job's state and counts (restarts, connections,
+pictures) and last-install record.
 
 After the Mac swap, reconnect both devices to the new Mac. If anything is
 wrong, roll back.
@@ -194,9 +244,11 @@ driver. Nothing in this helper resets TCC or touches the keychain.
 
 ## What Matthew has to do
 
-- Unlock the iPhone and iPad and keep them nearby for the install.
-- Run the agreed install command (or watch it being run) and check that Sill
-  connects after the Mac swap; no permission dialog is expected.
+The coordinator runs every command over SSH; Matthew runs no commands.
+
+- Unlock the iPhone and iPad when asked and keep them nearby.
+- Look at the Sill picture after the swap and say whether it shows the Mac's
+  screen; no permission dialog is expected.
 - If a macOS permission window appears, leave it alone and report it; this
   helper does not click through or grant anything.
 - Do not delete Sill from a device to go back.
