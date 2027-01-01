@@ -12,10 +12,10 @@ import StreamProtocol
 ///
 /// Pure: Foundation and StreamProtocol's numbers, checked in Tests/checks/away-rate.
 enum StreamFrameRate {
-    /// This device's own, never sent: the Mac only ever sees the rate asked for. Off unless turned on, so a session away
-    /// from home asks for 60 fps as it always did.
+    /// This device's own, never sent: the Mac only ever sees the rate asked for. Keep choices under their existing
+    /// key; only an unset choice takes the default.
     static let highFrameRateAwayKey = "Sill.highFrameRateAway"
-    static let highFrameRateAwayDefault = false
+    static let highFrameRateAwayDefault = true
 
     /// This device's own Frame Rate, chosen in its Settings and kept on it alone; none (nil, 0 in the store) follows the Mac's. The Mac sees it as the rate
     /// asked for, streams at the highest any device asks, and sends each its own (Noah, 2026-12-27: "render at 120 and only set 90 to 90 and send
@@ -77,7 +77,8 @@ enum StreamFrameRate {
 
     /// Under the switch: what it asks for, and what still holds it.
     static func awayFootnote(device: String) -> String {
-        String(localized: "Away from home, this \(device) asks for up to 120 fps instead of 60. Your Mac’s Frame Rate and Low Power Mode still hold it.")
+        String(localized: "On by default.") + sentenceGap
+            + String(localized: "Away from home, this \(device) asks for up to 120 fps instead of 60. Your Mac’s Frame Rate and Low Power Mode still hold it.")
     }
 
     /// Under that, the warning: what it costs in data and in steadiness. Orange with its sign while the switch is on (the

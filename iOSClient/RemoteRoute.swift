@@ -7,9 +7,8 @@ enum RemoteRoute: Equatable {
     /// Anything else: an address reached directly (the tests' 127.0.0.1, a LAN address).
     case address
 
-    /// Through a VPN or over the internet this device asks for at most 60 fps (docs/remote-bundle-plan.md §7.6)
-    /// unless its High Frame Rate Away is on (`StreamFrameRate.wanted`): half the data of a 120 fps stream, on the
-    /// link that is usually the slow part. By address (a LAN address, the tests' loopback) runs as at home.
+    /// On a VPN or internet route, turning High Frame Rate Away off caps this device's request at 60 fps
+    /// (`StreamFrameRate.wanted`). By address (a LAN address, the tests' loopback) runs as at home.
     var capsFrameRateByDefault: Bool { self != .address }
 
     /// "through Tailscale", "through your VPN", "over the internet", "by address".
