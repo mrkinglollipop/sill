@@ -69,30 +69,33 @@ multiplier applies to that pane's points, as Standard does today.
   pixel-for-pixel as before (density ignored). When a device leaves, the existing rules hold: the other device becomes
   matched and the display follows its size in place; windows Sill moved to the Virtual Desktop go back where they were
   when it goes (DesktopWindowLedger), and in-place resizes leave windows where they are.
-- **Reliability:** upstream's display-number trouble (#357) and make guard (#380) are unchanged; More/Most sizes stay
-  inside the 4096-pixel encoder width at Most Space? 4128 px wide is streamed at the iPad's 2752 px capture due to the
-  density cap, and the backing is 4128 px square. A size macOS will not hold logs one calm line and returns to / stays at
-  the size that worked.
+- **Reliability:** upstream's display-number trouble (#357) and make guard (#380) are unchanged. Most Space's 4128 px
+  width exceeds the 4096-pixel encoder width, but the density cap streams it at the iPad's 2752 × 2064 px; the backing is
+  4128 px square so follow and turn fit. A size macOS will not hold logs one calm line and returns to / stays at the size
+  that worked.
 
 ## Verified
 
 - Mac `swift build -c release` on the Studio: **Build complete** (with the final StreamCoordinator, VirtualDesktopSize,
   VirtualDesktopBudget and StreamProtocol changes).
-- iOS `xcodebuild ... Debug -destination generic/platform=iOS Simulator`: **BUILD SUCCEEDED** before the final summary
-  reorder in SettingsMenus (reorder only; not rebuilt yet).
+- iOS `xcodebuild ... Debug -destination generic/platform=iOS Simulator`: **BUILD SUCCEEDED** on the final
+  source and catalogs.
 - `Tests/checks/virtual-desktop/run.sh`: 160124 checks, 0 failed (new size, rotation, refused-size fallback, backing
   holds Most Space turns, density cap; seed 533482695).
 - `Tests/checks/viewport-bounds/run.sh`: 115 checks, 0 failed; `Tests/checks/compatibility/run.sh`: 597 checks, 0 failed.
 - `Tests/checks/settings-menus/run.sh`: 691 passed, 0 failed; `Tests/checks/settings-favorites/run.sh`: 1013 passed, 0
   failed; `Tests/checks/repo-rules/run.sh`: 25 of 25 rules hold.
+- `Tests/checks/localization/run.sh`: 23 of 23 rules hold (catalogs carry only the four new keys: Desktop Size, More
+  Space, Most Space and the footnote).
+- Encoder probe (`EncoderProbe.throughput`, 3 runs each, Studio load average about 190–330 at 8:28 PM ET, Sill Studio
+  idle): 2752 × 2064 **182–185 fps** (holds 120); 3440 × 2580 **152–155 fps** (holds 120); 4128 × 3096 **115–117 fps**
+  (does not hold 120). So the density cap to the iPad's own 2752 × 2064 pixels keeps More and Most Space at 120 fps with
+  headroom; Most Space uncapped would fall just short.
 - Screenshots on the iPad Pro 13-inch simulator (own disposable simulator, deleted afterwards): the row shows under This
   iPad with More Space and its footnote, upright and sideways.
 
-## Still to run (Studio was busy / paused)
+## Still to run
 
-- `Tests/checks/localization/run.sh` after restoring the catalogs to only the four new keys (the sync-strings run on the
-  Studio marked 12 pre-existing keys stale; those markers were removed so the diff is only our keys).
-- iOS rebuild after the final SettingsMenus summary order edit.
 - `Tests/checks/run-all.sh` in full (not run; the individual checks above were run).
 - Real-display / real-iPad checks: never create or change displays on Matthew's Studio while he uses it. Need to try on a
   real iPad Pro 13-inch: each choice live on the Virtual Desktop (follow in place, fallback line if refused), rotation at
