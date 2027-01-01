@@ -16,6 +16,8 @@ rules = {
     "leaving on purpose is remembered even if no default opening is running":
         "overrideDefaultLaunch()" in body(client, "func disconnect()")
         and "defaultLaunchOverridden = true" in body(opening, "func overrideDefaultLaunch("),
+    "an explicit choice clears a reconnect held over from a prior session":
+        "reconnectAtReturn = nil" in body(opening, "func overrideDefaultLaunch("),
     "a later foreground return still respects the manual choice":
         "guard !defaultLaunchOverridden" in body(opening, "func defaultAppBecameActive("),
     "an in-flight dial or reconnect blocks a cold default open":

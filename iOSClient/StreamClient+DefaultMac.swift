@@ -143,9 +143,10 @@ extension StreamClient {
         }
     }
 
-    /// A deliberate choice outranks the default until the next cold launch in a fresh window.
+    /// A deliberate choice outranks the default for this window’s lifetime.
     func overrideDefaultLaunch() {
         defaultLaunchOverridden = true
+        reconnectAtReturn = nil
         endDefaultLaunch()
     }
 
