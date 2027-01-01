@@ -46,8 +46,10 @@ uploaded to Apple.
   session (signing fails over plain SSH). The first build produced all three
   signed apps; its final check failed because the verifier looked only at
   `Contents/Info.plist` for the iOS bundle. Fixed `read_info` for iOS and
-  rechecked the retained signed apps with `check`, which passed; a clean
-  re-run of the build command was started as a verification.
+  rechecked the retained signed apps with `check`, which passed. A second full
+  build was queued for a clean end-to-end rerun but did not get the Studio's
+  `sill-turn.lock` turn (its holder ran for over 50 minutes) and was cancelled
+  before the 3 AM reservation; the signed outputs were verified directly.
 - **Swap test with a harmless stand-in app** (bundle
   `com.mrkinglollipop.sill.swaptest`, version 0.9.0 builds 9001/9002/9003,
   own log and state, loopback port 45991, no real Sill touched; source and
