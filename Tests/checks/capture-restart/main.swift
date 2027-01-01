@@ -147,6 +147,24 @@ r = R()
 d = r.stopped(.permission, code: "SCStreamErrorDomain -3801", wanted: .window(3), what: "Notes", context: ctx(), at: 5)
 eq(d, D(deselect: true, line: "Capture: Sill may not record the screen (SCStreamErrorDomain -3801); Sill won’t start it again until it may."), "−3801: not started again")
 eq(r.note, "Sill can’t record the screen. Allow it in System Settings › Privacy & Security › Screen & System Audio Recording.", "the menu: the permission")
+// A permission refusal while the shared Screen Recording check still says allowed is a transient refusal (2026-12-31),
+// so it is started again; a confirmed refusal still stops where it is.
+r = R()
+d = r.stopped(.permission, code: "SCStreamErrorDomain -3801", wanted: .window(3), what: "Notes", context: ctx(), at: 5,
+              permissionAllowed: true)
+eq(d.deselect, false, "−3801 with the check still allowed: restarted in place")
+eq(d.tryIn, 0.25, "−3801 with the check still allowed: first try in 0.25 s")
+check(d.line?.hasPrefix("Capture: Sill may not record the screen (SCStreamErrorDomain -3801); starting Notes again in 0.25 s") == true,
+      "−3801 with the check still allowed: said as a try")
+r = R()
+_ = r.stopped(.permission, code: nil, wanted: .desktop, what: "the whole desktop", context: ctx(), at: 0, permissionAllowed: true)
+_ = r.due(plan: r.plan, context: ctx(), at: 0.25)
+let permissionAgain = r.tried(.failed(.permission, code: "SCStreamErrorDomain -3801"), context: ctx(), at: 1, permissionAllowed: true)
+eq(permissionAgain.tryIn, 1, "a permission failure still allowed is tried again in 1 s")
+let permissionConfirmed = r.tried(.failed(.permission, code: "SCStreamErrorDomain -3801"), context: ctx(), at: 2, permissionAllowed: false)
+check(permissionConfirmed.deselect && r.phase == .stoppedHere(.permission), "a confirmed permission refusal stops")
+check(R.retried(.permission, permissionAllowed: true) && !R.retried(.permission, permissionAllowed: false),
+      "the permission cause is retried only while the shared check says allowed")
 r = R()
 eq(r.stopped(.system, code: nil, wanted: .desktop, what: "the whole desktop", context: ctx(0), at: 1), D(deselect: true), "no device: nothing selected, as before")
 eq(r.phase, .idle, "no device: idle")
@@ -626,6 +644,44 @@ do {
     let path = ProcessInfo.processInfo.environment["SILL_CHECK_COORDINATOR"] ?? "Sources/SillHost/StreamCoordinator.swift"
     let code = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: false)
         .map { line in line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line) }.joined(separator: "\n")
+    func body(_ name: String, before next: String) -> String {
+        guard let start = code.range(of: name),
+              let end = code.range(of: next, range: start.upperBound..<code.endIndex) else { return "" }
+        return String(code[start.lowerBound..<end.lowerBound])
+    }
+    let select = body("func select(_ source:", before: "switching = true")
+    let hung = body("private func encoderHung(", before: "private func enterSoftwareFallback(")
+    check(select.contains("rateOnly: Bool = false") && select.contains("if rateOnly,") &&
+          hung.contains("await select(active)") && !hung.contains("rateOnly: true"),
+          "a busy permission service never holds back recovery of a hung encoder at a lower rate")
+
+    let desktop = body("private func desktopCapture(", before: "private func desktopStreamForCurtain(")
+    check(desktop.contains("await desktopFilterNow()") &&
+          desktop.contains("await beginPermissionRetry(for: .desktop, error: failure)") &&
+          desktop.contains("else if recordingAccess?.snapshot != .no"),
+          "Desktop keeps the curtain-safe filter and uses one recovery path for a refused census")
+
+    let grace = body("private func lookAtVirtualDesktop()", before: "let t = screensLeft.next")
+    let displayRate = body("private func restartDesktopAtVirtualDesktopRate(", before: "private func pixelForPixel(")
+    check(grace.contains("await self.select(.desktop, rateOnly: true)") &&
+          displayRate.contains("await select(.desktop)") && !displayRate.contains("rateOnly: true"),
+          "a remaining viewer's rate can wait but restarting after a real display mode change cannot")
+
+    let refusedStart = body("private func beginPermissionRetry(", before: "private func needsRateChange(")
+    let captureDecision = body("private func applyCaptureDecision(", before: "private func waitForSwitch(")
+    check(refusedStart.contains("await applyCaptureDecision(decision, duringStart: true)") &&
+          refusedStart.contains("active = .none") &&
+          captureDecision.contains("if !duringStart, decision.deselect") &&
+          refusedStart.contains("await lockedMidSwitch(source)"),
+          "permission refusal during a locked window start clears the source without waiting for its own switch")
+
+    let fallback = body("private func startWindowAgain(", before: "private func startPipeline(")
+    let firstCheck = fallback.range(of: "== .permission")
+    let slideGuard = fallback.range(of: "guard let wait = FullScreenExit.Again.wait(")
+    check(firstCheck != nil && slideGuard != nil && firstCheck!.lowerBound < slideGuard!.lowerBound &&
+          fallback.contains("await beginPermissionRetry(for: .window(id), error: error)"),
+          "a permission refusal on the first fallback enters capture recovery before the slide-only guard")
+
     let commits = code.components(separatedBy: "try capture.commit()")
     eq(code.components(separatedBy: "try await capture.start(").count - 1, 1, "the coordinator starts the capture in one place")
     eq(commits.count - 1, 1, "and commits it in one place")

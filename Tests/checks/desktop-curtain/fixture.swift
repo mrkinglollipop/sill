@@ -66,8 +66,13 @@ enum OwnApp {
 enum CaptureScale {
     static func effective(knob: CGFloat, displayScale: CGFloat?) -> CGFloat { 1 }
 }
+typealias WindowCatalog = Catalog
+
 @MainActor
 final class Catalog {
+    struct Refresh { var permissionRefusal: NSError? = nil }
+    var refresh = Refresh()
+    func refreshWindows() async -> Refresh { refresh }
     static let ownPID = 123
     static var content: SCShareableContent?
     static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? { content }
@@ -91,6 +96,12 @@ final class Catalog {
         // CATALOG APPLICATION
     }
     // CATALOG PRODUCTION
+}
+
+final class RecordingAccess {
+    enum Answer { case checking, no }
+    var snapshot: Answer = .checking
+    func permission(activity: String) -> Answer { snapshot }
 }
 
 enum Source: Equatable { case none, desktop, window(UInt32) }
@@ -126,6 +137,11 @@ final class Fixture {
     var updatingDesktopFilter = false, desktopFilterUpdateAgain = false
     var captureScale: CGFloat = 1
     var selected: [Source] = []
+    let recordingAccess: RecordingAccess? = RecordingAccess()
+    var permissionRetries: [Int] = []
+    func beginPermissionRetry(for source: Source, error: Error) async {
+        permissionRetries.append((error as NSError).code)
+    }
     var desktopAsker: ObjectIdentifier?
     var restartClock: TimeInterval { clock() }
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -287,6 +303,17 @@ struct Check {
         cold.catalog.windows = [SCWindow(windowID: 42, owningApplication: app)]
         Catalog.content = SCShareableContent(applications: [app])
         check(await eventually({ cold.active == .desktop }, within: 3), "cold Desktop starts itself when either lookup comes back")
+
+        let refused = raised()
+        refused.active = .none
+        refused.catalog.display = nil
+        refused.catalog.refresh.permissionRefusal = NSError(domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain", code: -3801)
+        await refused.select(.desktop, why: .other(caller: "fixture"))
+        check(refused.permissionRetries == [-3801] && refused.active == .none,
+              "a refused Desktop census enters permission recovery")
+        refused.catalog.display = SCDisplay(displayID: 7)
+        check(!(await eventually({ refused.selected.count > 1 }, within: 0.6)),
+              "a refused census does not leave a competing cold-filter retry")
 
         for vanishesDuringLook in [true, false] {
             let f = raised()

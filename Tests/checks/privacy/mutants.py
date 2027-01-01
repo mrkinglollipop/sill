@@ -12,7 +12,7 @@ import module
 F = "Sources/SillHost/PrivacyPolicy.swift"
 # Rule 10's two decisions (`typesAt`).
 SCREEN = "if roles.contains(.screen) { return .screen }"
-SILLS = "return roles.contains(.sillDesktop) ? .sills : .nowhere(.notThere)"
+SILLS = "guard roles.contains(.sillDesktop) else { return .nowhere(.notThere) }\n        return way.screenRecordingPending ? .checking : .sills"
 M = [
     # Who acts (the review of PR #402, finding 1): Sill.app itself alone.
     ("the bare binary and the CLI lock for real", F, "-> Bool { bundled && !synthetic }", "-> Bool { !synthetic }"),
@@ -155,7 +155,7 @@ M = [
     ("Sill's display counted while it isn't there", F, SILLS, "return .sills"),
     ("macOS's stand-in counts as Sill's", F, SILLS, "return roles.contains(.sillDesktop) || roles.contains(.standIn) ? .sills : .nowhere(.notThere)"),
     ("Sill's stage display counts as its Desktop's", F, SILLS, "return roles.contains(.sillDesktop) || roles.contains(.stage) ? .sills : .nowhere(.notThere)"),
-    ("what a device lacks not asked", F, "        if let missing = back().missing { return .nowhere(missing) }\n", ""),
+    ("what a device lacks not asked", F, "        if let missing = way.missing { return .nowhere(missing) }\n", ""),
     ("the way back asked on a Mac with a screen", F, "        " + SCREEN + "\n", "        _ = back()\n        " + SCREEN + "\n"),
     # What a device needs to get in again on a Mac with no screen.
     ("no display can be made here: locked", F, "            if !canMake { return .cannotMake }\n", ""),
@@ -167,8 +167,8 @@ M = [
     ("the guard's reason before the switch's", F, "            if !switchOn { return .switchedOff }\n            if held { return .held }\n",
      "            if held { return .held }\n            if !switchOn { return .switchedOff }\n"),
     # A visit of a paired device.
-    ("a visit with no paired device locks a Mac with no screen", F, "shows == .sills && !pairedSeen ? NoDisplay.unpaired : shows.why", "shows.why"),
-    ("a visit with no paired device never locks a Mac with a screen", F, "shows == .sills && !pairedSeen ?", "shows.why == nil && !pairedSeen ?"),
+    ("a visit with no paired device locks a Mac with no screen", F, "(shows == .sills || shows == .checking) && !pairedSeen ? NoDisplay.unpaired : shows.why", "shows.why"),
+    ("a visit with no paired device never locks a Mac with a screen", F, "(shows == .sills || shows == .checking) && !pairedSeen ?", "shows.why == nil && !pairedSeen ?"),
     ("a paired device never seen", F, "            if paired { pairedSeen = true }\n", ""),
     ("every device taken for a paired one", F, "            if paired { pairedSeen = true }\n", "            pairedSeen = true\n"),
     ("only the last device to leave counts", F, "            if paired { pairedSeen = true }\n", "            pairedSeen = paired\n"),

@@ -681,7 +681,11 @@ final class AppModel {
     /// missing, Settings opens on Permissions. The test pattern needs none.
     private func onboardIfNeeded() {
         permissions.refresh()
-        guard !synthetic, !permissions.allGranted, !settings.permissionsOnboardingDismissed else { return }
-        showSettings?(.permissions)
+        guard !synthetic, !settings.permissionsOnboardingDismissed else { return }
+        if !permissions.allGranted {
+            showSettings?(.permissions)
+        } else if !permissions.screenRecordingKnown {
+            permissions.whenScreenRecordingKnown = { [weak self] in self?.onboardIfNeeded() }
+        }
     }
 }

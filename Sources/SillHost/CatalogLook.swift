@@ -85,6 +85,13 @@ enum CatalogLook {
 
     // MARK: The windows' thumbnails
 
+    /// How often a window whose title, app and size did not change is taken again. It was 6 s until 2026-12-31: every
+    /// such capture is an SCScreenshotManager call that builds a new SCStream and makes replayd ask macOS's permission
+    /// service again (about 340 asks a minute with 34 windows, measured from macOS's log), and one of those asks during a
+    /// short permission-service fault raised the "would like to record this computer's screen and audio" window. 15 s cuts
+    /// that load by about 2.5 times; new and changed windows are still taken at the next 2 s pass, never waiting for it.
+    static let thumbnailInterval: TimeInterval = 15
+
     /// The streamed window's thumbnail while its picture stands still: seldom, in case something changed that no frame told.
     static let stillThumbnailInterval: TimeInterval = 30
 
@@ -99,6 +106,70 @@ enum CatalogLook {
         guard streamed else { return age >= interval }
         guard let repaintedAt, repaintedAt < takenAt else { return true }
         return age >= stillThumbnailInterval
+    }
+
+    /// Whether a due thumbnail takes turns under the per-pass cap rather than being taken at once: an unchanged
+    /// window already stamped, or (after a connection) a window whose picture is already in memory and is being
+    /// refreshed. A new window (no picture yet), a changed one, the streamed one or a retry is urgent and never held
+    /// back, so a new window still appears at the very next pass.
+    static func isTurnTakingThumbnail(hasStamp: Bool, sameInfo: Bool, hasCachedPicture: Bool, streamed: Bool,
+                                      retrying: Bool) -> Bool {
+        guard !streamed, !retrying else { return false }
+        return hasStamp ? sameInfo : hasCachedPicture
+    }
+
+    /// Whether a thumbnail may be taken in this pass: at most `limit` turn-taking ones, so a pass does not make a
+    /// screenshot of every listed window at once; an urgent one (`unchangedStatic: false`) is never held back.
+    static func takesThumbnailSlot(unchangedStatic: Bool, used: Int, limit: Int) -> Bool {
+        !unchangedStatic || used < limit
+    }
+
+    /// The order thumbnails are considered in: urgent windows first (a new or changed one appears at once), then the
+    /// longest waiting before the shorter waited (so a window behind is not starved when there are more than the per-pass
+    /// limit can serve), then front windows before windows behind, with the catalog's own order for ties or windows the
+    /// window server did not list. On a connection's first pass every waiting age is the same, so the front windows go
+    /// first; after it the oldest waiting goes first.
+    static func orderedForThumbnails(_ ids: [UInt32], frontToBack: [UInt32], urgent: Set<UInt32> = [],
+                                     waiting: [UInt32: TimeInterval] = [:]) -> [UInt32] {
+        var rank: [UInt32: Int] = [:]
+        for (i, id) in frontToBack.enumerated() where rank[id] == nil { rank[id] = i }
+        var order: [UInt32: Int] = [:]
+        for (i, id) in ids.enumerated() where order[id] == nil { order[id] = i }
+        return ids.sorted { a, b in
+            let ua = urgent.contains(a), ub = urgent.contains(b)
+            if ua != ub { return ua }
+            let wa = waiting[a] ?? 0, wb = waiting[b] ?? 0
+            if wa != wb { return wa > wb }
+            let ra = rank[a] ?? Int.max, rb = rank[b] ?? Int.max
+            if ra != rb { return ra < rb }
+            return (order[a] ?? Int.max) < (order[b] ?? Int.max)
+        }
+    }
+
+    /// What a thumbnail picture was taken of: the window's identity and shape then. A picture already in memory is shown
+    /// to a new device only when this still matches, so a reused window number or a changed window is not shown the old
+    /// picture (another window's, or earlier content); it is taken afresh first.
+    struct PictureIdentity: Equatable {
+        var id: UInt32
+        var title: String
+        var appName: String
+        var bundleID: String
+        var width: Int
+        var height: Int
+    }
+
+    static func sendsCachedPicture(_ cached: PictureIdentity?, matches current: PictureIdentity) -> Bool {
+        cached == current
+    }
+
+    /// The Screen Recording refusal lines the install's automatic way back reads (Scripts/studio-release.py): the starts
+    /// of the two are kept word for word. The momentary line says a no is being confirmed; the confirmed one puts the
+    /// old version back.
+    static func screenRecordingAnswerLine(confirmed: Bool, activity: String, when: String) -> String {
+        if confirmed {
+            return "Capture: macOS now answers the Screen Recording check no while \(activity), \(when)."
+        }
+        return "Capture: macOS answered the Screen Recording check no for a moment while \(activity), \(when)."
     }
 
     /// Whether a thumbnail just taken goes to the devices: not when it is byte for byte the last one, which they have,

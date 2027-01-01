@@ -530,6 +530,22 @@ check(sillLocks > 800 && monitorLocks > 800 && futures > 2_400 && madeAgain > 50
       + P.NoDisplay.allCases.map { "\($0) \(unlocked[$0, default: 0])" }.joined(separator: ", "))
 check(worst <= 3.2, "a device that comes back types within \(String(format: "%.1f", worst)) s of its connection at worst")
 
+// A slow preflight at the end of the wait is not a no-display failure.
+do {
+    var state = P.State(on: true, grace: 1)
+    _ = state.sessions(1, at: 0)
+    state.departed(dropped: false, paired: true)
+    _ = state.sessions(0, at: 0)
+    check(state.tick(at: 1, mac: .unlocked, display: .checking).isEmpty && state.pending,
+          "the headless lock is still owed with a fresh preflight unresolved")
+    var returned = state
+    _ = returned.sessions(1, at: 3)
+    check(!returned.tick(at: 30, mac: .unlocked, display: .sills).contains(.lock),
+          "a late yes cannot lock after the device returns")
+    check(state.tick(at: 30, mac: .unlocked, display: .sills).contains(.lock),
+          "the same wait locks once the preflight says yes, even 30 seconds later")
+}
+
 // MARK: - The wiring, read as text
 
 // The repository (run.sh runs this in it), or the folder a mutant of the wiring gives (mutants.py).
@@ -547,19 +563,24 @@ let way = body(coord, "    private func wayBackIn() -> PrivacyPolicy.WayBack {",
 for (what, text) in [("whether a display can be made here", "appKitLoop && !synthetic && virtualDesktopAPIProblem == nil"),
                      ("the person's switch", "switchOn: config.headlessDisplay"),
                      ("the guard for #380", "held: displayGuard?.holds ?? false"),
-                     ("Screen Recording", "screenRecording: scripted || CGPreflightScreenCaptureAccess()"),
+                     ("last confirmed Screen Recording answer", "screenRecording: recordingAccess?.snapshot != .no"),
                      ("Accessibility", "accessibility: scripted || AXIsProcessTrusted()"),
                      ("the paired devices", "paired: status.snapshot.remote?.paired.isEmpty == false")] {
     check(way.contains(text), "the way back in reads \(what)")
 }
-check(lock.contains("return PrivacyPolicy.typesAt(roles, back: wayBack())") && lock.contains("run(state.tick(at: now(), mac: mac, display: typesAt()))"),
+check(lock.contains("return PrivacyPolicy.typesAt(roles, back: wayBack())") && lock.contains("run(state.tick(at: now(), mac: mac, display: typesAt(forLock: true)))"),
       "a wait's end reads this Mac's displays and the way back in")
 check(lock.contains("WindowCatalog.onlineDisplayIDs().map { WindowCatalog.role(of: $0, madeByStage: false) }"), "every display online now, by its role")
 let left = body(coord, "        server.onClientDisconnected = { [weak self] connection, departure in", 4_000)
 let told = left.range(of: "paired: self.sessionPaired(ObjectIdentifier(connection))"), forgot = left.range(of: "self.routes[id] = nil")
 check(told != nil && forgot != nil && told!.lowerBound < forgot!.lowerBound, "each departure says whether its device was paired, before its route is forgotten")
 // The steps the model copies.
-check(body(coord, "        server.onClientCountChanged = { [weak self] count in", 2_600).contains("if self.catalog.clientCount == 0 { self.releaseHeadlessDisplayIfDone() }"),
+let countStart = coord.range(of: "        server.onClientCountChanged = { [weak self] count in")
+let countHandler = countStart.flatMap { start in
+    coord.range(of: "        textFocus.use(focusHook.app)", range: start.upperBound..<coord.endIndex)
+        .map { coord[start.lowerBound..<$0.lowerBound] }
+}
+check(countHandler?.contains("if self.catalog.clientCount == 0 { self.releaseHeadlessDisplayIfDone() }") == true,
       "the last device leaves: only the release's rule is asked of Sill's display")
 let released = body(coord, "    private func releaseHeadlessDisplayIfDone() {", 700)
 check(released.contains("switch displayWatch.release(now: CFAbsoluteTimeGetCurrent()) {\n        case .keep:"), "…which keeps it while no screen works")
