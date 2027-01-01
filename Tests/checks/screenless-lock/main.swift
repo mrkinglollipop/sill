@@ -575,7 +575,12 @@ let left = body(coord, "        server.onClientDisconnected = { [weak self] conn
 let told = left.range(of: "paired: self.sessionPaired(ObjectIdentifier(connection))"), forgot = left.range(of: "self.routes[id] = nil")
 check(told != nil && forgot != nil && told!.lowerBound < forgot!.lowerBound, "each departure says whether its device was paired, before its route is forgotten")
 // The steps the model copies.
-check(body(coord, "        server.onClientCountChanged = { [weak self] count in", 2_600).contains("if self.catalog.clientCount == 0 { self.releaseHeadlessDisplayIfDone() }"),
+let countStart = coord.range(of: "        server.onClientCountChanged = { [weak self] count in")
+let countHandler = countStart.flatMap { start in
+    coord.range(of: "        textFocus.use(focusHook.app)", range: start.upperBound..<coord.endIndex)
+        .map { coord[start.lowerBound..<$0.lowerBound] }
+}
+check(countHandler?.contains("if self.catalog.clientCount == 0 { self.releaseHeadlessDisplayIfDone() }") == true,
       "the last device leaves: only the release's rule is asked of Sill's display")
 let released = body(coord, "    private func releaseHeadlessDisplayIfDone() {", 700)
 check(released.contains("switch displayWatch.release(now: CFAbsoluteTimeGetCurrent()) {\n        case .keep:"), "…which keeps it while no screen works")
