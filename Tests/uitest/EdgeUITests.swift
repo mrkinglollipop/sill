@@ -59,7 +59,11 @@ final class EdgeUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
-    private func tab(_ app: XCUIApplication) -> XCUIElement { element(app, "Sill controls") }
+    private func tab(_ app: XCUIApplication) -> XCUIElement {
+        let byID = app.descendants(matching: .any).matching(identifier: "SillEdgeTab").firstMatch
+        if byID.exists { return byID }
+        return element(app, "Sill controls")
+    }
 
     private func waitForTab(_ app: XCUIApplication, timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(tab(app).waitForExistence(timeout: timeout), "the Edge tab did not appear", file: file, line: line)
@@ -138,7 +142,9 @@ final class EdgeUITests: XCTestCase {
         assertPictureUnchanged(app, p0, "tapping Keyboard again")
         let back = Date().addingTimeInterval(5)
         while Date() < back && abs(tab(app).frame.midY - homeFrame.midY) > 2 { Thread.sleep(forTimeInterval: 0.1) }
-        XCTAssertLessThanOrEqual(abs(tab(app).frame.midY - homeFrame.midY), 2, "the tab did not return to its place after the keyboard")
+        let afterFrame = tab(app).frame
+        XCTAssertLessThanOrEqual(abs(afterFrame.midY - homeFrame.midY), 2,
+                                 "the tab did not return to its place after the keyboard (home \(homeFrame), now \(afterFrame))")
 
         // Apps: the drawer opens over the hidden picture, full height, and the dim closes it back to the tab.
         tab(app).tap()

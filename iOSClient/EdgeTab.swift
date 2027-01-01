@@ -97,6 +97,7 @@ struct EdgeTabTouchArea: UIViewRepresentable {
         view.onActivate = onActivate
         view.onShowControls = onShowControls
         view.onMove = onMove
+        view.accessibilityIdentifier = "SillEdgeTab"
         view.accessibilityLabel = String(localized: "Sill controls")
         view.accessibilityValue = open ? String(localized: "Menu open") : String(localized: "At the \(edge.rawValue) edge")
         view.accessibilityHint = String(localized: "Opens Keyboard, Apps, Screens and Settings.")

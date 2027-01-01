@@ -5043,6 +5043,7 @@ package final class StreamCoordinator {
             return false
         }
         arrived(onStop: next.uuid)
+        testDisplayWentIfWatched(next.id)
         return true
     }
 
@@ -6771,34 +6772,43 @@ package final class StreamCoordinator {
     /// TEST ONLY (SILL_TEST_DISPLAY_GONE): a test host's stop goes at the named time, or after the Desktop starts
     /// streaming on it, as a display unplugged: the list goes out again and the Desktop follows (followDesktopDisplay).
     private func watchTestDisplayGone() {
-        guard let gone = testDisplayGone, let stops = catalog.testDisplays,
+        guard let gone = testDisplayGone, let after = gone.after, let stops = catalog.testDisplays,
               let target = stops.first(where: { $0.name == gone.stop })
                 ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }) else { return }
         let id = target.id
         let name = Self.displayName(target)
         Task { @MainActor [weak self] in
-            if let after = gone.after {
-                try? await Task.sleep(for: .seconds(after))
-            } else {
-                while !Task.isCancelled {
-                    guard let self else { return }
-                    if self.shuttingDown || (self.active == .desktop && self.catalog.desktopDisplayID == id) { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                try? await Task.sleep(for: .seconds(gone.delay))
-            }
-            guard let self, !self.shuttingDown, var now = self.catalog.testDisplays,
-                  let at = now.firstIndex(where: { $0.id == id }) else { return }
-            now.remove(at: at)
-            print("Test displays: \(name) gone (\(DesktopDisplaysHook.goneVariable)); \(now.count) left.")
-            self.testDisplayScales[id] = nil
-            self.catalog.testDisplays = now
-            // A step or a pick under way holds the Desktop's follower back; once it settles the Desktop must leave
-            // the display that went, as a real unplug would.
-            try? await Task.sleep(for: .milliseconds(900))
-            guard let self, !self.shuttingDown else { return }
-            await self.followDesktopDisplay()
+            try? await Task.sleep(for: .seconds(after))
+            await self?.testDisplayGo(id: id, name: name)
         }
+    }
+
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE's NAME@stream[:S]): the Desktop has just started on `id`; wait its `delay`
+    /// and then remove that stop, as a display unplugged, looking at the Desktop again once a step under way settles.
+    private func testDisplayWentIfWatched(_ id: UInt32) {
+        guard let gone = testDisplayGone, gone.after == nil, let stops = catalog.testDisplays,
+              let target = stops.first(where: { $0.name == gone.stop })
+                ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }),
+              target.id == id else { return }
+        testDisplayGone = nil
+        let name = Self.displayName(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(gone.delay))
+            await self?.testDisplayGo(id: id, name: name)
+        }
+    }
+
+    private func testDisplayGo(id: UInt32, name: String) async {
+        guard !shuttingDown, var now = catalog.testDisplays, let at = now.firstIndex(where: { $0.id == id }) else { return }
+        now.remove(at: at)
+        print("Test displays: \(name) gone (\(DesktopDisplaysHook.goneVariable)); \(now.count) left.")
+        testDisplayScales[id] = nil
+        catalog.testDisplays = now
+        // A step or a pick under way holds the Desktop's follower back; once it settles the Desktop must leave the
+        // display that went, as a real unplug would.
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !shuttingDown else { return }
+        await followDesktopDisplay()
     }
 
     /// Every catalog poll (2 s) while a device is connected.

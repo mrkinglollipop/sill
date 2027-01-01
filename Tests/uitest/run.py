@@ -107,12 +107,15 @@ def simulator(out):
         r = run(["xcrun", "simctl", "list", "devicetypes", "-j"], check=True)
         import json
         types = json.loads(r.stdout)["devicetypes"]
-        dt = next((t["identifier"] for t in types if "iPad Pro 13-inch (M5)" in t["name"] and "12GB" in t["name"]), None) \
+        dt = next((t["identifier"] for t in types if "iPad-Pro-13-inch-M5-12GB" in t["identifier"]), None) \
+            or next((t["identifier"] for t in types if "iPad Pro 13-inch" in t["name"]), None) \
             or next((t["identifier"] for t in types if "iPad Pro" in t["name"]), None)
         rt = run(["xcrun", "simctl", "list", "runtimes", "-j"], check=True)
         runtimes = [x for x in json.loads(rt.stdout)["runtimes"] if x.get("platform") == "iOS" and x.get("isAvailable", True)]
         runtimes.sort(key=lambda x: [int(p) for p in x["version"].split(".")], reverse=True)
-        preferred = next((x for x in runtimes if x["version"].startswith("27.2")), runtimes[0])
+        # Not the iPhone Duo's own iOS 27.2 runtime (com.apple...iOS-27-2-iPhone19-4): only a Duo takes it.
+        preferred = next((x for x in runtimes if x["identifier"].endswith("iOS-27-2")), None) \
+            or next((x for x in runtimes if "iPhone19-4" not in x["identifier"]), runtimes[0])
         runtime = preferred["identifier"]
         udid = run(["xcrun", "simctl", "create", "Edge UITests", dt, runtime], check=True).stdout.strip().splitlines()[-1]
         made = True
@@ -192,9 +195,8 @@ def main(out):
         lines = [l for _, l in host_a.lines]
         gone_at = next((i for i, l in enumerate(lines) if "gone" in l and GONE in l), None)
         verdict(gone_at is not None, f"host log: {GONE} went under the switch")
-        after = lines[gone_at + 1:] if gone_at is not None else []
-        streamed = [l for l in after if "Streaming a synthetic test pattern" in l]
-        verdict(bool(streamed) and any(GONE not in l for l in streamed), "host log: the Desktop streamed again after the display went")
+        streamed = [l for l in lines if "Streaming a synthetic test pattern" in l]
+        verdict(bool(streamed) and GONE not in streamed[-1], "host log: the Desktop ended streaming on a remaining display")
         verdict("Client connected" in host_b.text(), "host log: the connection-lost test had connected first")
     finally:
         if made:

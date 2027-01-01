@@ -312,24 +312,40 @@ enum EdgeTab {
     /// keep-outs and the keyboard. Upright with no remembered place and a black bar under the picture at least
     /// `lowerBarGap` tall, it rests there, `lowerBarOffset` below the picture's bottom edge, beside the thumb.
     static func placement(stored: Place?, field: Field, portrait: Bool) -> (edge: Edge, center: CGPoint, place: Place) {
+        // The place is worked out as if the keyboard were down (the whole screen), then only clamped above the
+        // keyboard while it shows: the keyboard moves the tab just clear of itself, and hiding it returns the tab
+        // to its own place.
+        var plain = field
+        plain.keyboard = nil
+        let full = bounds(plain)
         let b = bounds(field)
+        let edge = stored?.kept.edge ?? defaultPlace.edge
         if let stored {
             let place = stored.kept
-            return (place.edge, safeOnEdge(place, in: b, avoiding: field.keepOuts), place)
+            let wanted = center(for: place, in: full)
+            let kept = CGPoint(x: wanted.x, y: min(max(wanted.y, b.top), b.bottom))
+            let adjusted = Place(edge: place.edge, fraction: fraction(of: kept, on: place.edge, in: b)).kept
+            return (place.edge, safeOnEdge(adjusted, in: b, avoiding: field.keepOuts), place)
         }
-        var place = defaultPlace
-        let desired = center(for: place, in: b)
-        var target = desired
-        if portrait, place.edge.isVertical, field.picture.width > 0, field.picture.height > 0 {
-            let roomBottom = field.keyboard.map { min($0.minY, field.screen.height - field.insets.bottom) } ?? (field.screen.height - field.insets.bottom)
-            let gap = roomBottom - field.picture.maxY
-            if gap >= lowerBarGap {
-                target.y = min(max(field.picture.maxY + lowerBarOffset, b.top), b.bottom)
-                let f = Double((target.y - b.top) / max(1, b.height))
-                place = Place(edge: place.edge, fraction: min(max(f, minFraction), maxFraction))
+        let wanted = center(for: defaultPlace, in: full)
+        var target = wanted
+        if portrait, defaultPlace.edge.isVertical, field.picture.width > 0, field.picture.height > 0 {
+            let roomBottom = field.screen.height - field.insets.bottom
+            if roomBottom - field.picture.maxY >= lowerBarGap {
+                target.y = field.picture.maxY + lowerBarOffset
             }
         }
-        return (place.edge, safeOnEdge(place, in: b, avoiding: field.keepOuts), place)
+        target.y = min(max(target.y, b.top), b.bottom)
+        let place = Place(edge: edge, fraction: fraction(of: target, on: edge, in: b)).kept
+        return (edge, safeOnEdge(place, in: b, avoiding: field.keepOuts), place)
+    }
+
+    /// How far along `edge` the point `p` sits in `bounds`: the inverse of `center(for:in:)`.
+    private static func fraction(of p: CGPoint, on edge: Edge, in bounds: Bounds) -> Double {
+        switch edge {
+        case .left, .right: return Double((p.y - bounds.top) / max(1, bounds.height))
+        case .top, .bottom: return Double((p.x - bounds.left) / max(1, bounds.width))
+        }
     }
 
     /// Where a drag let go at `drop` (already in the screen's points) snaps: the nearest edge by its distance
@@ -500,7 +516,7 @@ enum EdgeTab {
             guard let given = sizes[variant], given.width > 0, given.height > 0 else { continue }
             let size = CGSize(width: variant == .tray ? min(given.width, min(trayWidest, a.width)) : given.width,
                               height: variant == .tray ? min(given.height, a.height) : given.height)
-            guard size.width <= a.width + 1, size.height <= a.height + 1 else { continue }
+            guard size.width <= a.width, size.height <= a.height else { continue }
             let w = size.width, h = size.height
             let around: [Edge: CGPoint] = [
                 .right: CGPoint(x: tabCenter.x - half - gap - w, y: tabCenter.y - h / 2),
