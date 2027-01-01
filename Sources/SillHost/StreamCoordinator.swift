@@ -1726,9 +1726,10 @@ package final class StreamCoordinator {
             Task { @MainActor in await self?.captureStopped(error) }
         }
         // HDR: the first frame of a capture says another curve than the stream would, so it is no HDR to send.
-        capture.onWrongCurve = { [weak self] what in
+        capture.onWrongCurve = { [weak self] stream, what in
             Task { @MainActor in
-                guard let self, self.config.hdr.isOn, !self.hdrRefused else { return }
+                guard let self, self.capture.filterStream === stream,
+                      self.config.hdr.isOn, !self.hdrRefused else { return }
                 self.hdrRefused = true
                 print(HDRPolicy.refusedLine(what))
                 self.lookAtHDR()        // nothing while the start is still awaited: its end looks again

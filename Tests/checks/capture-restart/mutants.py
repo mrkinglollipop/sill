@@ -156,6 +156,7 @@ WIRING = [
     ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(source, why: .captureBack, rateOnly: rateOnly)", "return"),
     ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
+    ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
 ]
 if sys.argv[1:]:
     MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]

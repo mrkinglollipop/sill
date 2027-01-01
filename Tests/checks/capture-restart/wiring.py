@@ -31,6 +31,8 @@ checks = [
      "pendingFrame = (pixelBuffer, pts)" in window and "queue.async { [weak self] in self?.flushPendingFrame" in window
      and 0 <= coordinator.find("active = source", coordinator.find("try capture.commit()"))
      < coordinator.find("capture.publishFrames()")),
+    ("A discarded frame cannot force the replacement to change HDR",
+     "onWrongCurve?(stream, what)" in window and "self.capture.filterStream === stream" in coordinator),
     ("The host can recover without needing the device to try again",
      "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "retryPictureWhenReady")
      and "await self.select(source" in body(coordinator, "retryPictureWhenReady")),

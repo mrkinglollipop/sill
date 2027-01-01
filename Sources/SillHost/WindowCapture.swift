@@ -28,7 +28,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     var onStopped: ((Error) -> Void)?
     /// The first frame of an HDR capture names another curve than the one asked for (HDRPolicy.wrongCurve), in words; that
     /// frame and the capture's others are not used. Called on the capture's queue.
-    var onWrongCurve: ((String) -> Void)?
+    var onWrongCurve: ((SCStream, String) -> Void)?
     /// Why the last start failed (ScreenCaptureKit's error, or AnswerWithin.NoAnswer); nil after one that holds, or
     /// once forgotten (`forgetStartFailure`). Written by `start` and `commit`, read by the coordinator after them.
     private(set) var lastStartFailure: Error?
@@ -92,9 +92,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         let frames = makeFrames(for: stream, rate: fps, displayHz: displayHz, sills: sillsDisplay)
-        framesSeen = 0
-        (asked, wrong) = (hdr, false)
         streamLock.withLock {
+            framesSeen = 0
+            (asked, wrong) = (hdr, false)
             // Keep the original pending stream's samples, including its first complete frame.
             // The owner settles the wait; CaptureStart holds any delegate stop until commit.
             streams.began(stream) { [owner, weak stream] error in
@@ -245,19 +245,27 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // .idle frames (nothing changed) are skipped, which is what we want.
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
-        framesSeen += 1
-        if framesSeen == 1 {
+        guard let picture = streamLock.withLock({ () -> (first: Bool, curve: HDRChoice)? in
+            guard streams.current === stream, !wrong else { return nil }
+            framesSeen += 1
+            return (framesSeen == 1, asked)
+        }) else { return }
+        if picture.first {
             // Where on the Mac's screens macOS says it took it: another display's place says this stream shows that one
             // (DisplayNumbers, issue #357).
             let from = (attachments.first?[.screenRect] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
                 .map { String(format: " from (%.0f,%.0f %.0f×%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
             print("Capture: first frame \(CVPixelBufferGetWidth(pixelBuffer))×\(CVPixelBufferGetHeight(pixelBuffer))\(from)" + Self.colours(pixelBuffer))
-            if let what = HDRPolicy.wrongCurve(asked, said: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String) {
-                wrong = true
-                onWrongCurve?(what)
+            if let what = HDRPolicy.wrongCurve(picture.curve, said: CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String) {
+                let current = streamLock.withLock {
+                    guard streams.current === stream else { return false }
+                    wrong = true
+                    return true
+                }
+                if current { onWrongCurve?(stream, what) }
+                return
             }
         }
-        guard !wrong else { return }
         // Its presentation time is the refresh it was shown at: what the cap counts by.
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let ready = streamLock.withLock {
