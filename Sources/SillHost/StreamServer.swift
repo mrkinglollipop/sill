@@ -633,6 +633,7 @@ final class StreamServer {
     private var listenerFailures = 0
     /// The next try of a failed listener, while one waits.
     private var retryItem: DispatchWorkItem?
+    private var registrationDeadline: DispatchWorkItem?
     /// The name Bonjour registered while that registration lasts (ServiceRefresh): set by `.add`, cleared by
     /// `.remove`, failure or replacement. A new listener must confirm its own registration. Behind `portLock`.
     private var registeredName: String?
@@ -1054,9 +1055,33 @@ final class StreamServer {
         swap = .idle
         if wantedPeerToPeer != peerToPeer { beginSwap(); return }
         announcingReplacement = serviceNameAndType != nil
+        watchReplacementRegistration(on: l)
         offerService(on: l)
         if !announcingReplacement { reportReplacement(on: l, registered: false) }
         if !swapIsRetry, !direct.on { disconnectPeerToPeerClients() }
+    }
+
+    /// The socket can bind while Bonjour says neither `.add` nor `.failed`. Bound that wait
+    /// on the app's replacements so a silent registration cannot consume its last retry.
+    private func watchReplacementRegistration(on l: NWListener) {
+        guard announcingReplacement, onListenerFailed != nil || testsRegistrationTimeout else { return }
+        let item = DispatchWorkItem { [weak self, weak l] in
+            guard let self, let l, l === listener, announcingReplacement else { return }
+            // The service is unconfirmed, not the socket. Keep accepting clients with a known
+            // address through backoff. beginSwap cancels this listener only as its replacement
+            // starts, reusing the port as soon as Network.framework releases it.
+            l.serviceRegistrationUpdateHandler = nil
+            print("Listener: replacement did not confirm its Bonjour registration.")
+            listenerFailed(.dns(-65568), on: l)   // kDNSServiceErr_Timeout; use the ordinary backoff
+        }
+        registrationDeadline = item
+        // Allow the system's own approximately minute-long DNS-SD timeout to arrive first.
+        queue.asyncAfter(deadline: .now() + (testsRegistrationTimeout ? 2 : 65), execute: item)
+    }
+
+    private func cancelRegistrationDeadline() {
+        registrationDeadline?.cancel()
+        registrationDeadline = nil
     }
 
     private func reportReplacement(on l: NWListener, registered: Bool) {
@@ -1070,6 +1095,7 @@ final class StreamServer {
 
     /// Do not call a TCP bind an advertisement. Only the current listener's Bonjour `.add` says so.
     private func confirmedRegistration(_ name: String, on l: NWListener) {
+        cancelRegistrationDeadline()
         if ListenerRetry.recovered(ready: false, registered: true, advertises: true) { listenerFailures = 0 }
         registered(name)
         if !serviceIsTest { onServiceRegistered?(name) }
@@ -1082,10 +1108,13 @@ final class StreamServer {
 
     /// Test only: on loopback, stand in for Bonjour rather than advertising even a private test type.
     /// The AWDL re-offer after a rest fails after the socket is ready; ordinary LAN is confirmed later.
-    private static let testRegistrationTimeout = ProcessInfo.processInfo.environment["SILL_TEST_REGISTRATION_TIMEOUT"] == "1"
+    private static let testRegistrationTimeout = ProcessInfo.processInfo.environment["SILL_TEST_REGISTRATION_TIMEOUT"]
     private var injectedRegistrationTimeout = false
+    private var injectedSilentRegistration = false
 
-    private var testsRegistrationTimeout: Bool { loopbackOnly && serviceIsTest && Self.testRegistrationTimeout }
+    private var testsRegistrationTimeout: Bool {
+        loopbackOnly && serviceIsTest && (Self.testRegistrationTimeout == "1" || Self.testRegistrationTimeout == "silent")
+    }
 
     private func offerService(on l: NWListener) {
         guard testsRegistrationTimeout, let name = serviceNameAndType?.name else { l.service = makeService(); return }
@@ -1094,6 +1123,9 @@ final class StreamServer {
             if peerToPeer, swapCount > 0, !injectedRegistrationTimeout {
                 injectedRegistrationTimeout = true
                 listenerFailed(.dns(-65568), on: l)
+            } else if !peerToPeer, injectedRegistrationTimeout, !injectedSilentRegistration, Self.testRegistrationTimeout == "silent" {
+                injectedSilentRegistration = true
+                print("Test registration: ordinary home listener stays silent.")
             } else {
                 print("Test registration confirmed: peer-to-peer \(peerToPeer ? "on" : "off").")
                 confirmedRegistration(name, on: l)
@@ -1107,6 +1139,9 @@ final class StreamServer {
             replacementFailed(e, swap: n)
             return
         }
+        // Bonjour may say it failed after our deadline. The same failed registration already
+        // has a replacement scheduled, even if the system has now stopped the socket too.
+        guard retryItem == nil else { return }
         didFailListener(e)
     }
 
@@ -1343,6 +1378,7 @@ final class StreamServer {
 
     /// On `queue`: a listener that is no longer current cannot contribute a registration or a probe.
     private func invalidateRegistration() {
+        cancelRegistrationDeadline()
         announcingReplacement = false
         portLock.lock(); registeredName = nil; readyPort = nil; portLock.unlock()
         peerProbeItem?.cancel(); peerProbeItem = nil

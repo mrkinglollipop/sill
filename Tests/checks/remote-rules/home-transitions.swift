@@ -20,6 +20,7 @@ final class StreamClient {
     var connected = false
     var goodbye: String?
     var pending: String?
+    var pinRefused = false
     var ends: [String] = []
     func takePendingGoodbye(from c: NWConnection) -> String? {
         defer { pending = nil }
@@ -27,6 +28,12 @@ final class StreamClient {
     }
     func connectionLost(_ c: NWConnection, error: String? = nil) {
         ends.append(goodbye ?? error ?? "closed")
+    }
+    func finishPendingPinRefusal(from c: NWConnection) -> Bool {
+        guard c === connection, pinRefused else { return false }
+        pinRefused = false
+        ends.append("pin-refused")
+        return true
     }
 
     // DEADLINE
@@ -46,7 +53,7 @@ precondition(attempts.rowDials == 0 && attempts.lastRowDialAt == nil && !attempt
              "a returning window retries the same home row")
 
 func simulate(state: NWConnection.State = .ready, pending: String? = nil, published: String? = nil,
-              replaced: Bool = false) -> [String] {
+              pinRefused: Bool = false, replaced: Bool = false) -> [String] {
     let client = StreamClient()
     let c = client.connection!
     c.state = state
@@ -54,6 +61,7 @@ func simulate(state: NWConnection.State = .ready, pending: String? = nil, publis
     client.resolveHomeDialDeadline(c) { $0.ends.append("fallback") }
     client.queue.drain() // network turn is over but the main deadline has not yet run
     client.pending = pending
+    client.pinRefused = pinRefused
     if replaced { client.connection = NWConnection() }
     DispatchQueue.main.drain()
     return client.ends
@@ -61,7 +69,9 @@ func simulate(state: NWConnection.State = .ready, pending: String? = nil, publis
 
 precondition(simulate(pending: "removed") == ["removed"], "decoded goodbye wins before publication")
 precondition(simulate(published: "busy") == ["busy"], "published goodbye wins")
+precondition(simulate(pinRefused: true) == ["pin-refused"], "late pin refusal wins before fallback")
+precondition(simulate(pinRefused: true, replaced: true).isEmpty, "old pin refusal does not affect the replacement")
 precondition(simulate(state: .failed("tls")) == ["tls"], "terminal TLS error goes through the normal end")
 precondition(simulate(replaced: true).isEmpty, "a stale deadline cannot act on the replacement")
 precondition(simulate() == ["fallback"], "silence still reaches the fallback decision")
-print("home-transitions: 6 transition checks passed")
+print("home-transitions: 8 transition checks passed")

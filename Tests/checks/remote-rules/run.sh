@@ -15,6 +15,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "$root"; exit; fi
 python3 "$here/home-transitions.py" "$out/home-transitions.swift"
+python3 "$here/pairing-watch.py"
 swiftc "$out/home-transitions.swift" -o "$out/home-transitions"
 "$out/home-transitions"
 rm -f "$out/check"

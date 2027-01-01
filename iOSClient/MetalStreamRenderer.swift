@@ -24,7 +24,7 @@ final class MetalStreamRenderer {
     /// The decoder is gone (iOS invalidates a hardware decoder in the background) and a new one needs a keyframe to start
     /// at, which a still window on the Mac never sends by itself. Any thread.
     var onNeedsKeyframe: (() -> Void)?
-    /// Its first frame drawn since `awaitFirstDraw` (the GPU done with it), on main: HEVCDisplayView shows its layer
+    /// Its first frame drawn after `awaitFirstDraw` or session clear (the GPU done with it), on main: HEVCDisplayView shows its layer
     /// then, so the picture under it stays until there is one here (PictureSmoothing.handover).
     var onFirstDraw: (() -> Void)?
     /// Hears when each frame was decoded, replaced by a newer one or on the screen (FrameClock's second). Set on the
@@ -63,6 +63,7 @@ final class MetalStreamRenderer {
     private var colorSpaceSet = false
     /// `onFirstDraw` is owed at the next frame drawn (not at black).
     private var firstDrawOwed = false
+    private var firstDrawGeneration = 0
     // On `drawQueue` only:
     private var intermediate: MTLTexture?
 
@@ -115,7 +116,10 @@ final class MetalStreamRenderer {
 
     /// `onFirstDraw` at the next frame drawn. Main thread.
     func awaitFirstDraw() {
-        lock.lock(); firstDrawOwed = true; lock.unlock()
+        lock.lock()
+        firstDrawGeneration += 1
+        firstDrawOwed = true
+        lock.unlock()
     }
 
     /// The screen refreshes at more than 60 a second for this picture. A drawable is out from its drawing to the refresh after
@@ -190,6 +194,10 @@ final class MetalStreamRenderer {
         session = nil
         format = nil
         generation += 1
+        // The same renderer can stay installed across sessions. Give the first real frame of
+        // the next session its own witness, and retire any queued GPU completion from this one.
+        firstDrawGeneration += 1
+        firstDrawOwed = true
         broken = false
         decodeFailureSaid = false
         last = nil
@@ -325,6 +333,7 @@ final class MetalStreamRenderer {
     private func drawPending() {
         lock.lock()
         let image = pending?.image, arrived = pending?.arrived
+        let drawGeneration = firstDrawGeneration
         pending = nil
         drawQueued = false
         let filter = self.filter, plan = self.plan
@@ -336,7 +345,7 @@ final class MetalStreamRenderer {
            let space = CVImageBufferCreateColorSpaceFromAttachments(attachments)?.takeRetainedValue() {
             DispatchQueue.main.async { [layer] in layer.colorspace = space }
         }
-        let drawn = plan.map { draw(image, filter: filter, plan: $0, arrived: arrived) } ?? false
+        let drawn = plan.map { draw(image, filter: filter, plan: $0, arrived: arrived, drawGeneration: drawGeneration) } ?? false
         if !drawn, arrived != nil { clock?.replaced() }     // nowhere to draw it: it never shows
     }
 
@@ -361,7 +370,8 @@ final class MetalStreamRenderer {
 
     /// One frame, on `drawQueue`: across into the intermediate texture, then down into the drawable, where
     /// `plan` says; black around it. False when there was nothing to draw it with or into.
-    private func draw(_ image: CVPixelBuffer, filter: PictureSmoothing.Filter, plan: PictureSmoothing.Plan, arrived: Double?) -> Bool {
+    private func draw(_ image: CVPixelBuffer, filter: PictureSmoothing.Filter, plan: PictureSmoothing.Plan, arrived: Double?,
+                      drawGeneration: Int) -> Bool {
         if layer.drawableSize != plan.drawable { layer.drawableSize = plan.drawable }
         let width = CVPixelBufferGetWidth(image), height = CVPixelBufferGetHeight(image)
         var cvTexture: CVMetalTexture?
@@ -408,13 +418,30 @@ final class MetalStreamRenderer {
             #endif
         }
         buffer.present(drawable)
-        lock.lock(); let first = firstDrawOwed; firstDrawOwed = false; lock.unlock()
-        buffer.addCompletedHandler { [weak self] _ in
+        lock.lock()
+        let first = firstDrawOwed && drawGeneration == firstDrawGeneration
+        if first { firstDrawOwed = false }
+        lock.unlock()
+        buffer.addCompletedHandler { [weak self] buffer in
             _ = cvTexture     // the frame's texture lives until the GPU is done with it
-            if first { DispatchQueue.main.async { self?.onFirstDraw?() } }
+            guard first, let self else { return }
+            if buffer.status == .completed {
+                DispatchQueue.main.async { [weak self] in self?.reportFirstDraw(drawGeneration) }
+            } else {
+                self.lock.lock()
+                if drawGeneration == self.firstDrawGeneration { self.firstDrawOwed = true }
+                self.lock.unlock()
+            }
         }
         buffer.commit()
         return true
+    }
+
+    private func reportFirstDraw(_ drawGeneration: Int) {
+        lock.lock()
+        let current = drawGeneration == firstDrawGeneration
+        lock.unlock()
+        if current { onFirstDraw?() }
     }
 }
 

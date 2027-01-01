@@ -28,6 +28,8 @@ tap = between(client, "if reconnect == nil {\n            // Not the automatic r
 redial = between(client, "else if reconnect != nil {\n            // The automatic reconnect", "\n        return true")
 list_wait = between(home, "func awaitFirstList(", "func homeSessionEnded(")
 goodbye = between(client, "case .goodbye:\n            // Why the Mac", "case .camera:")
+pin = between(client, "let refused = WeakConnection()", "// One connection at a time.")
+pin_handoff = between(client, "private func finishPendingPinRefusal(", "///")
 
 checks = {
     "returning to the same iPad listing clears its entire failed-home state":
@@ -45,6 +47,10 @@ checks = {
     "a goodbye decoded just before the deadline is visible even before main publishes it":
         0 <= goodbye.find("pendingGoodbyes[ObjectIdentifier(c)] = goodbye") < goodbye.find("DispatchQueue.main.async")
         and 0 <= deadline.find("takePendingGoodbye(from: c)") < deadline.find("self.goodbye != nil"),
+    "a pin refusal recorded after the network turn but before the main deadline wins over fallback":
+        0 <= pin.find("pendingPinRefusals[ObjectIdentifier(c)]") < pin.find("DispatchQueue.main.async")
+        and 0 <= deadline.find("finishPendingPinRefusal(from: c)") < deadline.find("expired(self)")
+        and all(s in pin_handoff for s in ("removeValue(forKey: ObjectIdentifier(c))", "connection === c")),
 }
 for name, ok in checks.items():
     print(f"{'ok' if ok else 'FAIL'} {name}")

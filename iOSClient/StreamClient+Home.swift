@@ -1220,7 +1220,9 @@ extension StreamClient {
                     trust: .saved(pin: pin))
         }
         let watch = DispatchWorkItem { [weak self] in
-            guard let self, !self.connected else { return }
+            guard let self else { return }
+            self.afterPairingWatch = nil
+            guard !self.connected else { return }
             if let c = self.connection { self.connection = nil; c.cancel(); self.tearDown(status: self.status, restartSearch: false) }
             self.pairing = .idle
             self.status = String(localized: "\(self.displayName(macID)) is saved. Tap it to connect.")

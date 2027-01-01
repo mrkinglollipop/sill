@@ -1201,8 +1201,17 @@ extension StreamClient {
     /// the VPN path.
     func connectRemotely(_ macID: String) {
         endQuickOpen()
+        endAfterPairingWatch()
         reconnect = nil
         dialSaved(macID, why: .connectRemotely)
+    }
+
+    /// The watch belongs to the pairing's own dial, not to a later Mac the person chooses.
+    func endAfterPairingWatch() {
+        guard let watch = afterPairingWatch else { return }
+        watch.cancel()
+        afterPairingWatch = nil
+        if case .paired = pairing { pairing = .idle }
     }
 
     // MARK: Kind 18
@@ -1573,7 +1582,9 @@ extension StreamClient {
         }
         dialSaved(macID, why: .afterPairing)
         let watch = DispatchWorkItem { [weak self] in
-            guard let self, !self.connected else { return }
+            guard let self else { return }
+            self.afterPairingWatch = nil
+            guard !self.connected else { return }
             self.cancelRemoteDial()
             if let c = self.connection { self.connection = nil; c.cancel(); self.tearDown(status: self.status, restartSearch: false) }
             self.pairing = .idle
