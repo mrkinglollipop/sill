@@ -636,11 +636,12 @@ do {
     check(coordinator.contains("didSet { LeftBehind.windows(fits.entries.values.map { ($0.handle.element, $0.record) }) }"), "the windows Sill sized noted for an end")
     for (what, place) in [("a change of this Mac's lock", "private func lockChanged() async {"), ("a change of this Mac's displays", "displays.watchReconfiguration {"),
                           ("a device's arrival", "server.onClientConnected = {"), ("a device's message", "private func handle(_ message: StreamMessage"),
-                          ("a switch of what streams", "    func select(_ source: StreamSource"),
                           ("a wake, or the screens' sleep", "        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification")] {
         let at = coordinator.range(of: place).map { String(coordinator[$0.lowerBound...].prefix(900)) } ?? ""
         check(at.contains("MainWork.began(\"\(what)\")"), "noted as it begins: \(what)")
     }
+    let prepareSwitch = part(coordinator, from: "    func select(_ source: StreamSource", to: "        switching = true")
+    check(prepareSwitch.contains("MainWork.began(\"a switch of what streams\")"), "noted as it begins: a switch of what streams")
     // The main thread waits for no service of macOS's without a bound (the review of 2026-12-21): the lock's queue at an
     // unlock, the controllers' at Quit, the Mac's sound service at launch, the privacy service at each change of the status.
     // An AI agent's step does wait for the queue (`unlockedNow`), on the thread of its own that the AI's connection runs on.
