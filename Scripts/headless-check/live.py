@@ -68,11 +68,12 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 - hdr (Noah, 2026-12-25: "Why can't a Mac with no screen attached get HDR on the display"): Color on HDR, a device whose screen shows HDR: the
   display is said to be an HDR one and the Desktop is sent in 10 bits from its first stream; Color to SDR: today's picture, the display an ordinary one in place.
 - hdrlate: Color on SDR as the display is made, HDR chosen after: it becomes an HDR display in place, and the picture is 10-bit.
+- fitretry: a failed make of Sill's display on a Mac with no screen tries again after growing pauses while the picture stays on macOS's stand-in: fails twice then works (moves over only once the display exists), and always fails (one try and four retries, then a new connection tries again).
 - fit: Sill's only display on a Mac with no screen fits the device in use by lasting identity (iPhone, then iPad taking over More Space, an iPad turn, a reconnect and a merely connected iPhone changing nothing, Duo taking over and folding; one display, never removed). fit-refused: macOS will not take the new size: back at the size it had, calm, once, still streaming.
 Each host lives under 40 s and is killed at the end.
 
     Scripts/headless-check/live.py OUT [switch|view|screenless|flicker|waiting|sleep|goneasleep|dropoff|after|nodevice|
-                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
+                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
                                         switchoff|lidlock|lidmonitor|lidfreeze|lidalone|hdr|hdrlate|all]
 
 Needs .build/release/SillHost (swift build -c release), or another build's in HEADLESS_CHECK_HOST. Exits 1 when a verdict
@@ -577,6 +578,45 @@ def run_fit(out):
     verdict(streaming_fps(h2) != [], f"the picture kept streaming after the refusal: {streaming_fps(h2)}")
 
 
+def run_fit_retry(out):
+    print("== fitretry: a failed make of Sill's display retries with pauses while the stand-in stays on screen", flush=True)
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    FAILED = r"^Headless display: could not create virtual display"
+    STREAMING = r"^Streaming a synthetic test pattern"
+    # Two makes fail, the third works: the picture stays on macOS's stand-in until the display exists, then moves over.
+    d, l = files(out, "fitretry-two", STANDIN, "0")
+    h = Host(out, "fitretry-two", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l,
+                                   "SILL_TEST_VD_STEPS": "make-fails-2", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5"})
+    c = client(h, out, "fitretry-two-c", 8, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    c.join(); h.at(10.0); h.stop()
+    fails = h.all(FAILED)
+    created = h.all(CREATED)
+    streams = h.all(STREAMING)
+    verdict(len(fails) == 2, f"two makes failed, then it worked: {fails}")
+    verdict(len(created) == 1 and not h.all(REMOVED), f"one display made, never removed: created {created}, removed {h.all(REMOVED)}")
+    verdict(len(streams) >= 2 and streams[0] < created[0] < max(streams),
+            f"the picture stayed on the stand-in and moved over only once the display existed: streams {streams}, created {created}")
+    # Always failing: one initial try and four retries over the pauses, then stop; the picture stays throughout; a new
+    # connection starts the tries again.
+    d2, l2 = files(out, "fitretry-always", STANDIN, "0")
+    h2 = Host(out, "fitretry-always", {"SILL_TEST_HEADLESS": d2, "SILL_TEST_LOCKED_FILE": l2,
+                                       "SILL_TEST_VD_STEPS": "make-refused", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5"})
+    c1 = client(h2, out, "fitretry-always-c1", 8, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    c1.join(); h2.at(9.5)
+    first_fails = h2.all(FAILED)
+    verdict(len(first_fails) == 5, f"one try and four retries, then stop: {first_fails}")
+    verdict(not h2.all(CREATED) and not h2.all(REMOVED), f"never made, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
+    streams2 = h2.all(STREAMING)
+    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing") == [],
+            f"the picture stayed on the stand-in: streams {streams2}")
+    c2 = client(h2, out, "fitretry-always-c2", 4, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=10.0)
+    c2.join(); h2.at(15.0); h2.stop()
+    after = h2.all(FAILED)
+    verdict(len(after) > len(first_fails) and not h2.all(CREATED) and h2.all(STREAMING),
+            f"a new connection tried again (failures {len(first_fails)} then {len(after)}), the picture still up")
+
+
 def run_nosize(out):
     print("== nosize: a screenless Mac; a client that sends no viewport", flush=True)
     d, l = files(out, "nosize", STANDIN, "0")
@@ -824,7 +864,7 @@ def main():
                       ("waiting", run_waiting), ("sleep", run_sleep), ("goneasleep", run_goneasleep), ("dropoff", run_dropoff),
                       ("after", run_after), ("nodevice", run_nodevice), ("lidclose", run_lidclose), ("tapwake", run_tapwake),
                       ("ownlid", run_ownlid), ("ownlidawake", run_ownlidawake),
-                      ("size", run_size), ("fit", run_fit), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
+                      ("size", run_size), ("fit", run_fit), ("fitretry", run_fit_retry), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
                       ("raise", run_raise), ("raiseno", run_raiseno), ("guard", run_guard), ("guardok", run_guardok),
                       ("guardkill", run_guardkill), ("hang", run_hang),
                       ("offconsole", run_offconsole), ("kept", run_kept), ("switchoff", run_switchoff),

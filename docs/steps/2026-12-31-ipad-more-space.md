@@ -147,6 +147,25 @@ multiplier applies to that pane's points, as Standard does today.
   screen: iPhone first, iPad takeover at More Space, iPad turn, reconnect and merely connected iPhone changing nothing,
   Duo takeover and fold; one display, never removed. `fit-refused` uses SILL_TEST_VD_STEPS=late: stays at the iPhone's
   size, calm line once, still streaming.
+
+- **Both apps on Dec 31:** yes, Sill and Sill Studio were running at the same time (Sill Studio logged streaming to the
+  iPhone 13:25–13:52, Sill logged connections 13:29–13:53), and Sill Studio already had a Sill display while Sill failed
+  to create its own (Sill Studio logged `Headless display: macOS removed Sill's display` at 13:52:35; its previous log
+  rotation holds no create line, so that display predated 13:29).
+
+### Make retry (2027-01-01 addition)
+
+- A failed make of Sill's display on a Mac with no screen now retries while the stream stays on macOS's stand-in:
+  `HeadlessMakeRetry` pauses of 2, 5, 15 and 30 s (a test host may shorten them with SILL_TEST_HEADLESS_RETRY), then
+  stops until the next connection (`sendCatalog` resets the tries). Only one make runs at a time (`headlessMaking`), only
+  when no Sill display exists (`!hasHeadlessDisplay`), a test-simulated failure clears the #380 marker without a stop
+  (`SillDisplays.makeFailed`), and the stream moves over (`select(.desktop)`) only once the new display exists, is online
+  and listed; the picture never goes away meanwhile. `SILL_TEST_VD_STEPS=make-fails-N` makes a said display fail N times;
+  `make-refused` always.
+- Loopback `fitretry` check: fails twice then works (one display, picture on the stand-in before and after, created
+  between), and always fails (one try + four retries then stop, no create/remove, picture stays; a new connection tries
+  again).
+
 - Sideways screenshot rotated the right way up (`/tmp/opencode/sill-ipad-setting/desktop-size-landscape.png`).
 - Localizable.xcstrings diff from 68619031: only the four new keys (Desktop Size, More Space, Most Space, footnote) in
   each catalog; nothing else changed.
@@ -154,5 +173,5 @@ multiplier applies to that pane's points, as Standard does today.
 ### Verification status
 
 - Pure check (virtual-desktop with HeadlessFit + DesktopWindowLedger.refit tests), Mac release build, loopback `fit` and
-  `fit-refused`, and the same loopback test against the parent commit 60b703d7 (to show it fails before the change) are
-  queued for the next Studio turn after the 3–5 AM ET speed-measurement reservation; repo-rules 25/25 passes here now.
+  `fit-refused`, plus fitretry, and the same loopback test against the parent commit 60b703d7 (to show it fails before the change) are
+  queued for the 5:05 AM ET Studio turn after the reservation; repo-rules 25/25 passes here now.

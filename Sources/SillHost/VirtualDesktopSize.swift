@@ -1193,6 +1193,8 @@ package enum VirtualDesktopSize {
         var mainKept = false
         var mainFollow = false
         var makeRefused = false
+        /// TEST ONLY: how many headless-display makes fail before one works (0 or nil: none): SILL_TEST_VD_STEPS=make-fails-N.
+        var makeFails: Int?
         var madeHz: Int?
         /// Another Color in place (VirtualDesktopColor.TestTold): `applySettings:` answers NO; the apps that are open are never
         /// told; or they are told of the plain change.
@@ -1202,10 +1204,10 @@ package enum VirtualDesktopSize {
         var appsKeep = false
         init(switchRefused: Bool = false, stuck: Bool = false, late: Bool = false, shortOneX: Bool = false, rateRefused: Bool = false,
              main: Bool = false, mainKept: Bool = false, mainFollow: Bool = false,
-             makeRefused: Bool = false, madeHz: Int? = nil, appsKeep: Bool = false) {
+             makeRefused: Bool = false, makeFails: Int? = nil, madeHz: Int? = nil, appsKeep: Bool = false) {
             self.switchRefused = switchRefused; self.stuck = stuck; self.late = late; self.shortOneX = shortOneX
             self.rateRefused = rateRefused; self.main = main; self.mainKept = mainKept; self.mainFollow = mainFollow
-            self.makeRefused = makeRefused; self.madeHz = madeHz; self.appsKeep = appsKeep
+            self.makeRefused = makeRefused; self.makeFails = makeFails; self.madeHz = madeHz; self.appsKeep = appsKeep
         }
     }
 
@@ -1232,6 +1234,8 @@ package enum VirtualDesktopSize {
             case "main-kept": k.main = true; k.mainKept = true
             case "main-follow": k.main = true; k.mainFollow = true
             case "make-refused": k.makeRefused = true
+            case let w where w.hasPrefix("make-fails-") && Int(w.dropFirst(11)).map({ $0 >= 1 && $0 <= 20 }) == true:
+                k.makeFails = Int(w.dropFirst(11))
             case "color-refused": k.colorRefused = true
             case "color-untold": k.colorUntold = true
             case "color-told": k.colorTold = true
@@ -1241,7 +1245,7 @@ package enum VirtualDesktopSize {
             }
         }
         guard unknown.isEmpty else {
-            return (TestKnobs(), "\(testStepsVariable)=\(raw) ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated by commas.")
+            return (TestKnobs(), "\(testStepsVariable)=\(raw) ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, make-fails-N (1 to 20), color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated by commas.")
         }
         return (k, "Test Virtual Desktop: its said display's steps: \(raw) (\(testStepsVariable)), not as the probes measured them.")
     }

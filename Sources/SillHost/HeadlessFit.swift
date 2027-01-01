@@ -189,3 +189,22 @@ struct HeadlessFit: Equatable {
         ownerMissingSince = nil
     }
 }
+
+/// The pauses before trying again to make Sill's display for a Mac with no screen after a make failed (2, 5, 15
+/// and 30 seconds), then no more until the next connection. The picture stays on macOS's stand-in meanwhile; a
+/// retry makes no second display while one exists. Pure; checked by Tests/checks/virtual-desktop.
+struct HeadlessMakeRetry: Equatable {
+    static let pauses: [Double] = [2, 5, 15, 30]
+    private(set) var attempt = 0
+
+    /// The seconds to wait before the next try, or nil when the tries are spent until the next connection.
+    mutating func next(pauses: [Double] = Self.pauses) -> Double? {
+        guard attempt < pauses.count else { return nil }
+        let delay = pauses[attempt]
+        attempt += 1
+        return delay
+    }
+
+    /// The next connection starts its own tries.
+    mutating func reset() { attempt = 0 }
+}

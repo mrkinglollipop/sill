@@ -3852,6 +3852,22 @@ for _ in 0..<2000 {
     }
 }
 check(headlessFitWrong == 0, "2,000 random runs: a connected owner keeps the display (\(headlessFitWrong) not)")
+// Tries at making Sill's display for a Mac with no screen after a failed make: after 2, 5, 15 and 30 s, then stop
+// until the next connection resets them. A test host can shorten the pauses (SILL_TEST_HEADLESS_RETRY).
+var retry = HeadlessMakeRetry()
+check(retry.attempt == 0 && retry.next() == 2 && retry.next() == 5 && retry.next() == 15 && retry.next() == 30 && retry.next() == nil,
+      "a failed make's retries wait 2, 5, 15 then 30 s, and then stop until the next connection")
+retry.reset()
+check(retry.attempt == 0 && retry.next() == 2, "the next connection starts them over at 2 s")
+var customRetry = HeadlessMakeRetry()
+check(customRetry.next(pauses: [0.2, 0.3]) == 0.2 && customRetry.next(pauses: [0.2, 0.3]) == 0.3 && customRetry.next(pauses: [0.2, 0.3]) == nil,
+      "a test host's own pauses in order, then none")
+let stepsFails = VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-2"], on: true)
+check(stepsFails.knobs.makeFails == 2 && stepsFails.knobs.makeRefused == false && stepsFails.line == nil,
+      "SILL_TEST_VD_STEPS=make-fails-2: a said display whose first two makes fail")
+check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-0"], on: true).knobs.makeFails == nil
+      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-21"], on: true).knobs.makeFails == nil,
+      "make-fails-N: one to twenty, anything else ignored with its line")
 
 // MARK: DesktopWindowLedger.refit: the only display resized in place keeps every window on it and its place
 let bigArea = r(0, 0, 1720, 1290), smallArea = r(0, 0, 589, 1189)

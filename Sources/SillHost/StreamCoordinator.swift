@@ -378,6 +378,14 @@ package final class StreamCoordinator {
     private var headlessFit: HeadlessFit?
     private var headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
     private var headlessCheck: Task<Void, Never>?
+    /// A make of Sill's display for a Mac with no screen that failed tries again after growing pauses (2, 5, 15, 30 s),
+    /// then stops until the next connection; the picture stays on macOS's stand-in meanwhile, and only one make runs.
+    private var headlessRetry = HeadlessMakeRetry()
+    private var headlessRetryPauses: [Double] = HeadlessMakeRetry.pauses
+    private var headlessRetryTask: Task<Void, Never>?
+    private var headlessMaking = false
+    /// TEST ONLY (SILL_TEST_VD_STEPS=make-fails-N): how many said makes failed so far this connection.
+    private var testHeadlessMakeFailures = 0
     /// A device that asked for the Desktop before its lasting identity was known (its hello or stats still on the way):
     /// when that identity comes, it takes the headless display as its asker.
     private var headlessAsked: ObjectIdentifier?
@@ -1020,6 +1028,14 @@ package final class StreamCoordinator {
         let testHeadless = HeadlessDesktopPolicy.testHeadless(environment: env,
                                                               testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks))
         testHeadlessFile = testHeadless.path
+        // TEST ONLY: SILL_TEST_HEADLESS_RETRY=0.2,0.3 (seconds, on a said headless display) for a check that need not wait 52 s.
+        if testHeadless.path != nil, let raw = env["SILL_TEST_HEADLESS_RETRY"] {
+            let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+            let pauses = parts.compactMap { Double($0) }
+            if !parts.isEmpty, pauses.count == parts.count, pauses.allSatisfy({ $0.isFinite && $0 >= 0 }) {
+                headlessRetryPauses = pauses
+            }
+        }
         // The guard for #380: Sill.app's, else a test host's own folder (TEST ONLY, never Sill.app's).
         let guardHook = Self.makeGuardHook(environment: env, testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks))
         self.displayGuard = displayGuard ? DisplayMakeGuard.Store.app() : guardHook.store
@@ -2522,10 +2538,12 @@ package final class StreamCoordinator {
             status.update { $0.sillDisplay = nil }
         }
         if !hasHeadlessDisplay {
+            guard !headlessMaking else { return }
+            headlessMaking = true
             // A closing with no real screen left: at once, before macOS's Clamshell Sleep (LidLock.Closing); else once the
             // displays have settled and the screens are awake.
             if !lidClosing.atOnce(realScreens: displayWatch.real) {
-                guard await headlessDisplaySettled() else { return }
+                guard await headlessDisplaySettled() else { headlessMaking = false; return }
             }
             // The device's size (Noah, 2026-11-18): the device that asked for the Desktop, else the one whose viewport
             // came last, else #200's 1920×1080; at the rate of the fastest screen connected (VirtualDesktopSize.headlessRate).
@@ -2545,6 +2563,21 @@ package final class StreamCoordinator {
             // SillDisplays: `make`'s throw, `waitUntilUp`, a test host's `say`).
             displays.willMake(.desktop)
             if testHeadlessFile != nil {
+                // TEST ONLY: a said make that fails (SILL_TEST_VD_STEPS=make-refused or make-fails-N): the picture stays on
+                // macOS's stand-in and the retry pauses run.
+                let knobs = testVirtualDesktopKnobs
+                var fail = knobs.makeRefused
+                if let n = knobs.makeFails, testHeadlessMakeFailures < n {
+                    testHeadlessMakeFailures += 1
+                    fail = true
+                }
+                if fail {
+                    displays.makeFailed()
+                    headlessMaking = false
+                    print("Headless display: could not create virtual display (TEST ONLY: said to fail).")
+                    headlessMakeFailed()
+                    return
+                }
                 // TEST ONLY: said, never made (SillDisplays.say); listed as Sill's from now on (`displaysNow`), at the size and
                 // rate a Mac's would be asked for.
                 displays.say(.desktop)
@@ -2559,6 +2592,8 @@ package final class StreamCoordinator {
                 if hdr { print("HDR: that display is said to be an HDR one (TEST ONLY).") }
                 status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale, hz: cameHz, device: device) }
                 resetHeadlessFit(made: asked, owner: matched.flatMap { deviceKey($0) }, at: CFAbsoluteTimeGetCurrent())
+                headlessMaking = false
+                headlessRetryReset()
                 lookAtDisplays(changed: true)
                 return
             }
@@ -2569,8 +2604,10 @@ package final class StreamCoordinator {
                 made = try displays.make(.desktop, widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale,
                                          refreshHz: Double(hz), backing: (backing.wide, backing.high), hdr: hdr)
             } catch {
-                if hdr { await makeHeadlessWithoutHDR("\(error)"); return }
+                if hdr { headlessMaking = false; await makeHeadlessWithoutHDR("\(error)"); return }
                 print("Headless display: could not create virtual display (\(error)).")
+                headlessMaking = false
+                headlessMakeFailed()
                 return
             }
             desktopLife.made(.headless, at: CFAbsoluteTimeGetCurrent())   // a change of the Desktop's display, for the spacing
@@ -2580,15 +2617,17 @@ package final class StreamCoordinator {
             let d = await displays.waitUntilUp(made, as: .desktop, timeout: 3).display
             // Removed meanwhile (its switch turned off, this session off the console, Quit): SillDisplays destroyed it at
             // once, and the line that removed it said so.
-            guard headlessDisplay === d else { return }
+            guard headlessDisplay === d else { headlessMaking = false; return }
             let b = d.bounds
             guard b.width > 0 else {
                 // It never came up: nothing to show on it. Removed; the Desktop stays on what macOS shows.
                 displays.remove(.desktop)
                 desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
                 catalog.keepsSills = false
+                headlessMaking = false
                 if hdr { await makeHeadlessWithoutHDR("the display never came up"); return }
                 print("Headless display: it never came up (asked \(asked.widthPt)×\(asked.heightPt) @\(asked.scale)× at \(hz) Hz); removed it.")
+                headlessMakeFailed()
                 return
             }
             // The mode it came up at, not the one asked for (the stage's rule since 2026-10-27; #200's line said "@2×"
@@ -2603,6 +2642,8 @@ package final class StreamCoordinator {
             }
             status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: came.widthPt, heightPt: came.heightPt, scale: came.scale, hz: cameHz, device: device) }
             resetHeadlessFit(made: came, owner: matched.flatMap { deviceKey($0) }, at: CFAbsoluteTimeGetCurrent())
+            headlessMaking = false
+            headlessRetryReset()
         }
         await raiseHeadlessRate()
         // Until the catalog's look has it (macOS's stand-in may still be listed beside it).
@@ -6390,6 +6431,7 @@ package final class StreamCoordinator {
         headlessHz = nil
         headlessFit = nil
         headlessCheck?.cancel(); headlessCheck = nil
+        headlessRetryReset()
         headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
         testVirtualDisplay = nil
         testDisplayHDR = nil
@@ -8314,6 +8356,7 @@ package final class StreamCoordinator {
         desktopFollow = nil
         headlessFit = nil
         headlessCheck?.cancel(); headlessCheck = nil
+        headlessRetryReset()
         testVirtualDisplay = nil
         testDisplayHDR = nil
         hdrStaysAsMade = false
@@ -8342,6 +8385,7 @@ package final class StreamCoordinator {
             catalog.keepsSills = false
             headlessFit = nil
             headlessCheck?.cancel(); headlessCheck = nil
+            headlessRetryReset()
             headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
             if let s = status.snapshot.sillDisplay {
                 let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
@@ -8826,6 +8870,7 @@ package final class StreamCoordinator {
         fit.tick(connected: connectedDeviceKeys(), now: now)
         headlessFit = fit
         headlessCheck?.cancel(); headlessCheck = nil
+        headlessRetryReset()
     }
 
     /// A viewport from a device on a Mac with no screen: its lasting identity's latest space, room, screen and Desktop
@@ -8878,6 +8923,59 @@ package final class StreamCoordinator {
     private func headlessDeviceLeft() {
         guard desktopLife.role == .headless else { return }
         headlessPump()
+    }
+
+    /// A connection arrived (sendCatalog): the retry pauses for a failed make of Sill's display start over for it.
+    private func headlessConnectionArrived() {
+        headlessRetryReset()
+        testHeadlessMakeFailures = 0
+    }
+
+    /// A make of Sill's display for a Mac with no screen failed: try again after this pause (2, 5, 15, 30 s), then stop
+    /// until the next connection. The picture stays on macOS's stand-in meanwhile.
+    private func headlessMakeFailed() {
+        guard !shuttingDown, desktopLife.role != .virtualDesktop else { return }
+        headlessScheduleRetry()
+    }
+
+    private func headlessScheduleRetry() {
+        var retry = headlessRetry
+        guard let delay = retry.next(pauses: headlessRetryPauses) else { return }
+        headlessRetry = retry
+        headlessRetryTask?.cancel()
+        headlessRetryTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self.headlessRetryTask = nil
+            await self.retryHeadlessMake()
+        }
+    }
+
+    private func headlessRetryReset() {
+        headlessRetryTask?.cancel()
+        headlessRetryTask = nil
+        headlessRetry.reset()
+    }
+
+    /// One retry to make Sill's display for a Mac with no screen while the Desktop still streams on macOS's stand-in:
+    /// one make at a time and never beside a Sill display already made; once the new display really exists and is listed,
+    /// the Desktop starts again on it, moving the picture over. A make that fails queues the next pause.
+    private func retryHeadlessMake() async {
+        // A switch or another make under way finishes first (at most 3 s), then this looks again.
+        for _ in 0..<60 where switching || virtualDesktopChanging || headlessMaking || releasingHeadless {
+            if Task.isCancelled { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !shuttingDown, displayWatch.real == 0, !hasHeadlessDisplay, !headlessMaking, !releasingHeadless,
+              active == .desktop, catalog.clientCount > 0, !switching, !virtualDesktopChanging,
+              headlessGateAllows(screens: false) else { return }
+        await ensureHeadlessDisplayIfNeeded()
+        guard !shuttingDown, active == .desktop, !switching, let d = headlessDisplay,
+              d.displayID != 0, CGDisplayIsOnline(d.displayID) != 0 else { return }
+        // The display exists and is listed: move the picture over to it.
+        await catalog.refreshWindows()
+        guard active == .desktop, !switching, !shuttingDown, headlessDisplay === d else { return }
+        await select(.desktop)
     }
 
     /// Look at the headless fit: time the owner's absence, start a due follow in place (VirtualDesktopSize.Follow), and
@@ -9327,6 +9425,7 @@ package final class StreamCoordinator {
             headlessHz = nil
             headlessFit = nil
             headlessCheck?.cancel(); headlessCheck = nil
+            headlessRetryReset()
             headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
             status.update { $0.sillDisplay = nil }
         }
@@ -10613,6 +10712,7 @@ package final class StreamCoordinator {
         server.send(settingsMessage(state), to: connection)
         lastPublished[id] = state
         connections[id] = connection
+        headlessConnectionArrived()
         hdrArrived(id)
         pushFilesContext()       // before it can offer files: its name and its pairing (FileHub)
         // Who this Mac is and how to reach it from afar (kind 18, signed), on both doors, only from
