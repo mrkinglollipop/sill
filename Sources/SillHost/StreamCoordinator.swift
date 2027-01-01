@@ -548,6 +548,13 @@ package final class StreamCoordinator {
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
     private var desktopStreamDisplay: UInt32?
+    /// The curtain window numbers the running Desktop capture filter was built for: the Desktop's filter
+    /// is rebuilt when the privacy curtain's windows change.
+    private var desktopFilterCurtain: Set<CGWindowID>?
+    /// A failed update may still be applied late by macOS. Never submit another to that stream.
+    private weak var failedDesktopFilterStream: SCStream?
+    private var updatingDesktopFilter = false
+    private var selectionRevision = 0
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -1214,6 +1221,8 @@ package final class StreamCoordinator {
         SessionLock.shared.onUnlocking = { [weak self] in Task { @MainActor in self?.darken.unlockingChanged() } }
         // And each settled unlock, at the Mac or from a device, told to the lock (Not if you unlocked it here meanwhile).
         darken.onUnlockedHere = { [weak self] here in self?.privacy.unlocked(here: here) }
+        // The privacy curtain's black windows came or went: the Desktop filter follows them.
+        darken.onCurtainWindowsChanged = { [weak self] in self?.curtainWindowsChanged() }
         // The Unlock a device offers, once a witness says the lock is one (LockPolicy.lockSeen), or no longer.
         SessionLock.shared.onLockSeen = { [weak self] in Task { @MainActor in self?.lockSeenChanged() } }
         SessionLock.shared.start(testHost: server.isTestHost)
@@ -3550,6 +3559,7 @@ package final class StreamCoordinator {
             : active == .desktop ? .display : .nothing
         guard now != was || view != wasView
               || LockPolicy.reconciles(now, streams: streams, lockedListSent: lockedListSent, offConsoleView: view) else { return }
+        defer { curtainWindowsChanged() }
         let allowed = LockPolicy.allowed(now, offConsoleView: view)
         let catalogWithheld = catalog.locked
         catalog.locked = !allowed.windows
@@ -4497,6 +4507,7 @@ package final class StreamCoordinator {
         case .stay: return
         }
         MainWork.began("a switch of what streams")
+        selectionRevision &+= 1
         switching = true
         // A window in the Desktop's place while a pick's panel is in it: no picture shows the panel any more, so the pick ends.
         if case .window = source, let show = pickShow, let c = connections[show.device] { files.endPick(c, transfer: show.transfer, .nothingChosen) }
@@ -4556,6 +4567,8 @@ package final class StreamCoordinator {
             if pendingStageCaptureRefresh != nil {
                 Task { @MainActor in await self.refreshStageCaptureIfNeeded() }
             }
+            // The privacy curtain changed while this switch was under way: the Desktop filter follows it now.
+            curtainWindowsChanged()
             // The Virtual Desktop: shown now or no longer (its grace starts), looked at once this switch is over; and HDR,
             // where a device came or went meanwhile.
             Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR() }
@@ -4894,14 +4907,17 @@ package final class StreamCoordinator {
                 // screens are awake (Watch).
                 await ensureHeadlessDisplayIfNeeded()
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                guard let plan = await desktopCapture() else { active = .none; broadcastList(); return }
+                picture = .display
+                guard let plan = await desktopCapture() else {
+                    if !shuttingDown, !lockAllowed.display { break }  // the common lock check below starts the placeholder
+                    active = .none; broadcastList(); return
+                }
                 if let line = CatalogLook.desktopLine(was: lookBefore.display, now: plan.displayID, age: lookBefore.age) { print(line) }
                 filter = plan.filter
                 displayScale = plan.displayScale
                 width = plan.width; height = plan.height
                 describe = "the whole desktop\(useSoftwareEncoder ? " (software encoder)" : "")"
                 title = "Whole Desktop"; kind = .desktop
-                picture = .display
                 // The stop's own refresh rate, now that its display is known (a look during the awaits can
                 // have moved the Desktop to a stop of another rate), or Sill's own display's: judged at the rate it runs.
                 holdDesktopRate(onDisplay: plan.displayID)
@@ -5208,6 +5224,7 @@ package final class StreamCoordinator {
     private func followDesktopDisplay(look: Bool = false) async {
         guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless, !virtualDesktopResizing,
               synthetic ? catalog.testDisplays != nil : true else { return }
+        defer { curtainWindowsChanged() }
         if look { await catalog.refreshWindows() }
         guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless,
               let streams = desktopStreamDisplay else { return }
@@ -5231,34 +5248,79 @@ package final class StreamCoordinator {
         return why
     }
 
-    /// The Desktop's capture as the catalog's newest look has it: its display's filter, with Sill's
-    /// own windows left out, the display's scale and the size. The display is read after this
-    /// function's own await, so a look that landed meanwhile is the one used: on 2026-10-28 the filter
-    /// was built on a display read before an await, which the look that landed during it had replaced
-    /// (CatalogLook). Nil when the catalog has no display, or the host is quitting.
-    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
-        // Locked, or another user on the screen, the Desktop is the main display (DesktopDisplays): its lock
-        // screen, whatever stop a device chose, which comes back after the unlock. Read now, ahead of the
-        // lock's own change (`lockChanged`), so no other display's lock screen is ever built on.
+    /// Build the filter on the latest Desktop display. A live update passes its stream's ownership
+    /// check, so a lookup begun for an old stream does not proceed to another lookup or update.
+    private func desktopFilterNow(stillWanted: @MainActor () -> Bool = { true }) async
+        -> (filter: SCContentFilter, display: SCDisplay, curtain: Set<CGWindowID>)? {
+        guard !shuttingDown, stillWanted() else { return nil }
         catalog.mainOnly = lockReading.locked
         guard catalog.display != nil else { return nil }
-        // Sill's own windows (Settings, Log, the pairing window with its code) never go out
-        // in a Desktop stream. Fixed here at pipeline start: a running SCStream is never
-        // reconfigured, so a host that can show a pairing code (remote access) looks for
-        // Sill among every window when the last on-screen look missed it; excluding nothing
-        // would let a pairing window opened later reach the devices. Without Sill anywhere
-        // (the CLI has no windows), as before.
-        var resolved: SCRunningApplication? = nil
-        if catalog.ownApplication == nil, remote != nil {
-            resolved = await catalog.resolveOwnApplication()
-            guard !shuttingDown else { return nil }
+        let before = darken.curtainWindowNumbers
+        let windows = before.isEmpty ? [] : await catalog.ownWindows(before)
+        guard !shuttingDown, stillWanted() else { return nil }
+        let found = Set(windows.map { CGWindowID($0.windowID) })
+        if !darken.curtainWindowNumbers.isSubset(of: found), catalog.ownApplication == nil {
+            _ = await catalog.resolveOwnApplication()
+            guard !shuttingDown, stillWanted() else { return nil }
         }
-        guard let d = catalog.display else { return nil }
-        let own = catalog.ownApplication ?? resolved      // the newest look's, read with its display
-        // But one: the Open panel a device's Get Files put up, while the pick lasts (PickPanel, `showFilesPick`).
-        let panel = pickShow?.window.map { [$0] } ?? []
-        let displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: panel) }
-            ?? SCContentFilter(display: d, excludingWindows: [])
+        // For a start, use the display and curtain that are here now, not the ones before the look.
+        // For a live update, stillWanted also checks that the running capture still belongs here.
+        catalog.mainOnly = lockReading.locked
+        guard let display = catalog.display else { return nil }
+        let curtain = darken.curtainWindowNumbers
+        switch OwnApp.desktopFilter(curtain: curtain, found: found) {
+        case .allWindows(let except):
+            return (SCContentFilter(display: display, excludingWindows: windows.filter { except.contains(CGWindowID($0.windowID)) }),
+                    display, curtain)
+        case .excludingOwnApp:
+            guard let own = catalog.ownApplication else { return nil }
+            let panel = pickShow?.window.map { [$0] } ?? []
+            return (SCContentFilter(display: display, excludingApplications: [own], exceptingWindows: panel), display, curtain)
+        }
+    }
+
+    /// A cold start may have no display, or neither the curtain's windows nor a reference to Sill.
+    /// Recheck without holding a source switch or lifting the local privacy curtain. Another
+    /// selection supersedes this retry; an unsuccessful attempt to unminimize a window does not.
+    private func retryDesktopWhenAvailable() {
+        let revision = selectionRevision
+        print("Desktop: waiting for macOS to provide a display and a usable capture filter.")
+        Task { @MainActor [weak self] in
+            var delay = 0.25
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled else { return }
+                @MainActor func stillWanted() -> Bool {
+                    !self.shuttingDown && !self.switching && self.active == .none
+                        && self.selectionRevision == revision
+                        && self.catalog.clientCount > 0 && self.lockAllowed.display
+                }
+                guard stillWanted() else { return }
+                let ready = await self.desktopFilterNow(stillWanted: stillWanted) != nil
+                guard stillWanted() else { return }
+                if ready {
+                    // A pick that lands during this automatic restart must not be dropped as
+                    // it would be during an ordinary switch to a different source.
+                    self.startingAgain = .desktop
+                    defer { if self.startingAgain == .desktop { self.startingAgain = nil } }
+                    await self.select(.desktop, why: .other(caller: "Desktop available again"))
+                    return
+                }
+                delay = min(5, delay * 2)
+            }
+        }
+    }
+
+    /// The Desktop's capture as the catalog's newest look has it. Do not start a stream of the
+    /// curtain itself; retry the cold look separately if the display or the exclusion is missing.
+    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
+        guard let built = await desktopFilterNow(), !shuttingDown else {
+            if !shuttingDown, lockAllowed.display { retryDesktopWhenAvailable() }
+            return nil
+        }
+        let displayFilter = built.filter
+        let d = built.display
+        desktopFilterCurtain = built.curtain
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)
@@ -5267,6 +5329,63 @@ package final class StreamCoordinator {
         desktopStreamPoints = CGSize(width: d.width, height: d.height)
         pickPanelFollows()
         return (displayFilter, d.displayID, scale, evenPixels(CGFloat(d.width) * pixelScale), evenPixels(CGFloat(d.height) * pixelScale))
+    }
+
+    private func desktopStreamForCurtain() -> SCStream? {
+        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, lockAllowed.display,
+              let display = catalog.display, display.displayID == desktopStreamDisplay,
+              CGSize(width: display.width, height: display.height) == desktopStreamPoints else { return nil }
+        return capture.filterStream
+    }
+
+    /// Only one filter change at a time. While it waits the next desired filter is just the current
+    /// curtain, not a queued snapshot of an intermediate raise or lift.
+    private func curtainWindowsChanged() {
+        guard !updatingDesktopFilter, desktopStreamForCurtain() != nil,
+              darken.curtainWindowNumbers != desktopFilterCurtain else { return }
+        Task { @MainActor [weak self] in await self?.updateDesktopFilterForCurtain() }
+    }
+
+    private func updateDesktopFilterForCurtain() async {
+        guard !updatingDesktopFilter, let stream = desktopStreamForCurtain() else { return }
+        let revision = selectionRevision, reading = lockReading
+        @MainActor func stillWanted() -> Bool {
+            selectionRevision == revision && lockReading == reading && desktopStreamForCurtain() === stream
+        }
+        @MainActor func restart() async {
+            print("Desktop: could not update the capture filter for the privacy curtain; restarting the Desktop stream.")
+            await select(.desktop, why: .other(caller: "privacy curtain"))
+        }
+        updatingDesktopFilter = true
+        defer {
+            updatingDesktopFilter = false
+            curtainWindowsChanged() // a newer Desktop may have started while the old stream was answering
+        }
+        var delay = 0.25
+        while stillWanted(), darken.curtainWindowNumbers != desktopFilterCurtain {
+            if failedDesktopFilterStream === stream {
+                await restart()
+                return
+            }
+            let built = await desktopFilterNow(stillWanted: stillWanted)
+            guard stillWanted() else { return }
+            guard let built else {
+                // Keep the old capture until we have a safe replacement. Do not spin or tear down a
+                // running capture just because the shareable-content service is briefly unavailable.
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(5, delay * 2)
+                continue
+            }
+            // Until the callback the stream's filter is unknown, not still the previous one. A
+            // new capture sets its own value; there is no commit here after ownership changes.
+            desktopFilterCurtain = nil
+            let applied = await capture.updateFilter(built.filter, on: stream)
+            if !applied, capture.filterStream === stream { failedDesktopFilterStream = stream }
+            guard stillWanted() else { return }
+            guard applied else { await restart(); return }
+            desktopFilterCurtain = built.curtain
+            delay = 0.25
+        }
     }
 
     /// The Desktop's one more try, after a start that failed: from a new look at the displays (the
@@ -5280,12 +5399,16 @@ package final class StreamCoordinator {
             = (nil, nil, nil, testPattern.width, testPattern.height)
         if !synthetic {
             await catalog.refreshWindows()
-            guard !shuttingDown, let next = await desktopCapture() else {
-                if !shuttingDown { print("Could not start streaming \(describe): \(error)") }   // no display in the new look
-                active = .none
-                return
+            guard !shuttingDown else { active = .none; return }
+            if lockAllowed.display {
+                if let next = await desktopCapture() {
+                    plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
+                } else if shuttingDown || lockAllowed.display {
+                    if !shuttingDown { print("Could not start streaming \(describe): \(error)") }
+                    active = .none
+                    return
+                }
             }
-            plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
         }
         // Locked during those awaits (LockPolicy): the placeholder, never the display.
         let locked = !lockAllowed.display
@@ -10925,7 +11048,7 @@ package final class StreamCoordinator {
             guard filesPickIs(id, transfer) else { return true }
             guard window != nil else { return leaveFilesPick(id, transfer, .notListed) }
         }
-        await settleSwitch()
+        guard await waitForSwitch() else { return leaveFilesPick(id, transfer, .noDesktop) }
         guard filesPickIs(id, transfer), let connection = connections[id] else { return true }
         var show = PickShow(device: id, transfer: transfer, window: window, on: display)
         if active == .desktop {
@@ -10940,9 +11063,12 @@ package final class StreamCoordinator {
             desktopAsker = id
         }
         let back = show.back.map(sourceName)
+        let revision = selectionRevision
         await select(.desktop, why: .openPanel(device: deviceName(connection)))
         guard filesPickIs(id, transfer) else { return true }     // over meanwhile: `filesPickOver` puts back what streamed
-        guard active == .desktop, !placeholderStreams else {
+        guard selectionRevision == revision &+ 1, !switching, active == .desktop, !placeholderStreams, lockAllowed.actsOnWindows,
+              let streamed = desktopStreamDisplay, let shown = pickShow,
+              shown.device == id, shown.transfer == transfer, shown.on == streamed else {
             endPickShow(id, transfer, failed: true)
             return leaveFilesPick(id, transfer, .noDesktop)
         }
@@ -10954,11 +11080,6 @@ package final class StreamCoordinator {
 
     private func filesPickIs(_ id: ObjectIdentifier, _ transfer: UInt32) -> Bool {
         filesPickNow.map { $0.device == id && $0.transfer == transfer } ?? false
-    }
-
-    /// A switch under way is waited for (5 s at most).
-    private func settleSwitch() async {
-        for _ in 0..<100 where switching { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// The panel is in no picture: on this Mac's own screen the device is told to choose there; on a dark one, that nobody can.
@@ -11007,8 +11128,7 @@ package final class StreamCoordinator {
         pickShow = nil
         guard show.back != nil || show.stop != nil else { return }
         Task { @MainActor in
-            await self.settleSwitch()
-            guard !self.shuttingDown, self.pickShow == nil else { return }
+            guard await self.waitForSwitch(), !self.shuttingDown, self.pickShow == nil else { return }
             if let back = show.back, self.active == .desktop || (failed && self.active == .none), self.catalog.clientCount > 0 {
                 await self.select(back, why: .openPanelClosed)
             }

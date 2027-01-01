@@ -39,6 +39,28 @@ rule("!$0.isTerminated && $0.processIdentifier != getpid()" in last and last.cou
 catalog = part(host["WindowCatalog.swift"], "private func installedAppsFound(", "\n    }\n")
 rule(catalog.index("let found = all.filter { !SillItself.isIt($0.bundleID) }") < catalog.index("let apps = found.map"), "the Apps list a device gets leaves Sill out")
 
+# The event orders and capture results are exercised with stand-ins by desktop-curtain.
+capture = part(switch, "private func desktopFilterNow(", "\n    }\n")
+rule("OwnApp.desktopFilter(curtain: curtain, found: found)" in capture
+     and "SCContentFilter(display: display, excludingApplications: [own], exceptingWindows: panel)" in capture,
+     "the Desktop keeps the Get Files panel in the whole-app fallback")
+rule("darken.onCurtainWindowsChanged = {" in switch and "curtainWindowsChanged()" in switch,
+     "the coordinator hears when the curtain's window numbers change")
+rule("curtainWindowsChanged()" in part(switch, "func select(_ source:", "testPicture.stop(givesBack: false)"),
+     "a curtain change during a start is applied once the start settles")
+privacy = host["PrivacyScreen.swift"]
+rule("var onCurtainWindowsChanged: (@MainActor () -> Void)?" in privacy and "onCurtainWindowsChanged?()" in privacy
+     and privacy.count("noteCurtainWindows()") >= 3,
+     "PrivacyScreen calls back when the curtain windows' numbers change")
+rule("var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }" in privacy
+     and "var windowNumbers: Set<CGWindowID>" in host["PrivacyCurtain.swift"], "the privacy curtain reports its black windows' numbers")
+devices = read("Sources/SillMenuBar/DevicesPane.swift")
+rule("Devices streaming this Mac show the window too." in devices and "never show the window" not in devices,
+     "Settings no longer promises that streaming devices never show the pairing window")
+strings = open(os.path.join(root, "Packaging/Localizable.xcstrings"), encoding="utf-8").read()
+rule("Devices streaming this Mac show the window too." in strings and "Devices streaming this Mac never show the window." not in strings,
+     "the pairing window footer's translations match")
+
 panels = part(read("Sources/SillMenuBar/FilePanels.swift"), "private static func activateSill()", "\n    }\n")
 rule("AXUIElementCreateApplication(getpid())" in panels and not re.search(r"async|Dispatch|Task|detach", panels), "Sill.app's one call to itself stays on the main thread")
 print(f"rules: {sum(rules)} passed, {len(rules) - sum(rules)} failed")
