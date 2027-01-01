@@ -239,6 +239,13 @@ final class StreamClient: ObservableObject {
     /// follows it.
     @Published var homeAsk: HomeAsk?
 
+    /// Default Computer (DefaultMacPolicy, StreamClient+DefaultMac): this device's chosen Mac ID
+    /// (kept under `Sill.defaultMac`, never sent), and the launch's opening of it while it runs.
+    @Published var defaultMacID: String?
+    @Published var defaultOpening: DefaultMacPolicy.Attempt?
+    var defaultLaunchCheck: DispatchWorkItem?
+    /// When Sill went to the background, for Default Computer's return-to-front opening (DefaultMacPolicy).
+    var defaultBackgroundAt: Double?
     /// A quick launch under way, and whether it is what taps now (StreamClient+QuickOpen).
     var quickOpening: QuickOpenPolicy.Pending?
     var quickOpenActs = false
@@ -529,6 +536,7 @@ final class StreamClient: ObservableObject {
         if let route = session?.route { LastCloseKeeper.shared.connected(route) }
         if let note = LastCloseKeeper.shared.takeNote() { noteForMac(note) }
         watchedAtLoss = nil
+        defaultLaunchConnected()
         startTourSession(reconnected: reconnected)
         personSessionAt = DeviceIdlePolicy.sessionStart(previous: personSessionAt, reconnected: reconnected,
                                                         now: ProcessInfo.processInfo.systemUptime)
@@ -1706,6 +1714,8 @@ final class StreamClient: ObservableObject {
     private(set) var macGroupsSeeded = false
     /// DEBUG: nicknames seeded for this run by `-Sill.macNicknames '<JSON>'`; nothing is written back.
     private(set) var macNicknamesSeeded = false
+    /// DEBUG: the default Mac seeded for this run by `-Sill.defaultMac <Mac ID>`; nothing is written back.
+    private(set) var defaultMacSeeded = false
 
     /// This window's client let go: SwiftUI drops it with its window. The window's end has ended everything already
     /// (`windowGone`); this is for one that went without a word, so no connection and no search outlives it (#359).
@@ -1746,6 +1756,10 @@ final class StreamClient: ObservableObject {
             macNicknames = MacTitles.decode(arguments[i + 1])
             macNicknamesSeeded = true
         }
+        if let i = arguments.firstIndex(of: "-" + DefaultMacPolicy.key), i + 1 < arguments.count {
+            defaultMacID = arguments[i + 1].isEmpty ? nil : arguments[i + 1]
+            defaultMacSeeded = true
+        }
         // A bracketed IPv6 address starts so too (`-SillConnect '[::1]:P'`): an address argument
         // the argument domain dropped goes into the registration domain (this run's memory, never
         // saved), where every reader of UserDefaults finds it. Its readers are this client's
@@ -1757,6 +1771,7 @@ final class StreamClient: ObservableObject {
         }
         #endif
         joinSavedLists()
+        joinDefaultMac()
         // Whether this screen shows HDR, for the hello; again as Sill comes back in front (another display, another screen of
         // the Duo's).
         HDRScreen.look()
@@ -1782,9 +1797,11 @@ final class StreamClient: ObservableObject {
         // the return may have been made before Wi-Fi was back.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.becameActive()
+            self?.defaultAppBecameActive(setupShows: SetupMemory.shared.shows)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.defaultAppBackgrounded()
             self?.runningChanged()
             self?.beginBackgroundGrace()
         }
@@ -2511,6 +2528,7 @@ final class StreamClient: ObservableObject {
         followBestPath()
         moveHomeIfListed()
         continueQuickOpen()
+        continueDefaultLaunch()
         askIfPluggedIn()
     }
 
@@ -2794,7 +2812,7 @@ final class StreamClient: ObservableObject {
     /// (`dial`): a pinned session, the ask, a session on an open door, a plain one, or nothing.
     /// `quick`: a quick launch's own dial, not the person's tap, which ends one.
     func connect(to mac: FoundMac, quick: Bool = false) {
-        if !quick { endQuickOpen() }
+        if !quick { endQuickOpen(); endDefaultLaunch() }
         #if DEBUG
         if mockDiscovery {
             switch mac.route {

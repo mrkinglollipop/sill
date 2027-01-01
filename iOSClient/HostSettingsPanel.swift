@@ -1722,6 +1722,7 @@ struct HostSettingsPanel: View {
         if let info = client.macInfo, case .pairThisDevice = awayState(info) { h.pairsHere = true }
         h.aroundCamera = aroundCamera
         h.tips = tipStore.offered
+        h.savedMacs = !client.savedMacs.isEmpty
         return h
     }
 
@@ -1808,6 +1809,7 @@ struct HostSettingsPanel: View {
         case .sillHostNote: return AnyView(sillHostNote)
         case .awayFromHome: return AnyView(awayFromHome)
         case .name: return AnyView(nameRow)
+        case .defaultComputer: return AnyView(defaultComputerRow)
         case .keepInBackground: return AnyView(keepInBackgroundRow)
         case .liveActivities: return AnyView(liveActivityRows)
         case .highFrameRateAway: return AnyView(highFrameRateAwayRow)
@@ -1910,6 +1912,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return AnyView(pairDeviceControl)
         case .highFrameRateAway: return AnyView(highFrameRateAwayControl)
         case .name: return AnyView(NameRow(device: device))
+        case .defaultComputer: return AnyView(defaultComputerControl)
         case .keepInBackground: return AnyView(keepInBackgroundControl)
         case .liveActivities: return AnyView(liveActivitiesControl)
         case .unlock: return AnyView(unlockControl)
@@ -2987,6 +2990,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return String(localized: "Pair This \(device)…")
         case .highFrameRateAway: return StreamFrameRate.awayTitle
         case .name: return CustomDeviceName.Copy.rowTitle
+        case .defaultComputer: return DefaultMacPolicy.Copy.title
         case .keepInBackground: return BackgroundStay.title
         case .liveActivities: return LiveActivities.Copy.title
         case .unlock: return UnlockPolicy.Copy.rowTitle(mac: mac, method: UnlockPasswordStore.availability().method ?? .faceID)
@@ -3103,6 +3107,7 @@ struct HostSettingsPanel: View {
         case .directWireless: return on(shown?.directWireless)
         case .highFrameRateAway: return on(highFrameRateAway)
         case .name: return customDeviceName.isEmpty ? device : customDeviceName
+        case .defaultComputer: return client.defaultMac.map { client.displayName($0) } ?? DefaultMacPolicy.Copy.none
         case .keepInBackground: return on(keepInBackground)
         case .liveActivities: return on(liveActivities)
         case .unlock: return on(client.session?.macID.map(UnlockPasswordStore.isSaved))
@@ -3198,6 +3203,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return [pairNote(atHome: remoteRoute == nil && client.sessionAtHomeOverTLS)]
         case .highFrameRateAway: return [StreamFrameRate.awayFootnote(device: device), StreamFrameRate.awayWarning(bitrate: bitrateAway)]
         case .name: return [nameNote]
+        case .defaultComputer: return [DefaultMacPolicy.Copy.footnote(device: device)]
         case .keepInBackground: return [keepInBackgroundNote]
         case .liveActivities: return [liveActivitiesNote]
         case .unlock: return [UnlockPolicy.Copy.footnote(mac: mac, method: UnlockPasswordStore.availability().method ?? .faceID, device: device)]
@@ -3747,6 +3753,29 @@ struct HostSettingsPanel: View {
     private var nameNote: String {
         CustomDeviceName.Copy.footnote(device: device)
             + (client.connected && client.sessionPinnedMacID == nil ? sentenceGap + CustomDeviceName.Copy.notPaired(mac: mac, device: device) : "")
+    }
+
+    /// Default Computer (DefaultMacPolicy): on Connection and Security, under this device's name. This device's own
+    /// choice among its saved Macs; a cold launch opens to it, and its row says which Mac that is.
+    @ViewBuilder private var defaultComputerRow: some View {
+        Rows {
+            one(.defaultComputer)
+        }
+        Footnote(text: DefaultMacPolicy.Copy.footnote(device: device))
+    }
+
+    @ViewBuilder private var defaultComputerControl: some View {
+        let current = client.defaultMac
+        AdaptiveRow(title: DefaultMacPolicy.Copy.title, since: nil) {
+            MenuPicker(title: DefaultMacPolicy.Copy.title,
+                       value: current.map { client.displayName($0) } ?? DefaultMacPolicy.Copy.none,
+                       selection: Binding(get: { current }, set: { client.setDefaultMac($0) })) {
+                Text(DefaultMacPolicy.Copy.none).tag(String?.none)
+                ForEach(client.savedMacs, id: \.macID) { mac in
+                    Text(client.displayName(mac.macID)).tag(String?.some(mac.macID))
+                }
+            }
+        }
     }
 
     /// Picture in Picture (#291, docs/picture-in-picture-plan.md): where iOS has it. The hub looks again when it
