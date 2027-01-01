@@ -77,7 +77,7 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 Each host lives under 40 s and is killed at the end.
 
     Scripts/headless-check/live.py OUT [switch|view|screenless|flicker|waiting|sleep|goneasleep|dropoff|after|nodevice|
-                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|fitorder|lockkeys|fitleave|rateunlisted|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
+                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|fitorder|lockkeys|fitleave|rateunlisted|fitreturn|fitinput|fitownerleave|fitownerbg|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
                                         switchoff|lidlock|lidmonitor|lidfreeze|lidalone|hdr|hdrlate|all]
 
 Needs .build/release/SillHost (swift build -c release), or another build's in HEADLESS_CHECK_HOST. Exits 1 when a verdict
@@ -1090,6 +1090,99 @@ def run_rateunlisted(out, *, permission=False):
     verdict(after_rates == [60], f"the Desktop restarted once at the remaining phone's 60 fps: {after_rates}")
 
 
+def review_ipad_viewports():
+    screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 60}
+    return (vp9(1376, 1032, room=(1376, 1032), factor="more", screen=screen),
+            vp9(1032, 1376, room=(1032, 1376), factor="more", screen=screen))
+
+
+def run_fitreturn(out):
+    """An unlisted mode rolls back even in the gap between the last departure and the next arrival."""
+    label = "fitreturn"
+    d, l = files(out, label, STANDIN, "0")
+    listing = os.path.join(out, label + ".listing"); write(listing, "1")
+    h = Host(out, label, {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_HEADLESS_LISTING": listing})
+    try:
+        land, up = review_ipad_viewports()
+        start = h.now() + 0.2
+        a = client(h, out, label + "-before", 11,
+                   ["desktop", "--device=iPad (iPad16,6)", f"--raw9={land}@0.1", f"--raw9={up}@7.0"], start=start)
+        seated = h.wait_for(r"^Headless display: (?:created |.*followed in place in \d+ ms: )1720×1290 pt", start, start + 6)
+        first = h.wait_for(STREAMING, seated or start, start + 7)
+        # As on a poll returning yesterday's dimensions, only the old mode is listed.
+        write(listing, "1720x1290")
+        follow = h.wait_for(r"^Headless display: .*followed in place.*1290×1720 pt", start + 6, start + 12)
+        a.join()
+        left = h.wait_for(r"^Client left", follow or start, start + 14)
+        back = h.wait_for(SCK_ROLLBACK, left or start, (follow or start + 8) + 20)
+        b_start = h.now() + 0.1
+        b = client(h, out, label + "-return", 7,
+                   ["desktop", "--device=iPad (iPad16,6)", f"--raw9={land}@0.1"], start=b_start)
+        resumed = h.wait_for(STREAMING, b_start, b_start + 6)
+        b.join()
+        verdict(seated is not None and first is not None and follow is not None,
+                "the first picture at the landscape size and the later unlisted resize both ran")
+        verdict(left is not None and back is not None and left < back < b_start and
+                14 <= back - (follow or 0) <= 18,
+                f"rollback was owed with nobody watching: resize {follow}, left {left}, rollback {back}")
+        verdict(resumed is not None and len(h.all(CREATED)) == 1,
+                f"the returning iPad streamed again on the same display: {resumed}")
+    finally:
+        h.stop()
+
+
+def run_fitinput(out):
+    """A catalog with the new size does not authorize a position before the first new picture."""
+    label = "fitinput"
+    d, l = files(out, label, STANDIN, "0")
+    listing = os.path.join(out, label + ".listing"); write(listing, "1")
+    h = Host(out, label, {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_HEADLESS_LISTING": listing,
+                          "SILL_TEST_CAPTURE_STOP": "ok,wait:4", "SILL_TEST_INPUT_LOG": "1"})
+    try:
+        land, up = review_ipad_viewports()
+        start = h.now() + 0.2
+        a = client(h, out, label + "-ipad", 23,
+                   ["desktop", "--device=iPad (iPad16,6)", f"--raw9={land}@0.1", f"--raw9={up}@7.0"], start=start)
+        paused = h.wait_for(r"^Test capture: waiting before the test pattern starts", start + 6, start + 14)
+        b_start = h.now() + 0.1
+        b = client(h, out, label + "-taps", 9,
+                   ["none", "--no-select", "--tap=0.5,0.5@0.8", "--tap=0.5,0.5@6.0"], start=b_start)
+        new = h.wait_for(r"^Test input: Desktop position geometry published", paused or b_start, b_start + 7)
+        b.join(); a.join()
+        taps = r"^Test input: left mouse down"
+        verdict(paused is not None and new is not None and not h.all(taps, b_start, new),
+                f"no absolute tap landed before the replacement picture: waiting {paused}, new picture {new}")
+        verdict(new is not None and len(h.all(taps, new)) == 1,
+                f"a tap landed after the new encoder showed its picture: {h.all(taps, new or 0)}")
+    finally:
+        h.stop()
+
+
+def run_fitowner(out, *, background=False):
+    """An iPad's admission wait must not keep the watching phone without a picture."""
+    label = "fitownerbg" if background else "fitownerleave"
+    d, l = files(out, label, STANDIN, "0")
+    h = Host(out, label, {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_CAPTURE_STOP": "defer:8"})
+    try:
+        land, _ = review_ipad_viewports()
+        start = h.now() + 0.2
+        args = ["desktop", "--device=iPad (iPad16,6)", f"--raw9={land}@0.1"]
+        if background: args.append('--raw65={"picture":false}@5.0')
+        a = client(h, out, label + "-ipad", 16 if background else 5, args, start=start)
+        waiting = h.wait_for(r"^Test capture: earlier starts hold admission", start, start + 6)
+        phone = client(h, out, label + "-phone", 16,
+                       ["none", "--no-select", "--device=iPhone (iPhone19,4)"], start=h.now() + 0.1)
+        gone = h.wait_for(r"takes no picture for now" if background else r"^Client left", waiting or start, start + 8)
+        fresh = h.wait_for(STREAMING, gone or start, start + 15)
+        phone.join(); a.join()
+        text = open(os.path.join(out, label + "-phone.client.log")).read()
+        frames = [int(n) for n in re.findall(r"^t=\s*[0-9.]+s frames=\s*(\d+)", text, re.M)]
+        verdict(waiting is not None and gone is not None and fresh is not None and fresh > gone and
+                any(n > 0 for n in frames), f"the watching phone got a fresh Desktop: wait {waiting}, departure {gone}, picture {fresh}")
+        verdict(len(h.all(STREAMING)) == 1, "only one recovery owner started a picture")
+    finally:
+        h.stop()
+
 def run_nosize(out):
     print("== nosize: a screenless Mac; a client that sends no viewport", flush=True)
     d, l = files(out, "nosize", STANDIN, "0")
@@ -1339,6 +1432,8 @@ def main():
                       ("ownlid", run_ownlid), ("ownlidawake", run_ownlidawake),
                       ("size", run_size), ("fit", run_fit), ("fitretry", run_fit_retry), ("fitorder", run_fitorder), ("lockkeys", run_lockedkeys), ("fitleave", run_fitleave), ("rateunlisted", run_rateunlisted),
                       ("ratepermission", lambda out: run_rateunlisted(out, permission=True)),
+                      ("fitreturn", run_fitreturn), ("fitinput", run_fitinput), ("fitownerleave", run_fitowner),
+                      ("fitownerbg", lambda out: run_fitowner(out, background=True)),
                       ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
                       ("raise", run_raise), ("raiseno", run_raiseno), ("guard", run_guard), ("guardok", run_guardok),
                       ("guardkill", run_guardkill), ("hang", run_hang),

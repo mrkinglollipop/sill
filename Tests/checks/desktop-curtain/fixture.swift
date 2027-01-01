@@ -130,6 +130,7 @@ final class Fixture {
     var desktopStreamDisplay: UInt32? = 7
     var desktopStreamPoints: CGSize? = CGSize(width: 1000, height: 800)
     var picks = 0, selectionRevision = 0
+    var selecting: (target: Source, why: Why, device: AnyObject?)?
     var startingAgain: Source?
     var interruptibleRestarts = 0
     var desktopFilterCurtain: Set<UInt32>? = []
@@ -172,11 +173,28 @@ final class Fixture {
         capture.streams.current = SCStream()
         connections[ObjectIdentifier(connection)] = connection
     }
-    func select(_ source: Source, why: Why) async {
-        guard !switching else { return }
+    func canServePicturePick(_ source: Source, device: AnyObject?) -> Bool {
+        guard let device else { return true }
+        let id = ObjectIdentifier(device)
+        guard connections[id] === device else { return false }
+        if lockReading.locked, case .window = source { return false }
+        return true
+    }
+    func handlePick(_ source: Source, why: Why? = nil, caller: String = #function,
+                    device: AnyObject? = nil) async {
+        guard canServePicturePick(source, device: device), !switching else { return }
+        picks += 1
+        await select(source, bringForward: true, why: why, caller: caller, device: device)
+    }
+    func select(_ source: Source, bringForward: Bool = false, why: Why? = nil,
+                rateOnly: Bool = false, caller: String = #function, device: AnyObject? = nil) async {
+        guard !switching, !shuttingDown, canServePicturePick(source, device: device) else { return }
+        let why = why ?? .other(caller: caller)
         selectionRevision += 1
         selected.append(source)
         if startingAgain == .desktop { interruptibleRestarts += 1 }
+        selecting = (source, why, device)
+        defer { selecting = nil }
         if source == .desktop {
             switching = true
             active = await desktopCapture() == nil ? .none : .desktop

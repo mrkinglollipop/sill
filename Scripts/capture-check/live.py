@@ -7,7 +7,7 @@ client (Scripts/sillclient.py) that streams its Desktop and saves what arrives w
 (SILL_TEST_LOCK_IGNORE_MAC); the cases `locked` and `away` lock the test host alone (SILL_TEST_LOCKED_FILE). Nothing here captures,
 posts input, wakes or sleeps a display. Each host lives under 60 s.
 
-    Scripts/capture-check/live.py OUT [system|person|stopping|hang|recovers|wake|locked|away|all]
+    Scripts/capture-check/live.py OUT [system|person|stopping|hang|recovers|wake|locked|away|latest|all]
 
 Prints one verdict per rule and exits 1 when one fails. Needs .build/release/SillHost."""
 import os, re, signal, subprocess, sys, threading, time
@@ -270,7 +270,19 @@ def case_away(out):
     verdict(not host.all(r"\(try 4 of 6\)"), "away: no fourth try")
 
 
-CASES = {"system": case_system, "person": case_person, "stopping": case_stopping, "hang": case_hang,
+def case_latest(out):
+    """When Desktop is slow, a queued deselect must not win over a newer explicit Desktop pick."""
+    host, client = run_case(out, "latest", "wait:6", 15,
+                            client_extra=('--raw6={"source":{"none":{}},"automatic":false}@2',
+                                          '--raw6={"source":{"desktop":{}},"automatic":false}@3'))
+    asked = host.first(r"^Test capture: waiting before the test pattern starts")
+    renewed = starts(host)
+    verdict(asked is not None and len(renewed) == 1 and renewed[0] >= asked + 5.5,
+            f"latest: the newest explicit Desktop pick won after the slow start ({renewed})")
+    verdict(client.frames_between(9, 15) > 0, "latest: the requesting device got pictures")
+
+
+CASES = {"latest": case_latest, "system": case_system, "person": case_person, "stopping": case_stopping, "hang": case_hang,
          "recovers": case_recovers, "wake": case_wake, "locked": case_locked, "away": case_away}
 
 if __name__ == "__main__":

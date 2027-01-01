@@ -2993,9 +2993,13 @@ final class StreamServer {
     ///
     /// `note`: a frame's own word for the devices that ask for fewer (DevicePace): one no later frame needs is left out for them as their rate says.
     /// It is kept, and goes to that device alone (`only`) when no newer one came in time: the last frame of a movement always arrives.
-    func broadcast(_ message: StreamMessage, picture: LockPolicy.Picture? = nil, hdr: Bool = false, note: HEVCEncoder.Note? = nil) {
+    /// `onKeyframeTaken` is per peer, only after a keyframe that survived pacing and was accepted by its transport.
+    func broadcast(_ message: StreamMessage, picture: LockPolicy.Picture? = nil, hdr: Bool = false,
+                   note: HEVCEncoder.Note? = nil, onKeyframeTaken: ((ObjectIdentifier) -> Void)? = nil) {
         let data = message.serialized()
-        queue.async { self.pass(message, data, picture: picture, hdr: hdr, note: note, only: nil) }
+        queue.async {
+            self.pass(message, data, picture: picture, hdr: hdr, note: note, only: nil, onKeyframeTaken: onKeyframeTaken)
+        }
     }
 
     /// Each device's own frame rate (`asks`), of a stream of `stream` a second (DevicePace). Thread-safe.
@@ -3027,7 +3031,8 @@ final class StreamServer {
     }
 
     /// On `queue`: `message` (`data`, on the wire) to every device it is for, or to `only`.
-    private func pass(_ message: StreamMessage, _ data: Data, picture: LockPolicy.Picture?, hdr: Bool, note: HEVCEncoder.Note?, only: ObjectIdentifier?) {
+    private func pass(_ message: StreamMessage, _ data: Data, picture: LockPolicy.Picture?, hdr: Bool, note: HEVCEncoder.Note?,
+                      only: ObjectIdentifier?, onKeyframeTaken: ((ObjectIdentifier) -> Void)?) {
         do {     // the body as it stood inside `broadcast`
             if lockGate.withholds(message.kind, picture: picture) { withheld(message.kind, for: nil); return }
             // An icon or a thumbnail: a device away gets it behind its picture (CatalogHold).
@@ -3093,12 +3098,13 @@ final class StreamServer {
                 // It asks for fewer frames than there are, and no later one needs this one (DevicePace). Not counted against its link.
                 if message.kind == .frame, only == nil, let note, !client.needsKeyframe || message.isKeyframe,
                    leavesOut(client, note: note, key: message.isKeyframe, again: { [weak self] in
-                       self?.pass(message, data, picture: picture, hdr: hdr, note: note, only: id)
+                       self?.pass(message, data, picture: picture, hdr: hdr, note: note, only: id, onKeyframeTaken: onKeyframeTaken)
                    }) { continue }
                 // Too far behind, or no longer reading: dropped once, before this frame is queued for it.
                 if message.kind == .frame, evicts(client, now: now, uptime: uptime) { continue }
+                let onTaken: (() -> Void)? = message.isKeyframe ? onKeyframeTaken.map { notify in { notify(id) } } : nil
                 if message.kind == .frame, client.route.isRemote {
-                    if paceRemote(client, message: message, data: data, uptime: uptime) { wantKeyframe = true }
+                    if paceRemote(client, message: message, data: data, uptime: uptime, onTaken: onTaken) { wantKeyframe = true }
                     continue
                 }
                 if message.kind == .frame {
@@ -3141,7 +3147,7 @@ final class StreamServer {
                         }
                         Stats.shared.bump("net.sent")
                         client.sentThisSecond += 1
-                        send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe, now: now)
+                        send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe, now: now, onTaken: onTaken)
                     }
                     continue
                 }
@@ -3361,7 +3367,7 @@ final class StreamServer {
     }
 
     /// Returns whether to request a fresh keyframe once the old queue has room. On `queue`.
-    private func paceRemote(_ client: Client, message: StreamMessage, data: Data, uptime: TimeInterval) -> Bool {
+    private func paceRemote(_ client: Client, message: StreamMessage, data: Data, uptime: TimeInterval, onTaken: (() -> Void)?) -> Bool {
         let head = remoteHead(client, now: uptime)
         let rtt = client.remoteQueue.roundTrip(now: uptime)
         if client.needsKeyframe && !message.isKeyframe {
@@ -3399,7 +3405,7 @@ final class StreamServer {
         }
         Stats.shared.bump("net.sent")
         client.sentThisSecond += 1
-        send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe)
+        send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe, onTaken: onTaken)
         return false
     }
 
@@ -3646,7 +3652,7 @@ final class StreamServer {
     /// keyframes it is taking); nothing to one that was dropped (`evicts`). Who is dropped is decided
     /// before a frame is paced (`broadcast`) and at the sweep, never here.
     private func send(_ data: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false,
-                      now: TimeInterval = Date().timeIntervalSince1970) {
+                      now: TimeInterval = Date().timeIntervalSince1970, onTaken: (() -> Void)? = nil) {
         guard !client.evicted else { return }
         let remote = client.route.isRemote
         client.inflight += 1
@@ -3706,6 +3712,7 @@ final class StreamServer {
                 client.oldestUnackedFrameAt = (client.inflightFrames <= 0 && client.pendingBytes <= 0)
                     ? nil : Date().timeIntervalSince1970
             }
+            if error == nil { onTaken?() }
             // A clipboard image waiting for the connection to be idle looks again (`pumpImage`), once this
             // message's bytes and keyframe are off the books.
             if client.pendingImage != nil { self?.pumpImage(client) }

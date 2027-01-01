@@ -37,7 +37,7 @@ checks = [
      "onWrongCurve?(stream, what)" in window and "self.capture.filterStream === stream" in coordinator),
     ("The host can recover without needing the device to try again",
      "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "retryPictureWhenReady")
-     and "await self.select(source" in body(coordinator, "retryPictureWhenReady")),
+     and "await self.select(demand.source" in body(coordinator, "retryPictureWhenReady")),
     ("Sound waits for a free slot instead of entering the failure retry interval",
      "catch is CaptureLeftoverOwner.Book.Deferred" in audio and "Task.sleep(for: .milliseconds(250))" in audio),
     ("An owned sound timeout keeps the pipeline retry armed",
@@ -46,7 +46,7 @@ checks = [
      and "failed(key, Self.describe(error), answered: !(error is AnswerWithin.NoAnswer))" in read("AudioPipeline")),
     ("A pick during recovery keeps the user's pick semantics",
      "pictureRecovery?.pick = (why, caller, device)" in coordinator
-     and "await self.handlePick(source, why: pick.why, caller: pick.caller, device: pick.device)" in coordinator),
+     and "await self.handlePick(demand.source, why: pick.why, caller: pick.caller, device: device)" in coordinator),
     ("Quit closes admission even when the app needs to leave full screen first",
      "beginQuit()" in body(coordinator, "quitBegins")),
     ("The owner retains its sample/delegate receiver across abandonment",
@@ -64,7 +64,7 @@ checks = [
     ("A queued reconnect is checked against its live connection, not only a delayed count",
      "pickArrivedFrom.flatMap" in body(coordinator, "select") and "self.pickArrivedFrom.flatMap" in coordinator),
     ("A pick waiting for a start slot is never inherited by a different device",
-     "guard self.canServePicturePick(source, device: pick?.device) else { break }" in body(coordinator, "retryPictureWhenReady")
+     "canServePicturePick(source, device: device)" in body(coordinator, "pictureDemand")
      and "retryPictureWhenReady(source, device: selecting?.device" in body(coordinator, "settledPictureWait")
      and "canServePicturePick(source, device: selecting?.device)" in coordinator
      and "connections[id] === device" in body(coordinator, "canServePicturePick")
@@ -73,18 +73,46 @@ checks = [
      "selecting?.target != source || oldTry" in body(coordinator, "handlePick")
      and "let interrupted =" not in body(coordinator, "handlePick")),
     ("An open Desktop start or a Desktop waiting for a slot does not suspend the unlisted-mode rollback",
-     "selecting.target == .desktop" in coordinator and "pictureRecovery?.source == .desktop" in coordinator
+     "headlessCommittedSize.flatMap" in body(coordinator, "runHeadlessFit")
      and "guard headlessFitCanRun || mismatch" in body(coordinator, "headlessPump")
      and 0 <= body(coordinator, "runHeadlessFit").find("headlessUnlisted.deadline(")
      < body(coordinator, "runHeadlessFit").find("guard headlessFitCanRun else")),
     ("A pending capture cannot replace the last committed rollback size, and the switch tail follows late geometry",
      coordinator.count("headlessCommittedSize =") == 3
-     and coordinator.find("try capture.commit()") < coordinator.find("headlessCommittedSize =")
-     < coordinator.find("capture.publishFrames()")
+     and "headlessCommittedSize = working" in body(coordinator, "picturePublished")
+     and "guard self.encoder === enc" in body(coordinator, "picturePublished")
      and "self.headlessPump()" in body(coordinator, "select")
      and "headlessModeListed(live.size)" in body(coordinator, "followDesktopDisplay")),
+    ("Desktop input reads the last published geometry; only the current encoder can publish it",
+     "desktopInputGeometry" in coordinator[coordinator.index("private var desktopFrame"):coordinator.index("private static func liveBounds")]
+     and "self.encoder === enc" in body(coordinator, "picturePublished")),
+    ("Only a peer whose new keyframe entered its transport can send Desktop positions",
+     "onKeyframeTaken:" in coordinator
+     and "shown.viewers.contains(device)" in body(coordinator, "currentSourceRect")
+     and "if error == nil { onTaken?() }" in read("StreamServer")),
+    ("An abandoned Desktop pick is not inherited; another viewer gets a fresh Desktop",
+     "case .desktop" in body(coordinator, "pictureDemand")
+     and "server.pictureWanted(by: nil)" in body(coordinator, "pictureDemand")
+     and "self.pictureDemand(wanted" in body(coordinator, "retryPictureWhenReady")
+     and "cancelPictureRecovery()" not in body(coordinator, "dropPicturePick")),
+    ("Display disagreement alone keeps the rollback owed, including with no selecting or connected device",
+     "headlessRollbackWanted" not in coordinator
+     and "headlessCommittedSize.flatMap" in body(coordinator, "runHeadlessFit")
+     and "!connections.isEmpty" not in coordinator[coordinator.index("private var headlessCanSettle"):coordinator.index("private var headlessFitCanRun")]),
+    ("An owned timeout does not also arm the ordinary capture-stop retry",
+     "guard pictureRecovery == nil else" in body(coordinator, "makeCaptureTry")),
+    ("A newer pick of what is starting replaces rather than revives the queued pick",
+     "pickArrivedWhileSwitching != nil" in body(coordinator, "handlePick")
+     and "if switching, selecting?.target != source || newPicker" in body(coordinator, "handlePick")),
+    ("Permission and Bring Desktop retries retain the connection rather than the device name",
+     "device: selecting?.device" in body(coordinator, "beginPermissionRetry")
+     and "device: requester" in body(coordinator, "makeCaptureTry")
+     and "device: connection" in body(coordinator, "bringToDesktop")),
+    ("Elective away structure waits for geometry and a late rate retry rechecks whether it is still needed",
+     "guard !deferHeadlessRestart() else { return }" in body(coordinator, "qualitySecond")
+     and "self.needsRateChange(source)" in body(coordinator, "retryPictureWhenReady")),
     ("No capture restart of the app; recovery checks whether any device wants the picture",
-     "self.server.pictureWanted(by: pick?.device)" in body(coordinator, "retryPictureWhenReady")
+     "server.pictureWanted(by: device)" in body(coordinator, "pictureDemand")
      and "if watching, !self.switching" in body(coordinator, "retryPictureWhenReady")
      and "Reopener" not in body(coordinator, "retryPictureWhenReady")),
 ]

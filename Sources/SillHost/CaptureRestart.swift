@@ -444,6 +444,10 @@ struct CaptureRestart {
             case failStart(Int)
             /// `hang`: the start never answers; it is waited for `hangAnswer`, as a real one is for 5 s (AnswerWithin).
             case hang
+            /// `wait:SECONDS`: a slow start that eventually runs.
+            case wait(TimeInterval)
+            /// `defer:SECONDS`: scarce slots keep the host's capture recovery waiting.
+            case deferStart(TimeInterval)
         }
 
         static let variable = "SILL_TEST_CAPTURE_STOP"
@@ -458,7 +462,8 @@ struct CaptureRestart {
         /// The next start's step; nil once the script is spent (a start then runs as it would).
         mutating func next() -> Step? { steps.isEmpty ? nil : steps.removeFirst() }
 
-        /// Steps separated by commas, each `ok`, `hang`, `start:CODE` or `SECONDS:CODE` (0 to 600 s), any of them
+        /// Steps separated by commas; `wait:SECONDS` delays success, `defer:SECONDS` holds admission,
+        /// `ok`, `hang`, `start:CODE` and `SECONDS:CODE` work as above (0 to 600 s), any of them
         /// followed by `*N` for N of it; nil for anything else, an empty script or more than `maxSteps`.
         static func parse(_ raw: String) -> Script? {
             var steps: [Step] = []
@@ -475,6 +480,11 @@ struct CaptureRestart {
                     step = .run
                 } else if text == "hang" {
                     step = .hang
+                } else if text.hasPrefix("wait:") || text.hasPrefix("defer:") {
+                    let delay = text.hasPrefix("wait:")
+                    guard let seconds = Double(text.dropFirst(delay ? 5 : 6)),
+                          seconds.isFinite, seconds > 0, seconds <= 60 else { return nil }
+                    step = delay ? .wait(seconds) : .deferStart(seconds)
                 } else if text.hasPrefix("start:") {
                     guard let code = Int(text.dropFirst("start:".count)) else { return nil }
                     step = .failStart(code)
@@ -495,7 +505,7 @@ struct CaptureRestart {
             guard let raw = environment[variable], !raw.isEmpty else { return (nil, nil) }
             guard testHost else { return (nil, "\(variable) ignored: only a --synthetic host takes it.") }
             guard let script = parse(raw) else {
-                return (nil, "\(variable) ignored: steps of ok, hang, start:CODE or SECONDS:CODE, each with *N for more, \(maxSteps) at most.")
+                return (nil, "\(variable) ignored: steps of ok, hang, wait:SECONDS, defer:SECONDS, start:CODE or SECONDS:CODE, each with *N for more, \(maxSteps) at most.")
             }
             return (script, "Test capture: the test pattern’s next \(script.steps.count) starts follow \(variable): \(script.words).")
         }
@@ -513,6 +523,8 @@ struct CaptureRestart {
                 case .stopAfter(let s, let code): one = "stops \(AnswerWithin.words(s)) in with \(code)"
                 case .failStart(let code): one = "a start that fails with \(code)"
                 case .hang: one = "a start that never answers"
+                case .wait(let s): one = "a start that answers after \(AnswerWithin.words(s))"
+                case .deferStart(let s): one = "admission held for \(AnswerWithin.words(s))"
                 }
                 return n > 1 ? "\(one) ×\(n)" : one
             }.joined(separator: ", ")

@@ -26,6 +26,8 @@ usage: sillclient.py PORT [seconds] [desktop|none|window:ID] [flags...]
                      ":60Hz" the fastest that screen itself refreshes (Viewport.screen.hz, 2026-12-23), which the
                      Virtual Desktop is made at; left out, as by an older device
   --raw17=JSON@T     send this literal kind 17 payload T seconds in (split on the last @)
+  --raw6=JSON@T      send a literal kind 6 payload (e.g. an explicit SourceRequest)
+  --raw65=JSON@T     send this literal kind 65 payload (whether the device takes picture and sound)
   --raw9=JSON@T      send this literal kind 9 payload (a viewport) T seconds in (split on the last @);
                      a host refuses one outside 1 to 16384 points a side or 0.25 to 4 for its scale,
                      and one that does not decode, with a "Viewport from … refused" line
@@ -391,7 +393,7 @@ LIST_KEYS = {"desktopDisplay", "desktopDisplays", "desktopVirtual", "recordings"
 CAMERA_KEYS = {"cameraState", "camera"}
 CAMERA_PAUSES = ("waiting", "background", "multitasking", "busy", "scanner", "thermal", "denied", "unavailable", "none")
 EXPECT_KEYS = SET_KEYS | {"persistent", "virtualDisplayAvailable", "sessionPaired", "linkState", "clipboard"} | AWAY_KEYS | LIST_KEYS | VD_KEYS | CAMERA_KEYS | set(HDR_KEYS) | {"profile"}
-TIMED = ("set", "raw17", "raw9", "pick", "fps-after", "room-after", "view-after", "stop-ping", "stop-read", "pairing-wanted", "keyframe", "fetch", "press", "raw25",
+TIMED = ("set", "raw6", "raw17", "raw9", "raw65", "pick", "fps-after", "room-after", "view-after", "stop-ping", "stop-read", "pairing-wanted", "keyframe", "fetch", "press", "raw25",
          "raw27", "move", "tap", "key", "input", "gesture", "raw28", "copy", "copy-bytes", "copy-image", "raw32", "raw7", "raw15", "raw54", "next-display", "show-virtual",
          "recording", "recording-off", "pen", "raw45", "pad", "pad-list", "raw55", "raw57",
          "send-file", "cancel-files", "raw49", "raw34", "pick-files", "cancel-receive", "unlock",
@@ -1685,6 +1687,10 @@ def fire(e, now):
         s.sendall(msg(17, text.encode())); print(f"  sent raw kind 17 {text} at {at}")
     elif name == "raw9":
         s.sendall(msg(9, text.encode())); print(f"  sent raw kind 9 {text} at {at}")
+    elif name == "raw6":
+        s.sendall(msg(6, text.encode())); print(f"  sent raw kind 6 {text} at {at}")
+    elif name == "raw65":
+        s.sendall(msg(65, text.encode())); print(f"  sent raw kind 65 {text} at {at}")
     elif name == "pick":
         s.sendall(msg(6, json.dumps(parsed).encode())); print(f"  sent pick {text} at {at}")
     elif name == "fps-after":

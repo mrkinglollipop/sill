@@ -161,7 +161,7 @@ WIRING = [
     ("W4 does not interrupt on last disconnect", "StreamCoordinator", "                    self.capture.cancelPendingStart()\n", ""),
     ("W5 never flushes a still frame", "WindowCapture", "self?.flushPendingFrame(for: stream)", "()"),
     ("W6 drops the abandoned audio output receiver", "CaptureLeftoverOwner", "Entry(of: of, stream: stream, output: output", "Entry(of: of, stream: stream, output: stream"),
-    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(source, why: .captureBack, rateOnly: rateOnly)", "return"),
+    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(demand.source, why: .captureBack, rateOnly: rateOnly)", "return"),
     ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
     ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
@@ -184,6 +184,26 @@ WIRING = [
     ("W20 lets a new capture forget the last committed geometry", "StreamCoordinator",
      "if let working = headlessWorkingSize { headlessCommittedSize = working }",
      "if let working = headlessWorkingSize { _ = working }"),
+
+    ("W21 an old encoder changes input geometry", "StreamCoordinator",
+     "guard self.encoder === enc, active == .desktop, !placeholderStreams,", "guard active == .desktop, !placeholderStreams,"),
+    ("W22 retries the departed connection's pick", "StreamCoordinator",
+     "let demand = self.pictureDemand(wanted, device: pick?.device)", "let demand = (source: wanted, device: pick?.device)"),
+    ("W23 a rollback dies when all viewers leave", "StreamCoordinator",
+     "&& !lockReading.locked && !displayWatch.asleep\n    }\n\n    private var headlessFitCanRun",
+     "&& !connections.isEmpty && !lockReading.locked && !displayWatch.asleep\n    }\n\n    private var headlessFitCanRun"),
+    ("W24 both recovery owners retry", "StreamCoordinator",
+     "guard pictureRecovery == nil else", "guard true else"),
+    ("W25 choosing A again leaves B queued", "StreamCoordinator",
+     "|| pickArrivedWhileSwitching != nil {\n                pickArrivedWhileSwitching = source",
+     "{\n                pickArrivedWhileSwitching = source"),
+    ("W26 permission retries forget the requester", "StreamCoordinator",
+     "await select(source, why: .captureBack, device: requester)", "await select(source, why: .captureBack)"),
+    ("W27 a reverted rate still restarts", "StreamCoordinator",
+     "if rateOnly, !self.needsRateChange(source) { break }", ""),
+
+    ("W28 input geometry opens before the peer takes its keyframe", "StreamServer",
+     "if error == nil { onTaken?() }", "if error != nil { onTaken?() }"),
 
 ]
 if sys.argv[1:]:
