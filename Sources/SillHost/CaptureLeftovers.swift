@@ -62,6 +62,15 @@ struct CaptureLeftovers<Stream: AnyObject> {
     private var owned: [Owned] = []
     private var backoffs: [Lane: Backoff] = [:]
     private var nextID = 0
+    private var picturePressureSince: Double?
+    private struct Probes {
+        var next: Double
+        var tries = 0
+    }
+    private var probes: [Lane: Probes] = [:]
+    private var lastPictureProgress = 0.0
+    private var pictureDemandSince: Double?
+
     private(set) var quitting = false
 
     /// Leftovers only; a stream the caller is starting or using is not a leftover.
@@ -87,19 +96,75 @@ struct CaptureLeftovers<Stream: AnyObject> {
 
     private func atCapacity(_ lane: Lane) -> Bool {
         // Two picture slots allow a retry beside one unanswered start. Sound cannot use either,
-        // and has at most one unanswered start of its own.
+        // and normally waits for its first unanswered start.
         let entries = owned.filter { $0.lane == lane }
         return entries.count >= 2 || (lane == .audio && entries.contains { !$0.answeredStart })
     }
 
+    /// Retention does not bar a fresh start forever. Try past the normal limit of each lane
+    /// after 15 s, 30 s, then once a minute. Old streams remain owned.
     func canStart(_ lane: Lane, at now: Double) -> Bool {
-        !quitting && !atCapacity(lane) && now >= (backoffs[lane]?.until ?? 0)
+        guard !quitting, now >= (backoffs[lane]?.until ?? 0) else { return false }
+        if !atCapacity(lane) { return true }
+        guard let probe = probes[lane], now >= probe.next else { return false }
+        return !owned.contains { entry in
+            guard entry.lane == lane else { return false }
+            switch entry.stage {
+            case .starting, .running: return true
+            case .abandoned, .stopping: return false
+            }
+        }
+    }
+
+    mutating func pictureDemand(_ on: Bool, at now: Double) {
+        if on {
+            if pictureDemandSince == nil { pictureDemandSince = now }
+        } else {
+            pictureDemandSince = nil
+        }
+    }
+
+    func pictureStalled(at now: Double) -> Bool {
+        guard !quitting, let since = picturePressureSince, let demand = pictureDemandSince else { return false }
+        guard !owned.contains(where: { entry in
+            guard entry.lane == .picture else { return false }
+            if case .running = entry.stage { return true }
+            return false
+        }) else { return false }
+        return now - max(since, demand, lastPictureProgress) >= 300
+    }
+
+    private mutating func refreshPressure(_ lane: Lane, at now: Double) {
+        guard atCapacity(lane) else {
+            if lane == .picture { picturePressureSince = nil }
+            probes[lane] = nil
+            return
+        }
+        let leftovers = owned.filter {
+            guard $0.lane == lane else { return false }
+            switch $0.stage {
+            case .abandoned, .stopping: return true
+            case .starting, .running: return false
+            }
+        }.count
+        if leftovers >= (lane == .picture ? 2 : 1), probes[lane] == nil {
+            if lane == .picture { picturePressureSince = now }
+            probes[lane] = Probes(next: now + 15)
+        }
     }
 
     mutating func admit(_ stream: Stream, lane: Lane, at now: Double) -> (id: Int, lines: [String])? {
         guard canStart(lane, at: now) else { return nil }
+        var probe = probes[lane]
+        if atCapacity(lane), let tries = probe?.tries {
+            probe = Probes(next: now + (tries == 0 ? 30 : 60), tries: min(2, tries + 1))
+            probes[lane] = probe
+        } else {
+            probe = nil
+        }
         nextID += 1
         owned.append(Owned(id: nextID, stream: stream, lane: lane))
+        if probe != nil { return (nextID, ["\(lane.rawValue): probing while earlier streams settle (\(Self.openWords(open)))."]) }
         return (nextID, open == 0 ? [] : ["\(lane.rawValue): starting a new stream; \(Self.openWords(open))."])
     }
 
@@ -129,6 +194,8 @@ struct CaptureLeftovers<Stream: AnyObject> {
     mutating func startAnswered(_ id: Int, error: Error?, at now: Double) -> Update {
         guard let i = owned.firstIndex(where: { $0.id == id }), !owned[i].answeredStart else { return Update() }
         let entry = owned[i]
+        if entry.lane == .picture { lastPictureProgress = now }
+        defer { refreshPressure(entry.lane, at: now) }
         let full = atCapacity(entry.lane)
         owned[i].answeredStart = true
         if full && !atCapacity(entry.lane) { backoffs[entry.lane]?.until = now }
@@ -163,6 +230,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
     mutating func abandon(_ id: Int, error: Error, at now: Double) -> Update {
         guard let i = owned.firstIndex(where: { $0.id == id }) else { return Update() }
         let entry = owned[i]
+        defer { refreshPressure(entry.lane, at: now) }
         switch entry.stage {
         case .abandoned, .stopping: return Update()
         case .running: return stop(i, because: "keeping a stream until macOS confirms its stop")
@@ -189,6 +257,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
     mutating func stopped(_ id: Int, error: Error, at now: Double) -> Update {
         guard let i = owned.firstIndex(where: { $0.id == id }) else { return Update() }
         let entry = owned[i]
+        if entry.lane == .picture { lastPictureProgress = now }
         remove(at: i, now: now)
         switch entry.stage {
         case .starting: return Update(result: .failure(error))
@@ -210,6 +279,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
         let lane = owned[i].lane
         let full = atCapacity(lane)
         owned.remove(at: i)
+        refreshPressure(lane, at: now)
         if full && !atCapacity(lane) { backoffs[lane]?.until = now }
     }
 
@@ -239,12 +309,13 @@ struct CaptureLeftovers<Stream: AnyObject> {
         let entry = owned[i]
         let knownStarted = entry.firstStopAfterStartAnswer.map { attempt >= $0 } ?? false
         if error == nil || (knownStarted && Self.notRunning(error!)) {
+            if entry.lane == .picture { lastPictureProgress = now }
             remove(at: i, now: now)
             let line: String
             if let error, Self.notRunning(error) {
-                line = "\(entry.tag): macOS says the stream Sill had given up on wasn’t running (\(Self.codeWords(error)); \(Self.openWords(owned.count)))."
+                line = "\(entry.tag): macOS says the stream Sill had given up on wasn’t running (\(Self.codeWords(error)); \(Self.openWords(open)))."
             } else {
-                line = "\(entry.tag): macOS stopped the stream Sill had given up on (stop \(attempt); \(Self.openWords(owned.count)))."
+                line = "\(entry.tag): macOS stopped the stream Sill had given up on (stop \(attempt); \(Self.openWords(open)))."
             }
             return [line]
         }
@@ -252,11 +323,11 @@ struct CaptureLeftovers<Stream: AnyObject> {
         guard attempt == attempts, next == nil else { return [] }
         let error = error!
         if quitting {
-            return ["\(entry.tag): stopping the stream failed while Sill is quitting (\(Self.codeWords(error)); \(Self.openWords(owned.count)))."]
+            return ["\(entry.tag): stopping the stream failed while Sill is quitting (\(Self.codeWords(error)); \(Self.openWords(open)))."]
         }
         let delay = Self.delay(after: attempts)
         owned[i].stage = .stopping(attempts: attempts, next: now + delay)
-        return ["\(entry.tag): stopping the stream failed (\(Self.codeWords(error))); trying again in \(Self.words(delay)) (\(Self.openWords(owned.count)))."]
+        return ["\(entry.tag): stopping the stream failed (\(Self.codeWords(error))); trying again in \(Self.words(delay)) (\(Self.openWords(open)))."]
     }
 
     /// Stop `attempt` of stream `id` did not answer in `stopAnswer`: try again after a growing pause.
@@ -266,11 +337,11 @@ struct CaptureLeftovers<Stream: AnyObject> {
               attempt == attempts, next == nil else { return [] }
         let entry = owned[i]
         if quitting {
-            return ["\(entry.tag): macOS did not answer stopping the stream while Sill is quitting (\(Self.openWords(owned.count)))."]
+            return ["\(entry.tag): macOS did not answer stopping the stream while Sill is quitting (\(Self.openWords(open)))."]
         }
         let delay = Self.delay(after: attempts)
         owned[i].stage = .stopping(attempts: attempts, next: now + delay)
-        return ["\(entry.tag): macOS did not answer stopping the stream in \(Self.words(Self.stopAnswer)); trying again in \(Self.words(delay)) (\(Self.openWords(owned.count)))."]
+        return ["\(entry.tag): macOS did not answer stopping the stream in \(Self.words(Self.stopAnswer)); trying again in \(Self.words(delay)) (\(Self.openWords(open)))."]
     }
 
     // MARK: Quitting

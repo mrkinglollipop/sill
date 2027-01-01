@@ -130,7 +130,7 @@ MUTANTS = [
     (LEFT, "L11 failed stops do not wait longer", "        delays[min(max(attempts - 1, 0), delays.count - 1)]\n", "        delays[0]\n"),
     (LEFT, "L12 a failed stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): stopping the stream failed", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): stopping the stream failed"),
     (LEFT, "L13 an unanswered stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): macOS did not answer", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): macOS did not answer"),
-    (LEFT, "L14 a confirmed stop still held", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n            remove(at: i, now: now)\n", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n"),
+    (LEFT, "L14 a confirmed stop still held", "            if entry.lane == .picture { lastPictureProgress = now }\n            remove(at: i, now: now)\n", "            if entry.lane == .picture { lastPictureProgress = now }\n"),
     (LEFT, "L15 a stale failure retries", "        guard attempt == attempts, next == nil else { return [] }\n", ""),
     (LEFT, "L26 quit stops an unproven start", "            var update = entry.sampled\n", "            var update = quitting || entry.sampled\n"),
     (LEFT, "L16 a failed stop schedules another try while quitting", "        if quitting {\n            return [\"\\(entry.tag): stopping the stream failed while Sill is quitting", "        if false {\n            return [\"\\(entry.tag): stopping the stream failed while Sill is quitting"),
@@ -138,13 +138,19 @@ MUTANTS = [
     (LEFT, "L18 quitting forgets how many were open", "        let count = open\n", "        let count = 0\n"),
     (LEFT, "L19 no wait between starts", "            backoff.until = now + Self.delay(after: backoff.failures)\n", "            backoff.until = now\n"),
     (LEFT, "L20 audio occupies picture slots", "        let entries = owned.filter { $0.lane == lane }\n", "        let entries = owned\n"),
-    (LEFT, "L21 starts admitted in quit", "        !quitting && !atCapacity(lane)", "        !atCapacity(lane)"),
+    (LEFT, "L21 starts admitted in quit", "guard !quitting, now >= (backoffs[lane]?.until ?? 0)", "guard now >= (backoffs[lane]?.until ?? 0)"),
     (LEFT, "L22 gives up on an abandoned stream's stop notice", "            return Update(lines: [\"\\(entry.tag): macOS reported the abandoned stream stopped", "            return Update(lines: [\"\\(entry.tag): ignored the abandoned stream stopped"),
     (LEFT, "L23 abandoned samples still deliver", "        case .abandoned, .stopping: return false\n", "        case .abandoned, .stopping: return true\n"),
     (LEFT, "L24 audio admits multiple unanswered starts", " || (lane == .audio && entries.contains { !$0.answeredStart })", ""),
     (LEFT, "L27 a user pick pays the timeout backoff", "            if !quitting, error is AnswerWithin.NoAnswer {\n", "            if !quitting {\n"),
     (START, "S17 loses a superseding pick after an early delegate stop", "        return current ?? pending?.stream\n", "        return current\n"),
     (LEFT, "L25 timeout doesn't resume the original waiter", "            update.result = .failure(error)\n            return update\n        }\n    }\n\n    mutating func stopped", "            return update\n        }\n    }\n\n    mutating func stopped"),
+
+    (LEFT, "L28 permanent saturation", "guard let probe = probes[lane], now >= probe.next else { return false }",
+     "guard let probe = probes[lane], now >= probe.next, probes.isEmpty else { return false }"),
+    (LEFT, "L29 probes never slow to a minute", "tries == 0 ? 30 : 60", "tries == 0 ? 30 : 30"),
+    (LEFT, "L30 silence can reopen early", "max(since, demand, lastPictureProgress) >= 300", "max(since, demand, lastPictureProgress) >= 60"),
+
 
 ]
 WIRING = [
@@ -160,7 +166,12 @@ WIRING = [
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
     ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
     ("W11 counts audio admission delay as an ordinary failure", "AudioCapture", "catch is CaptureLeftoverOwner.Book.Deferred", "catch is CancellationError"),
-    ("W12 drops repeat picks while awaiting a slot", "StreamCoordinator", "pictureRecovery?.pick = (why, caller)", "return"),
+    ("W12 drops repeat picks while awaiting a slot", "StreamCoordinator", "pictureRecovery?.pick = (why, caller, device)", "return"),
+
+    ("W13 tries another lock correction unconditionally", "StreamCoordinator", "if lockEnforcementOwed {", "if lockReading.locked {"),
+    ("W14 automatic Desktop can interrupt a selected window", "StreamCoordinator", "if Self.ignoresAutomaticDesktop(request,",
+     "if Self.acceptsAutomaticDesktop(request,"),
+    ("W15 drops a pick while deselecting", "StreamCoordinator", "selecting?.target == StreamSource.none || interrupted", "interrupted"),
 
 ]
 if sys.argv[1:]:

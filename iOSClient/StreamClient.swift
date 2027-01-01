@@ -1440,6 +1440,10 @@ final class StreamClient: ObservableObject {
     @Published var hostDesktopStart: Int?
     /// Whether it takes the Virtual Desktop by its name (`WindowList.desktopByName`): a quick launch's ask alone goes by it.
     var hostDesktopByName: Int?
+    /// Whether this session's Mac reads a device's kind 6 as `SourceRequest` (`WindowList.sourceRequest`): 1 from a
+    /// Mac that does, nil from one before it, to which this device sends the plain `StreamSource` JSON and its own
+    /// automatic requests keep their older effect. Cleared with the session.
+    var hostSourceRequest: Int?
     /// Whether this session's Mac types a device's password at its own lock screen itself (`WindowList.unlockTyping`,
     /// kind 51, UnlockTyping): 1 from a Mac that does, nil from one before it, which the unlock chip offers nothing
     /// on (UnlockPolicy.hostTypes). Cleared with the session.
@@ -5284,6 +5288,7 @@ final class StreamClient: ObservableObject {
         hostDesktopPick = nil
         hostDesktopStart = nil
         hostDesktopByName = nil
+        hostSourceRequest = nil
         hostUnlockTyping = nil
         unlockAnswer = nil
         macBattery = nil
@@ -5681,11 +5686,15 @@ final class StreamClient: ObservableObject {
 
     /// Asks the host to stream this source: the person's pick (`select`), or this device's own
     /// request (the Desktop on a connection's first list, a pick made again after a move), which
-    /// is not the person's doing.
-    private func request(_ source: StreamSource) {
+    /// is not the person's doing. To a host that reads `SourceRequest` (`hostSourceRequest`), a person's
+    /// explicit pick says `automatic: false` and this device's own request says `true`, so the host can let
+    /// an old ambiguous Desktop yield while an explicit pick wins; to an older host both go as the plain
+    /// `StreamSource` JSON it always got.
+    private func request(_ source: StreamSource, automatic: Bool = false) {
         choicesSent += 1
         onCaretMayMove?()   // the Mac raises what it picks: its caret is in another window
-        sendAfterInput(.selectSource, Wire.encode(source))
+        let flag: Bool? = SourceRequest.offered(host: hostSourceRequest) ? automatic : nil
+        sendAfterInput(.selectSource, Wire.encode(SourceRequest(source: source, automatic: flag)))
         #if DEBUG
         // Layout harness (mock, no connection): show the pick locally so taps can be checked.
         if connection == nil { DispatchQueue.main.async { self.active = source } }
@@ -5706,7 +5715,7 @@ final class StreamClient: ObservableObject {
 
     /// The ask itself, at once or once a new person's answer has gone to the Mac (StreamClient+Setup).
     func requestDesktopHeld() {
-        request(.desktop)
+        request(.desktop, automatic: true)
         choicesAtLastAuto = choicesSent
     }
     var choicesMade: Int { choicesSent }
@@ -6568,6 +6577,7 @@ final class StreamClient: ObservableObject {
                 if self.hostDesktopPick != list.desktopPick { self.hostDesktopPick = list.desktopPick }
                 if self.hostDesktopStart != list.desktopStart { self.hostDesktopStart = list.desktopStart }
                 self.hostDesktopByName = list.desktopByName
+                self.hostSourceRequest = list.sourceRequest
                 if self.hostUnlockTyping != list.unlockTyping { self.hostUnlockTyping = list.unlockTyping }
                 if self.macBattery != list.macBattery { self.macBattery = list.macBattery }
                 self.desktopStopsChanged(list)
@@ -6646,7 +6656,7 @@ final class StreamClient: ObservableObject {
                         #if DEBUG
                         print("path: nothing streams on the new connection: picking \(pick) again")
                         #endif
-                        self.request(pick)
+                        self.request(pick, automatic: true)
                         return
                     }
                 }

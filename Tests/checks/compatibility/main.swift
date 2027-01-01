@@ -1235,6 +1235,34 @@ sharpStats.sharpIcons = ["com.apple.Safari"]
 check(json(sharpStats).contains(#""sharpIcons":["com.apple.Safari"]"#) && Wire.decode(ClientStats.self, from: Wire.encode(sharpStats)) == sharpStats, "the stats' sharpIcons round trip")
 check(Wire.decode(StatsBefore.self, from: Wire.encode(sharpStats)) != nil, "a host from before it skips the key")
 
+// A device's own source request against a person's (SourceRequest): kind 6's payload for an older host is the same
+// StreamSource JSON; a host whose list says `sourceRequest` reads `automatic` false or true beside it, and nil from
+// an older device.
+let legacyPick = SourceRequest(source: .window(102))
+check(json(legacyPick) == json(StreamSource.window(102)) && Wire.decode(SourceRequest.self, from: Wire.encode(legacyPick)) == legacyPick,
+      "a legacy pick is the plain StreamSource JSON and round-trips with automatic nil")
+check(Wire.decode(StreamSource.self, from: Wire.encode(legacyPick)) == .window(102),
+      "an older host reads a legacy pick as the StreamSource it always got")
+let explicitPick = SourceRequest(source: .desktop, automatic: false)
+let autoPick = SourceRequest(source: .desktop, automatic: true)
+let explicitRead = Wire.decode(SourceRequest.self, from: Wire.encode(explicitPick))
+let autoRead = Wire.decode(SourceRequest.self, from: Wire.encode(autoPick))
+check(json(explicitPick).contains(#""automatic":false"#) && explicitRead == explicitPick && explicitRead?.automatic == false,
+      "an explicit pick is tagged automatic:false and round-trips")
+check(json(autoPick).contains(#""automatic":true"#) && autoRead == autoPick && autoRead?.automatic == true,
+      "an automatic request is tagged automatic:true and round-trips")
+check(Wire.decode(SourceRequest.self, from: Wire.encode(StreamSource.desktop)) == SourceRequest(source: .desktop),
+      "a legacy Desktop decodes with automatic nil, not false")
+check(SourceRequest.offered(host: 0) == false && SourceRequest.offered(host: nil) == false && SourceRequest.offered(host: 1)
+      && SourceRequest.offered(host: 2), "only a host that says sourceRequest 1 or more is sent the wrapper")
+var asks = WindowList(macName: "Mac mini", windows: [], active: .none)
+check(!json(asks).contains("sourceRequest") && !SourceRequest.offered(host: asks.sourceRequest), "a list without sourceRequest says nothing")
+asks.sourceRequest = SourceRequest.generation
+check(json(asks).contains(#""sourceRequest":1"#) && Wire.decode(WindowList.self, from: Wire.encode(asks))?.sourceRequest == 1,
+      "the list's sourceRequest round trips")
+check(decodedOld != nil && decodedOld?.sourceRequest == nil && Wire.decode(ReaderBefore.self, from: Wire.encode(asks))?.macName == "Mac mini",
+      "none in an older list; an older reader skips it")
+
 // For H4: what cb0ec55's StreamProtocol must read.
 let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : nil
 if let out {

@@ -341,6 +341,11 @@ do {
     check(j { $0.past = [99_000, 99_100, 99_200]; $0.asks = true } == .stay(.bound), "the bound first")
     check(j { $0.past = [99_000, 99_100] } == .reopen(3), "the third in an hour")
     check(j { $0.past = [99_000, 99_100, 99_200] } == .stay(.bound), "never a fourth")
+    let capture = O.Record(at: 99_000, why: .capture, owed: true)
+    let shared = O.records(O.text([capture, .init(at: 99_100, why: .crash, owed: nil)],
+                                   adding: .init(at: 99_200, why: .dark, owed: nil)))
+    check(j { $0.limit = 300; $0.stuck = 300; $0.past = shared.map(\.at) } == .stay(.bound),
+          "capture, crash and privacy reopens share the same on-disk budget")
     check(j { $0.past = [96_400, 99_100, 99_200] } == .reopen(3), "an hour old no longer counts")
     check(j { $0.past = [96_401, 99_100, 99_200] } == .stay(.bound), "a second less does")
     check(j { $0.past = [100_000, 100_000, 100_000] } == .stay(.bound), "this very moment counts")
@@ -377,7 +382,7 @@ do {
 do {
     let r = O.Record(at: 1_766_400_000.5, why: .stuck, owed: true)
     check(r.text == "1766400000.500 stuck away", r.text)
-    for owed in [nil, true, false] as [Bool?] { for why in [O.Record.Why.stuck, .dark, .crash] {
+    for owed in [nil, true, false] as [Bool?] { for why in [O.Record.Why.stuck, .dark, .crash, .capture] {
         let x = O.Record(at: 12.25, why: why, owed: owed)
         check(O.Record(Substring(x.text)) == x, "there and back: \(x.text)")
     } }
@@ -689,7 +694,7 @@ do {
     // The reopening itself: nothing ends before its successor started, and every wait has an end.
     let reopener = source("Sources/SillHost/Reopener.swift")
     let go = part(reopener, from: "    private static func go(_ command: [String]", to: "\n    }\n")
-    let steps = ["within(2) { fflush(stdout); HostLog.shared.flush() }", "guard still() else { return .recovered }", "guard remember(.stuck) else { return .unremembered }",
+    let steps = ["within(2) { fflush(stdout); HostLog.shared.flush() }", "guard still() else { return .recovered }", "guard remember(why) else { return .unremembered }",
                  "within(3) { LeftBehind.putRight(dry: dry) }", "try launch(command)", "return .notStarted(\"open ended", "return .notStarted(error", "        _exit(70)"]
     let places = steps.map { go.range(of: $0)?.lowerBound }
     check(!places.contains(nil) && zip(places, places.dropFirst()).allSatisfy { $0! < $1! }, "the log on the disk, still stuck, counted, put right, started, then ended: \(places.map { $0 != nil })")

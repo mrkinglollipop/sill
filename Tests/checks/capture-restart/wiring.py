@@ -39,13 +39,24 @@ checks = [
     ("Sound waits for a free slot instead of entering the failure retry interval",
      "catch is CaptureLeftoverOwner.Book.Deferred" in audio and "Task.sleep(for: .milliseconds(250))" in audio),
     ("A pick during recovery keeps the user's pick semantics",
-     "pictureRecovery?.pick = (why, caller)" in coordinator
-     and "await self.handlePick(source, why: pick.why, caller: pick.caller)" in coordinator),
+     "pictureRecovery?.pick = (why, caller, device)" in coordinator
+     and "await self.handlePick(source, why: pick.why, caller: pick.caller, device: pick.device)" in coordinator),
     ("Quit closes admission even when the app needs to leave full screen first",
      "beginQuit()" in body(coordinator, "quitBegins")),
     ("The owner retains its sample/delegate receiver across abandonment",
      all("owner.start(stream, output: self" in text for text in (window, audio))
      and "let output: AnyObject" in owner and "Entry(of: of, stream: stream, output: output" in owner),
+    ("A minute of locked failures cannot create another lock correction",
+     "lockEnforcementOwed = true" in body(coordinator, "enforceLock")
+     and "if lockEnforcementOwed" in body(coordinator, "select")
+     and "lockEnforcementOwed = false" in body(coordinator, "select")),
+    ("A device's automatic Desktop request cannot replace a recovering window",
+     "ignoresAutomaticDesktop" in body(coordinator, "handle")
+     and "pictureRecovery?.source" in body(coordinator, "handle")),
+    ("A reconnect's pick queues while the previous selection switches to nothing",
+     "selecting?.target == StreamSource.none" in body(coordinator, "handlePick") and "pickArrivedFrom = device" in body(coordinator, "handlePick")),
+    ("A queued reconnect is checked against its live connection, not only a delayed count",
+     "pickArrivedFrom.flatMap" in body(coordinator, "select") and "self.pickArrivedFrom.flatMap" in coordinator),
 ]
 failed = [name for name, ok in checks if not ok]
 for name, ok in checks:

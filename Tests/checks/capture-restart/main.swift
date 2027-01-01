@@ -909,14 +909,77 @@ do {
     _ = capacity.abandon(stuck2, error: timeout, at: 20.5)
     let sound = issued(Stream(), .audio, in: &capacity, at: 21)
     _ = capacity.abandon(sound, error: timeout, at: 23)
-    for time in stride(from: 30.0, through: 600, by: 10) {
-        check(capacity.admit(Stream(), lane: .picture, at: time) == nil, "repeated device requests do not accumulate captures (\(time) s)")
-        check(capacity.admit(Stream(), lane: .audio, at: time) == nil, "sound has only one unanswered request (\(time) s)")
+    capacity.pictureDemand(true, at: 0)
+    var probes: [Double] = []
+    for second in 30...180 {
+        let time = Double(second)
+        guard let start = capacity.admit(Stream(), lane: .picture, at: time) else { continue }
+        probes.append(time)
+        check(capacity.issue(start.id), "an overflow probe issues")
+        if second < 180 {
+            _ = capacity.abandon(start.id, error: timeout, at: time + 10)
+        } else {
+            _ = capacity.startAnswered(start.id, error: nil, at: time)
+        }
     }
-    eq(capacity.open, 3, "two retained picture streams, one retained sound stream")
-    check(capacity.startAnswered(stuck2, error: sck(-3805), at: 601).ask == nil, "late failure without samples needs no stop")
-    check(capacity.canStart(.picture, at: 601), "a fresh picture slot opens immediately when macOS settles an old start")
-    check(!capacity.canStart(.audio, at: 601), "picture recovery does not alter the sound's independent limit")
+    eq(probes, [36, 66, 126], "two unanswered starts allow spaced picture probes")
+    check(capacity.canStart(.picture, at: 186), "a recovered Mac can be probed after three minutes")
+    let recovered = issued(Stream(), .picture, in: &capacity, at: 186)
+    check(capacity.startAnswered(recovered, error: nil, at: 186).result != nil, "the recovered Mac starts the picture")
+    check(!capacity.canStart(.picture, at: 400), "overflow probes do not replace a working picture")
+    eq(capacity.open, 6, "the working picture is not counted among earlier streams")
+    check(capacity.canStart(.audio, at: 38), "sound gets an independent fresh try after its unanswered start")
+    let audioProbe = issued(Stream(), .audio, in: &capacity, at: 38)
+    _ = capacity.startAnswered(audioProbe, error: nil, at: 39)
+    check(!capacity.canStart(.audio, at: 600), "overflow probes do not replace the working sound")
+
+    var silent = L()
+    silent.pictureDemand(true, at: 0)
+    var attempts = 0
+    for second in 0...600 {
+        let time = Double(second)
+        if let start = silent.admit(Stream(), lane: .picture, at: time) {
+            check(silent.issue(start.id), "silent service's probe is issued")
+            _ = silent.abandon(start.id, error: timeout, at: time + 10)
+            attempts += 1
+        }
+        if second == 320 { check(!silent.pictureStalled(at: time), "silence has not yet lasted five minutes under pressure") }
+        if second == 321 { check(silent.pictureStalled(at: time), "five minutes of picture silence with demand is eligible to reopen") }
+    }
+    eq(attempts, 12, "a silent service gets sparse attempts over ten minutes, not a permanent lockout")
+    eq(silent.open, attempts, "every earlier unanswered request remains accounted for")
+    silent.pictureDemand(false, at: 601)
+    check(!silent.pictureStalled(at: 601), "loss of demand removes reopen eligibility")
+    silent.pictureDemand(true, at: 605)
+    _ = silent.startAnswered(1, error: sck(-3805), at: 900)
+    check(!silent.pictureStalled(at: 905), "an answer during demand restarts the silence clock")
+
+    // The lock screen may stream, but with no display it gets one scheduled check,
+    // then waits for a display change rather than re-entering selection on each failure.
+    var missingDisplay = R()
+    let onLockScreen = R.Context(devices: 1, locked: R.lockStops(.desktop, locked: true, lockScreenStreams: true), quitting: false)
+    let noDisplay = missingDisplay.stopped(.interrupted, code: nil, wanted: .desktop, what: "the lock screen",
+                                           context: onLockScreen, at: 0)
+    var desktopTries = 1
+    var next = noDisplay.tryIn
+    for tick in 1...240 {
+        let time = Double(tick) / 4
+        if let due = next, time >= due,
+           missingDisplay.due(plan: missingDisplay.plan, context: onLockScreen, at: time).tryNumber != nil {
+            desktopTries += 1
+            next = missingDisplay.tried(.noDisplay, context: onLockScreen, at: time).tryIn.map { time + $0 }
+        }
+    }
+    eq(desktopTries, 2, "one initial lock selection and one scheduled check in a minute with no display")
+    eq(missingDisplay.phase, .waitingForDisplay, "display arrival, not failed lock correction, wakes the retry")
+
+    var slot = L()
+    let firstSlot = issued(Stream(), .picture, in: &slot, at: 0)
+    _ = slot.abandon(firstSlot, error: timeout, at: 10)
+    let secondSlot = issued(Stream(), .picture, in: &slot, at: 11)
+    _ = slot.abandon(secondSlot, error: timeout, at: 21)
+    _ = slot.startAnswered(secondSlot, error: sck(-3805), at: 22)
+    check(slot.canStart(.picture, at: 22), "a real free slot is used without waiting for a probe")
 
     var backedOff = L()
     for (i, pause) in L.delays.enumerated() {

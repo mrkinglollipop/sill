@@ -77,6 +77,8 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
     func canStartPicture() -> Bool { lock.withLock { book.canStart(.picture, at: Self.now) } }
+    func pictureDemand(_ on: Bool) { lock.withLock { book.pictureDemand(on, at: Self.now) } }
+    func pictureStalled() -> Bool { lock.withLock { book.pictureStalled(at: Self.now) } }
 
     func start(_ stream: SCStream, output: AnyObject, lane: Book.Lane, of: CaptureAsk.Of, again: Bool,
                seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil) throws -> Start {
