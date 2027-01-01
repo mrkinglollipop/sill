@@ -136,12 +136,14 @@ extension StreamClient {
                 let failedStatus = a.failureText
                 connect(to: row, quick: true)
                 if a.quiet, let failedStatus, !connected { status = failedStatus }
+                scheduleDefaultLaunchCheck()
             case .remoteSaved:
                 a = DefaultMacPolicy.dialling(a, route: .remote, now: now)
                 defaultOpening = a
                 let failedStatus = a.failureText
                 dialSaved(a.macID, why: .tap)
                 if a.quiet, let failedStatus, !connected { status = failedStatus }
+                scheduleDefaultLaunchCheck()
             }
         }
     }
@@ -170,12 +172,23 @@ extension StreamClient {
         scheduleDefaultLaunchCheck()
     }
 
+    /// The next look at the launch's opening: often enough to notice a dial's end, at the quiet
+    /// retry's due time while it waits, and not at all once the tries are spent (Stop or a tap still ends it).
     private func scheduleDefaultLaunchCheck() {
-        guard defaultOpening != nil else { return }
         defaultLaunchCheck?.cancel()
+        guard let a = defaultOpening else { defaultLaunchCheck = nil; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let delay: Double
+        switch a.phase {
+        case .dialling: delay = 0.25
+        case .waiting: delay = 1
+        case .unreachable:
+            guard let at = a.nextTryAt else { defaultLaunchCheck = nil; return }
+            delay = at > now ? at - now : 1
+        }
         let work = DispatchWorkItem { [weak self] in self?.checkDefaultLaunch() }
         defaultLaunchCheck = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Let go of the default opening's own dial in flight, quietly: the connect screen stays as it was.
