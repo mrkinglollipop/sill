@@ -1,0 +1,100 @@
+**TITLE: A denser Desktop Size for an iPad: Standard, More Space, Most Space (2026-12-31, branch `ipad-more-space` from upstream main at 68619031).**
+
+## What and why
+
+Matthew (iPad Pro 13-inch, iPad16,6, 2752 × 2064 pixels): "Another thing I want is a more dense view for my iPad so it uses
+the iPad resolution. Right now it's pretty enlarged." The Mac's logs show why: on 2026-12-23 the iPad streamed Sill's
+Virtual Desktop at 1319 × 800 points at 2x (2638 × 1600 pixels: its panel's points, life-size on a 1376 × 1032-point screen);
+on 2026-12-28 the Studio had its own 1920 × 1080-point (3840 × 2160-pixel) display and the Desktop streamed that, a 16:9
+desktop in a 4:3 iPad, leaving bars. `VirtualDesktopSize.device(space:)` sized the Virtual Desktop to the device's points.
+
+This branch adds a per-device choice, kept on the iPad itself (UserDefaults key `ipadDesktopSpace`): **Standard** (as before),
+**More Space** (1.25x the points each way) and **Most Space** (1.5x), in the iPad's exact shape, following rotation as today.
+An iPad starts on **More Space** where the person never chose; an iPhone keeps its pixel-for-pixel desktop.
+
+Exact sizes on the 13-inch iPad Pro (iPad16,6), Full Screen, at 2x display or 1x capture:
+
+| Choice | Upright (points) | Sideways (points) | Pixels at 2x, upright / sideways | Stream held to |
+| --- | --- | --- | --- | --- |
+| Standard | 1032 × 1376 | 1376 × 1032 | 2064 × 2752 / 2752 × 2064 | 2064 × 2752 / 2752 × 2064 (its own) |
+| More Space | 1290 × 1720 | 1720 × 1290 | 2580 × 3440 / 3440 × 2580 | 2064 × 2752 / 2752 × 2064 (its own pixels) |
+| Most Space | 1548 × 2064 | 2064 × 1548 | 3096 × 4128 / 4128 × 3096 | 2064 × 2752 / 2752 × 2064 (its own pixels) |
+
+On an iPad mini (1133 × 744 points, Standard held to the 800-point floor 1218 × 800): More Space 1416 × 930 / 930 × 1416,
+Most Space 1700 × 1116 / 1116 × 1700. In a layout where the picture does not fill the screen (controls showing), the same
+multiplier applies to that pane's points, as Standard does today.
+
+## How it works
+
+- **Wire (additive, optional):** `DesktopDensity` in StreamProtocol/Viewport.swift (`standard`/`more`/`most`, factors 1,
+  1.25, 1.5; `wire` nil for Standard) and `Viewport.desktopSpace` (kind 9, optional, omitted when nil; an unknown word is
+  Standard and never refuses a viewport; `ViewportBounds.held` keeps a known word and clears an unknown one).
+  `WindowList.desktopSpace` = 1 (`DesktopDensity.generation`) tells a device the Mac reads it; older hosts skip both keys,
+  older devices send none. Documented in docs/COMPATIBILITY.md.
+- **Host sizing:** `VirtualDesktopSize.device(space:screen:refused:factor:)` applies the factor to the space before the
+  existing rounding, 800-point floor and 4096-point ceiling, for non-phone devices only; an iPhone ignores it. A size
+  macOS did not keep at make is remade at Standard (the size that worked) with one line; a follow in place that macOS
+  refuses stays at the size it had (existing `InPlace` fall back) and logs the calm line. `backingCap` is now 4128 px
+  (was 4096), so a display made at Standard follows live to Most Space (4128 × 3096 px) and holds its turn.
+- **Capture held to the iPad's pixels:** `VirtualDesktopBudget.densityCap` holds More/Most Space captures to the iPad's
+  own screen pixels (2752 × 2064 for the 13-inch), shape kept, even sides; the stream is not heavier than the iPad can
+  show. Applied in `virtualDesktopBudgetHold` for the Virtual Desktop and for Sill's own display on a screenless Mac.
+- **Live changes:** changing the row in Settings re-sends the viewport at once (`StreamScreen` `onChange`); the host gets
+  cause `.density` (settle 0) and follows the Virtual Desktop in place through the existing follow path. On a Mac with no
+  screen (Sill's own display is the Mac's only screen) `followHeadlessDesktopSize` resizes it in place via the same
+  `driveInPlace` machine, falls back to the size it had, and never removes the Mac's only display.
+- **Device UI:** on iPad only, with a Mac whose list says `desktopSpace`, Settings › Picture and Display › This iPad gets
+  a **Desktop Size** row (menu picker: Standard, More Space, Most Space, default More Space) and footnote; added to
+  SettingsMenus, SettingsFavorites (raw value `desktopSize`), SettingsSearch, HostSettingsPanel and MockCatalog. Hidden on
+  iPhones and on older Macs. Screenshots: `/tmp/opencode/sill-ipad-setting/desktop-size-upright.png` and
+  `desktop-size-landscape.png`.
+
+## The Studio's desktop question (report)
+
+- The 2026-12-28 1920 × 1080-point desktop was **the Studio's own display**, not Sill's: the log has no "Headless display:
+  created" that day and captures 3840 × 2160 from (0, 0 1920 × 1080) at 2x of a 120 Hz display. On 2026-12-31 the Studio
+  reported "Headless display: no real screen", and Sill made its own Desktop display in the device's shape (1284 × 800 for
+  the iPhone Duo). So the Studio sometimes has a physical display at "looks like 1920 × 1080" (2x) and sometimes none; a
+  dummy/display and Sill's own display are told apart in the log by the Headless display / Displays: lines.
+- **"All my windows" vs "fits my iPad" is real when a real display (or dummy) is attached:** the Mac's own desktop at
+  1920 × 1080 holds the windows but is 16:9, not the iPad's 4:3; Sill's Virtual Desktop is in the iPad's shape and density
+  but has no windows unless they are brought over (Bring Windows to the Desktop is on by default, and moves/fills each
+  window or app you pick; Start on the Virtual Desktop opens directly there). Recommendation: keep Start on the Virtual
+  Desktop + Bring Windows/Fill the Desktop on for the iPad, with Desktop Size More Space by default; leave the Mac's own
+  display untouched (changing a real display's mode would disturb the Mac and is not what the Virtual Desktop is for).
+  On a screenless Studio there is only Sill's own display, made at the chosen Desktop Size, so all windows live on it.
+- **iPad and iPhone together:** one Virtual Desktop is made for the matched device (the one that asked for the Desktop
+  first, or last stepped onto it; otherwise the last viewport; when it leaves, the other). With the iPad matched it is
+  iPad-shaped at the iPad's density, and the iPhone scales that one picture to fit; with the iPhone matched it is
+  pixel-for-pixel as before (density ignored). When a device leaves, the existing rules hold: the other device becomes
+  matched and the display follows its size in place; windows Sill moved to the Virtual Desktop go back where they were
+  when it goes (DesktopWindowLedger), and in-place resizes leave windows where they are.
+- **Reliability:** upstream's display-number trouble (#357) and make guard (#380) are unchanged; More/Most sizes stay
+  inside the 4096-pixel encoder width at Most Space? 4128 px wide is streamed at the iPad's 2752 px capture due to the
+  density cap, and the backing is 4128 px square. A size macOS will not hold logs one calm line and returns to / stays at
+  the size that worked.
+
+## Verified
+
+- Mac `swift build -c release` on the Studio: **Build complete** (with the final StreamCoordinator, VirtualDesktopSize,
+  VirtualDesktopBudget and StreamProtocol changes).
+- iOS `xcodebuild ... Debug -destination generic/platform=iOS Simulator`: **BUILD SUCCEEDED** before the final summary
+  reorder in SettingsMenus (reorder only; not rebuilt yet).
+- `Tests/checks/virtual-desktop/run.sh`: 160124 checks, 0 failed (new size, rotation, refused-size fallback, backing
+  holds Most Space turns, density cap; seed 533482695).
+- `Tests/checks/viewport-bounds/run.sh`: 115 checks, 0 failed; `Tests/checks/compatibility/run.sh`: 597 checks, 0 failed.
+- `Tests/checks/settings-menus/run.sh`: 691 passed, 0 failed; `Tests/checks/settings-favorites/run.sh`: 1013 passed, 0
+  failed; `Tests/checks/repo-rules/run.sh`: 25 of 25 rules hold.
+- Screenshots on the iPad Pro 13-inch simulator (own disposable simulator, deleted afterwards): the row shows under This
+  iPad with More Space and its footnote, upright and sideways.
+
+## Still to run (Studio was busy / paused)
+
+- `Tests/checks/localization/run.sh` after restoring the catalogs to only the four new keys (the sync-strings run on the
+  Studio marked 12 pre-existing keys stale; those markers were removed so the diff is only our keys).
+- iOS rebuild after the final SettingsMenus summary order edit.
+- `Tests/checks/run-all.sh` in full (not run; the individual checks above were run).
+- Real-display / real-iPad checks: never create or change displays on Matthew's Studio while he uses it. Need to try on a
+  real iPad Pro 13-inch: each choice live on the Virtual Desktop (follow in place, fallback line if refused), rotation at
+  Most Space, the stream staying sharp at the iPad's own pixels, and the live headless resize on a Mac with no screen
+  (only the pure InPlace machine and build are verified; no loopback headless density case was run).

@@ -370,6 +370,9 @@ package final class StreamCoordinator {
     /// Sill's display's last confirmed refresh rate (a test host's said one): the Desktop's rate is held to it
     /// while the Desktop shows it (`streamRate`, VirtualDesktopSize.refreshHeld).
     private var headlessHz: Double?
+    /// The device Sill's display for a Mac with no screen was made for: only its own Desktop Size change resizes it live
+    /// (`followHeadlessDesktopSize`), as the Virtual Desktop follows its matched device.
+    private var headlessDevice: ObjectIdentifier?
     /// The rate Sill's headless display would not take (`raiseHeadlessRate`): not asked for again at every viewport, only
     /// once a device connects after the last one left, or of another display. Nil: none.
     private var headlessRefusedHz: Int?
@@ -2519,7 +2522,7 @@ package final class StreamCoordinator {
             // resized while it is the Mac's only display (phase 2b follows a device's turn, in place and unlocked).
             let matched = VirtualDesktopSize.matched(asker: desktopAsker, newest: newestViewport, sent: Set(viewports.keys))
             let vp = matched.flatMap { viewports[$0] }
-            let asked = VirtualDesktopSize.device(space: vp.map(Self.space)) ?? VirtualDesktopSize.fallback
+            let asked = vp.flatMap(deviceSize) ?? VirtualDesktopSize.fallback
             let hz = VirtualDesktopSize.headlessRate(screens: deviceScreens, asked: devicesAsk, limit: maxFPS)
             let device = vp == nil ? nil : matched.map { deviceName(id: $0) }
             // HDR from its first settings, or never in its life: the Virtual Desktop's rule (HDRPolicy). The settle above is longer
@@ -2543,6 +2546,7 @@ package final class StreamCoordinator {
                 catalog.keepsSills = true
                 print(VirtualDesktopSize.createdLine(came: asked, asked: asked, hz: cameHz, id: nil, device: device))
                 if hdr { print("HDR: that display is said to be an HDR one (TEST ONLY).") }
+                headlessDevice = matched
                 status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale, hz: cameHz, device: device) }
                 lookAtDisplays(changed: true)
                 return
@@ -2586,6 +2590,7 @@ package final class StreamCoordinator {
             if hdr {
                 print(HDRPolicy.displayLine("Sill's display for this Mac, which has no screen,", id: d.displayID, reference: VirtualDisplay.isReference, room: VirtualStage.room(of: d.displayID)))
             }
+            headlessDevice = matched
             status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: came.widthPt, heightPt: came.heightPt, scale: came.scale, hz: cameHz, device: device) }
         }
         await raiseHeadlessRate()
@@ -4906,7 +4911,7 @@ package final class StreamCoordinator {
                 // have moved the Desktop to a stop of another rate), or Sill's own display's: judged at the rate it runs.
                 holdDesktopRate(onDisplay: plan.displayID)
                 // The Virtual Desktop at a chosen size: its picture held to the devices' budgets (part B).
-                if desktopOnSills(plan.displayID), desktopLife.role == .virtualDesktop {
+                if desktopOnSills(plan.displayID), desktopLife.role == .virtualDesktop || (desktopLife.role == .headless && densityCapOn) {
                     (width, height) = virtualDesktopBudgetHold(width: width, height: height, fps: fps)
                 } else {
                     budgetHold = nil
@@ -6370,6 +6375,7 @@ package final class StreamCoordinator {
         displays.remove(.desktop)
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())     // a change of the Desktop's display, for the spacing
         headlessHz = nil
+        headlessDevice = nil
         testVirtualDisplay = nil
         testDisplayHDR = nil
         status.update { $0.sillDisplay = nil }
@@ -7778,16 +7784,33 @@ package final class StreamCoordinator {
     /// one picture to every device, so the smallest budget is every device's picture): scaled down evenly to it, its shape
     /// kept (VirtualDesktopBudget.fitted), one line when it is. As it was for any other source, size or device.
     private func virtualDesktopBudgetHold(width: Int, height: Int, fps: Int) -> (width: Int, height: Int) {
-        guard virtualDesktopChosenSize, let tightest = budgetDevices.min(by: { VirtualDesktopBudget.budget($0) < VirtualDesktopBudget.budget($1) }),
-              let held = VirtualDesktopBudget.fitted(width: width, height: height, fps: fps, budget: VirtualDesktopBudget.budget(tightest)) else {
+        var held: (width: Int, height: Int)?
+        var line: String?
+        // A chosen size: the smallest budget of the devices connected that say their screen (part B).
+        if virtualDesktopChosenSize, let tightest = budgetDevices.min(by: { VirtualDesktopBudget.budget($0) < VirtualDesktopBudget.budget($1) }),
+           let fit = VirtualDesktopBudget.fitted(width: width, height: height, fps: fps, budget: VirtualDesktopBudget.budget(tightest)) {
+            held = fit
+            line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(tightest.name) takes "
+                + "(\(VirtualDesktopBudget.budget(tightest)) pixels a second): streaming it at \(fit.width)×\(fit.height)."
+        }
+        // An iPad on More Space or Most Space: at most its own screen's pixels, so text stays sharp and the stream is
+        // no heavier than the iPad can show (a smaller picture than a budget's keeps).
+        if let m = matchedViewport(), let screen = Self.screen(m.viewport),
+           let cap = VirtualDesktopBudget.densityCap(width: width, height: height, fps: fps, screen: screen,
+                                                     factor: DesktopDensity.read(m.viewport.desktopSpace).factor),
+           held.map({ $0.width * $0.height > cap.width * cap.height }) ?? true {
+            held = cap
+            let word = DesktopDensity.read(m.viewport.desktopSpace).title
+            line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(deviceName(id: m.id)) shows at \(word) "
+                + "(\(screen.pixelWidth)×\(screen.pixelHeight) pixels): streaming it at \(cap.width)×\(cap.height)."
+        }
+        guard let held else {
             budgetHold = nil
             budgetHoldLine = nil
             return (width, height)
         }
         budgetHold = (from: (width: width, height: height), fps: fps, to: held)
-        let line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(tightest.name) takes "
-            + "(\(VirtualDesktopBudget.budget(tightest)) pixels a second): streaming it at \(held.width)×\(held.height)."
-        if line != budgetHoldLine { print(line) }
+        if let line, line != budgetHoldLine { print(line) }
         budgetHoldLine = line
         return held
     }
@@ -7797,7 +7820,7 @@ package final class StreamCoordinator {
     /// Desktop starts again at it (`select`: the same capture, held anew).
     private func lookAtVirtualDesktopBudget() {
         publishBudgetDevices()
-        guard virtualDesktopChosenSize, active == .desktop, !switching, !placeholderStreams, !shuttingDown,
+        guard virtualDesktopChosenSize || densityCapOn, active == .desktop, !switching, !placeholderStreams, !shuttingDown,
               desktopLife.role == .virtualDesktop || (testVirtualDesktop && displays.isSaid(.desktop)),
               desktopOnSills(desktopStreamDisplay) else { return }
         let from = budgetHold?.from ?? (width: encoderAsked.width, height: encoderAsked.height)
@@ -7887,7 +7910,23 @@ package final class StreamCoordinator {
     /// The Virtual Desktop Match the device gives viewport `v`: an iPhone's pixel for pixel (but a size macOS did not keep
     /// this run), an iPad's and an older device's at least 800 points a side (VirtualDesktopSize.device(space:screen:refused:)).
     private func deviceSize(_ v: Viewport) -> VirtualDesktopSize.Size? {
-        VirtualDesktopSize.device(space: Self.space(v), screen: Self.screen(v), refused: phoneRefused)
+        VirtualDesktopSize.device(space: Self.space(v), screen: Self.screen(v), refused: phoneRefused,
+                                  factor: DesktopDensity.read(v.desktopSpace).factor)
+    }
+
+    /// The viewport of the device the Virtual Desktop is for (or, with no display yet, the one its make would pick):
+    /// its screen and Desktop Size decide the capture cap, as its space decides the size.
+    private func matchedViewport() -> (id: ObjectIdentifier, viewport: Viewport)? {
+        let id = (desktopLife.role == .virtualDesktop ? virtualDesktopNow?.device : nil)
+            ?? VirtualDesktopSize.matched(asker: desktopAsker, newest: newestViewport, sent: Set(viewports.keys))
+        guard let id, let v = viewports[id] else { return nil }
+        return (id, v)
+    }
+
+    /// Whether an iPad's Desktop Size cap applies now: its device chose More Space or Most Space and says its screen.
+    private var densityCapOn: Bool {
+        guard let m = matchedViewport(), let screen = Self.screen(m.viewport) else { return false }
+        return !screen.phone && DesktopDensity.read(m.viewport.desktopSpace).factor > 1
     }
 
     /// The size and rate the Virtual Desktop has when it is made now, by the person's choice (`t`'s virtualDesktopSize and
@@ -8248,6 +8287,7 @@ package final class StreamCoordinator {
         }
         virtualDesktopNow = nil
         desktopFollow = nil
+        headlessDevice = nil
         testVirtualDisplay = nil
         testDisplayHDR = nil
         hdrStaysAsMade = false
@@ -8264,12 +8304,14 @@ package final class StreamCoordinator {
         if now == .headless {
             catalog.sillsAsVirtualDesktop = false
             catalog.keepsSills = true
+            headlessDevice = virtualDesktopNow?.device
             desktopFollow = nil
             status.update { $0.sillDisplay?.virtualDesktop = false }
             print("Virtual Desktop: no real screen works now; it is this Mac's only display until one does.")
         } else {
             catalog.sillsAsVirtualDesktop = true
             catalog.keepsSills = false
+            headlessDevice = nil
             if let s = status.snapshot.sillDisplay {
                 let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
                 // The headless display was made at its own size alone (2a): its backing is its own pixels, so a size the
@@ -8587,7 +8629,19 @@ package final class StreamCoordinator {
     /// is on, each device's own state says the size the Virtual Desktop would have for it (kind 16).
     private func virtualDesktopViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {
         if target.virtualDesktop { publishSettings() }
-        if before?.screen != v.screen || before?.fps != v.fps { lookAtVirtualDesktopBudget() }   // a chosen size: each device's budget
+        if before?.screen != v.screen || before?.fps != v.fps || before?.desktopSpace != v.desktopSpace {
+            lookAtVirtualDesktopBudget()   // a chosen size or an iPad's Desktop Size: each device's budget and pixels
+        }
+        // A new Desktop Size while Sill's own display is this Mac's only screen (no monitor): resized in place, live,
+        // with the same fall back; only the device it was made for, and only This device.
+        if before?.desktopSpace != v.desktopSpace, desktopLife.role == .headless, active == .desktop, !lockReading.locked,
+           VirtualDesktopSize.choice(config.virtualDesktopSize) == .device, headlessDevice == id,
+           let display = headlessDisplay, let reading = display.reading, let size = deviceSize(v),
+           let from = Optional(VirtualDesktopSize.Size(widthPt: reading.widthPt, heightPt: reading.heightPt, scale: reading.scale)),
+           size != from {
+            let name = deviceName(id: id)
+            Task { @MainActor in await self.followHeadlessDesktopSize(to: size, from: from, name: name) }
+        }
         // A device come, or one whose screen is another now, may change the display's rate (VirtualDesktopSize.rate: the fastest
         // screen connected), whichever it is for: after the size's follow below.
         defer { if before == nil || before?.fps != v.fps || before?.screen?.hz != v.screen?.hz { followVirtualDesktopRate() } }
@@ -8596,9 +8650,11 @@ package final class StreamCoordinator {
         guard VirtualDesktopSize.choice(config.virtualDesktopSize) == .device, virtualDesktopShown,
               var follow = desktopFollow, virtualDesktopNow?.device == id, desktopLife.role == .virtualDesktop,
               let size = deviceSize(v) else { return }
-        let cause = VirtualDesktopSize.cause(roomBefore: before?.room.map { CGSize(width: $0.width, height: $0.height) },
-                                             room: v.room.map { CGSize(width: $0.width, height: $0.height) },
-                                             panelBefore: before.map(Self.space), panel: Self.space(v))
+        // A new Desktop Size from the iPad itself (More Space, Most Space, Standard): a tap in its Settings, taken at once.
+        let cause: VirtualDesktopSize.Cause = before?.desktopSpace != v.desktopSpace ? .density
+            : VirtualDesktopSize.cause(roomBefore: before?.room.map { CGSize(width: $0.width, height: $0.height) },
+                                       room: v.room.map { CGSize(width: $0.width, height: $0.height) },
+                                       panelBefore: before.map(Self.space), panel: Self.space(v))
         follow.saw(size, cause: cause, at: CFAbsoluteTimeGetCurrent())
         desktopFollow = follow
         followVirtualDesktop()
@@ -8694,6 +8750,53 @@ package final class StreamCoordinator {
     private var virtualDesktopRefits: Bool {
         guard let vd = virtualDesktopNow, let choice = vd.choice else { return virtualDesktopNow?.missed ?? false }
         return choice != config.virtualDesktopSize || vd.missed
+    }
+
+    /// An iPad's new Desktop Size on Sill's display for a Mac with no screen (the Mac's only display): the same way in
+    /// place as the Virtual Desktop follows (`driveInPlace`), and the same fall back to the size it had. Its display is
+    /// never removed here: a step refused or late goes back to the size it had, and the picture never goes. A test
+    /// host's said display is driven as the probes measured one (`testVirtualDisplay`).
+    private func followHeadlessDesktopSize(to size: VirtualDesktopSize.Size, from: VirtualDesktopSize.Size, name: String) async {
+        guard !virtualDesktopChanging, !shuttingDown, let display = headlessDisplay, desktopLife.role == .headless,
+              active == .desktop, !lockReading.locked else { return }
+        virtualDesktopChanging = true
+        virtualDesktopResizing = true
+        defer {
+            virtualDesktopChanging = false
+            virtualDesktopResizing = false
+            Task { @MainActor in self.lookAtVirtualDesktop() }
+        }
+        let hz = display.reading?.hz ?? Int((headlessHz ?? 60).rounded())
+        var machine = VirtualDesktopSize.InPlace(from: from, to: size, at: CFAbsoluteTimeGetCurrent())
+        let outcome = await driveInPlace(&machine, display: display, hz: (to: hz, from: hz))
+        guard let outcome, !shuttingDown, displays.exists(.desktop), desktopLife.role == .headless, headlessDisplay === display else { return }
+        print(machine.traceLine(said: false))
+        switch outcome {
+        case .done:
+            let cameHz = display.reading?.hz ?? hz
+            headlessHz = Double(cameHz)
+            status.update {
+                $0.sillDisplay?.widthPt = size.widthPt
+                $0.sillDisplay?.heightPt = size.heightPt
+                $0.sillDisplay?.hz = cameHz
+            }
+            if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: .density, from: from, to: size, step: .inPlace,
+                                                        outcome: outcome, hz: cameHz) { print(line) }
+        case .fellBack(let failure, let ms):
+            if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: .density, from: from, to: size, step: .inPlace,
+                                                        outcome: outcome, hz: hz) { print(line) }
+            _ = failure
+            _ = ms
+        case .remove(let failure):
+            // The way back did not land either: never remove the Mac's only display. Put it back at its own size if it can,
+            // and say plainly; the picture stays either way.
+            _ = try? display.applyModes([VirtualDisplay.ModeSize(width: from.widthPt, height: from.heightPt)], refreshHz: Double(hz))
+            print("Headless display: \(name) chose another Desktop Size; not followed in place: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display.")
+        default:
+            break
+        }
+        await catalog.refreshWindows()
+        if active == .desktop, !shuttingDown { await select(.desktop) }
     }
 
     /// The follow in place (VirtualDesktopSize.InPlace, P2b's and P2c's way): applySettings: with the size alone, and a
@@ -9009,7 +9112,7 @@ package final class StreamCoordinator {
     private func desktopDisplayLost() {
         let wasVirtual = desktopLife.role == .virtualDesktop
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
-        if wasVirtual { virtualDesktopGone() } else { headlessHz = nil; status.update { $0.sillDisplay = nil } }
+        if wasVirtual { virtualDesktopGone() } else { headlessHz = nil; headlessDevice = nil; status.update { $0.sillDisplay = nil } }
         catalog.keepsSills = false
         print(wasVirtual ? "Virtual Desktop: macOS removed it; its windows are where macOS put them."
                          : "Headless display: macOS removed Sill's display; the Desktop starts again on what is left.")
@@ -10193,6 +10296,8 @@ package final class StreamCoordinator {
         list.desktopStart = DesktopDisplays.startGeneration
         // And takes the Virtual Desktop by its name (showVirtualDesktop).
         list.desktopByName = DesktopDisplays.byNameGeneration
+        // And reads an iPad's Desktop Size (More Space, Most Space) from its viewport, in every list too.
+        list.desktopSpace = DesktopDensity.generation
         // This host answers kind 56 (DictatedBreaks.swift, LineBreakField), so a device's dictation may correct
         // words across a dictated line break in a chat box.
         // Also a checked correction from its own keyboard, and a word picked there (CaretCheck).

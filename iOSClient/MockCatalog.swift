@@ -794,6 +794,8 @@ enum MockCatalog {
         // `bringold` and while the case's Virtual Desktop is off. `-startOnVirtualDesktop 1` (a launch argument, never saved)
         // shows it on, and the Desktop button counting from the Virtual Desktop.
         client.hostDesktopStart = c == .legacy || c == .bringold ? nil : DesktopDisplays.startGeneration
+        // …and reads an iPad's Desktop Size (`WindowList.desktopSpace` 1): the Desktop Size row on an iPad; `legacy` does not.
+        client.hostDesktopSpace = c == .legacy ? nil : DesktopDensity.generation
         // …and says its battery (`WindowList.macBattery`): 64%, or `-SillMockBattery 57,charging|none|unknown` (SILL_TEST_
         // BATTERY's words: a Mac without one, or one that says nothing, as an older Mac). The Duo's Mac Battery style.
         let battery = defaults.string(forKey: "SillMockBattery").flatMap(MacBattery.test) ?? .some(MacBattery(percent: 64))

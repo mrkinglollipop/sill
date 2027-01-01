@@ -22,6 +22,7 @@ extension SettingsMenus {
         case quality, resolution, frameRate, fullScreen
         // Picture and Display.
         case virtualDisplay, fillPicture, virtualDesktop, virtualDesktopApps, hdr, prioritizeSpeed, startOnVirtual, bringWindows, fillDesktop
+        case desktopSize
         case smoothing, evenMotion, largerPicture, startInFullScreen, shake, pictureInPicture, statsForNerds
         // Sound, Camera and Microphone.
         case sendAudio, mute, camera, cameraPosition, cameraMirror, microphone
@@ -57,6 +58,7 @@ extension SettingsMenus {
             case .prioritizeSpeed: return .prioritizeSpeed
             case .startOnVirtual: return .startOnVirtual
             case .bringWindows, .fillDesktop: return .bringWindows
+            case .desktopSize: return .desktopSize
             case .smoothing: return .smoothing
             case .evenMotion: return .evenMotion
             case .largerPicture: return .largerPicture

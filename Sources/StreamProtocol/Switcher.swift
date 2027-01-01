@@ -262,6 +262,10 @@ public struct WindowList: Codable {
     /// (`DesktopDisplays.byNameGeneration`), in every list, a locked Mac's too. Nil from every host before it, which would
     /// step to the next stop: a device sends it the empty kind 47 alone. Set after the initializer, as `keyRepeat`.
     public var desktopByName: Int?
+    /// Whether this host reads an iPad's Desktop Size (`Viewport.desktopSpace`, `DesktopDensity`): 1
+    /// (`DesktopDensity.generation`), in every list, a locked Mac's too. Nil from every host before it: a device shows
+    /// its Desktop Size row only to a Mac that says it, and sends it no size word. Set after the initializer, as `keyRepeat`.
+    public var desktopSpace: Int?
     /// The Sill Folder (docs/files-sync-plan.md §5): 1, this host syncs it with a device that lists its own
     /// (SyncPolicy.generation: Sync the Sill Folder with Devices on); 0, the switch is off. Left out by every host
     /// before, by a host without an identity, and while the Mac is locked or another user is on its screen

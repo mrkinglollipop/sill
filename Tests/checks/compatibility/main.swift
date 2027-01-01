@@ -838,6 +838,23 @@ let screened = Viewport(width: 393, height: 793, scale: nil, fps: 120, room: Vie
 check(json(screened) == #"{"fps":120,"height":793,"room":{"height":793,"width":393},"screen":{"phone":true,"pixelHeight":2556,"pixelWidth":1179,"scale":3},"width":393}"#,
       "kind 9 with the screen: \(json(screened))")
 check(Wire.decode(Viewport.self, from: Wire.encode(screened)) == screened, "…round-trips")
+// 2026-12-31: kind 9's `desktopSpace` (an iPad's Desktop Size: "more" or "most"; Standard leaves the key out), so a Mac
+// gives the iPad more room in its own shape. Optional and additive: left out when nil, skipped by every older host,
+// and a 0.7.1 host reads every other field as before.
+let spaced = Viewport(width: 1376, height: 1032, scale: nil, fps: 120, room: ViewportRoom(width: 1376, height: 1032),
+                      screen: ViewportScreen(pixelWidth: 2064, pixelHeight: 2752, scale: 2, phone: false), desktopSpace: "more")
+check(json(spaced).contains(#""desktopSpace":"more""#), "kind 9 with a Desktop Size: \(json(spaced))")
+check(Wire.decode(Viewport.self, from: Wire.encode(spaced)) == spaced, "…round-trips")
+check(!json(screened).contains("desktopSpace") && !json(roomy).contains("desktopSpace"), "no Desktop Size, no key (every device before it, and Standard)")
+check(Wire.decode(Viewport.self, from: Data(#"{"width":1376,"height":1032,"fps":120,"desktopSpace":"most"}"#.utf8)).map { $0.desktopSpace == "most" && $0.width == 1376 } == true,
+      "a device that sends only a Desktop Size beside its panel: read")
+check(DesktopDensity.read(nil) == .standard && DesktopDensity.read("standard") == .standard && DesktopDensity.read("more") == .more
+      && DesktopDensity.read("most") == .most && DesktopDensity.read("bigger") == .standard,
+      "a Desktop Size word read: standard, more, most; anything unknown is Standard")
+check(DesktopDensity.more.factor == 1.25 && DesktopDensity.most.factor == 1.5 && DesktopDensity.standard.factor == 1
+      && DesktopDensity.standard.wire == nil && DesktopDensity.more.wire == "more" && DesktopDensity.most.wire == "most",
+      "its factors and wire words: 1, 1.25, 1.5; Standard sends nothing")
+check(DesktopDensity.offered(host: 1) && !DesktopDensity.offered(host: nil) && !DesktopDensity.offered(host: 0), "a Mac says desktopSpace 1 or more")
 check(!json(roomy).contains("screen"), "no screen, no key (every device before 2026-11-25)")
 struct ViewportRun5: Decodable, Equatable { var width: Double; var height: Double; var scale: Double?; var localCursor: Bool?; var fps: Int?; var room: ViewportRoom? }
 check(Wire.decode(ViewportOf062.self, from: Wire.encode(screened)) == ViewportOf062(width: 393, height: 793, scale: nil, localCursor: nil, fps: 120),
