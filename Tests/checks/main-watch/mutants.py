@@ -36,8 +36,8 @@ M = [
     ("the microphone's first reading never made", FEED, "        reread()        // the first reading", "        // the first reading"),
     ("the files' state asks the sound service", DEVICE, "feedFound: false)\n    }", "feedFound: device(uid: MicrophoneSetup.feedUID) != nil)\n    }"),
     ("every permission read at each change of the status", MODEL, "                self?.permissions.refreshStatus()\n", "                self?.permissions.refresh()\n"),
-    ("the camera's read with the status", PERMS, "    private func readStatus() {\n", "    private func readStatus() {\n        camera = Self.cameraAccess()\n"),
-    ("a whole look without the two", PERMS, "began(\"a look at Sill's permissions\")\n        readStatus()\n", "began(\"a look at Sill's permissions\")\n"),
+    ("the camera's read with the status", PERMS, "    private func readStatus(fresh: Bool) {\n", "    private func readStatus(fresh: Bool) {\n        camera = Self.cameraAccess()\n"),
+    ("a whole look without the two", PERMS, "began(\"a look at Sill's permissions\")\n        readStatus(fresh: true)\n", "began(\"a look at Sill's permissions\")\n"),
     # The asks.
     ("said at 30 s", P, "    static let limit: Double = 60\n", "    static let limit: Double = 30\n"),
     ("asked every minute", P, "    static let tick: Double = 20\n", "    static let tick: Double = 60\n"),
