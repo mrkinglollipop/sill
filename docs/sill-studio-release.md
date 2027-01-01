@@ -107,15 +107,18 @@ before changing anything.
 Unlock the iPhone and iPad and keep them near the Studio. The recommended order
 is **iPhone, iPad, then Mac**: the Mac stays on the known-good build while the
 new device apps are installed, and the new devices are compatible with the old
-Mac by the compatibility floor. Test that each new device connects and streams
-from the old Mac before touching the Mac.
+Mac by the compatibility floor. If you want to prove each device against the
+old Mac before touching the Mac, run the two `install-device` commands and
+test each in Sill, then run `install-mac`. `install-all` does the same three
+steps in that order in one command, without pausing for a manual test.
 
 ```sh
 $S install-all --build "$P"
-```
-
-or, separately, `install-device iphone`, `install-device ipad`,
-`install-mac`. `install-all` checks that both devices are readable first, so
+# or, with a test after each step:
+$S install-device iphone --build "$P"
+$S install-device ipad --build "$P"
+$S install-mac --build "$P"
+``` `install-all` checks that both devices are readable first, so
 a locked iPad stops it before anything is installed. Each device install keeps
 its app data and pairing; never delete Sill to roll back.
 

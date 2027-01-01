@@ -1000,14 +1000,24 @@ def job_install(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
                 raise Stop("installed app did not quit within 10s; nothing replaced")
         t_stopped = time.monotonic()
         os.rename(str(app), str(old_live))
-        update_status(status_path, step="putting new app in place")
-        os.rename(str(new_app), str(app))
-        baseline = log_baseline(log_path)
-        update_status(status_path, step="opening new app")
-        open_app(app)
-        write_job_log(req, "opened new app; waiting up to %.0fs for listener and startup lines" % timeout)
-        ok, detail = wait_healthy(exe, app, log_path, new_version, new_build, require_remote,
-                                  timeout, settle, baseline)
+        try:
+            update_status(status_path, step="putting new app in place")
+            os.rename(str(new_app), str(app))
+        except Exception:
+            if not app.exists() and old_live.exists():
+                os.rename(str(old_live), str(app))
+            raise
+        try:
+            baseline = log_baseline(log_path)
+            update_status(status_path, step="opening new app")
+            open_app(app)
+            write_job_log(req, "opened new app; waiting up to %.0fs for listener and startup lines" % timeout)
+            ok, detail = wait_healthy(exe, app, log_path, new_version, new_build, require_remote,
+                                      timeout, settle, baseline)
+        except Exception as error:
+            ok = False
+            detail = {"reason": "could not open or check new app: %s" % error, "log_tail": ""}
+            baseline = log_baseline(log_path)
         if ok:
             t_healthy = float(detail.get("ready_at", time.monotonic()))
             shutil.rmtree(old_live, ignore_errors=True)
