@@ -1043,8 +1043,8 @@ extension StreamClient {
     /// the VPN path.
     func connectRemotely(_ macID: String) {
         endQuickOpen()
-        endDefaultLaunch()
         reconnect = nil
+        endDefaultLaunch()
         dialSaved(macID, why: .connectRemotely)
     }
 
