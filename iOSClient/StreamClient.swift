@@ -244,6 +244,8 @@ final class StreamClient: ObservableObject {
     @Published var defaultMacID: String?
     @Published var defaultOpening: DefaultMacPolicy.Attempt?
     var defaultLaunchCheck: DispatchWorkItem?
+    /// An explicit choice in this window takes priority over automatic opening on later returns.
+    var defaultLaunchOverridden = false
     /// When Sill went to the background, for Default Computer's return-to-front opening (DefaultMacPolicy).
     var defaultBackgroundAt: Double?
     /// A quick launch under way, and whether it is what taps now (StreamClient+QuickOpen).
@@ -2917,7 +2919,7 @@ final class StreamClient: ObservableObject {
     /// (`dial`): a pinned session, the ask, a session on an open door, a plain one, or nothing.
     /// `quick`: a quick launch's own dial, not the person's tap, which ends one.
     func connect(to mac: FoundMac, quick: Bool = false) {
-        if !quick { endQuickOpen(); endDefaultLaunch() }
+        if !quick { endQuickOpen(); overrideDefaultLaunch() }
         #if DEBUG
         if mockDiscovery {
             switch mac.route {
@@ -4923,6 +4925,7 @@ final class StreamClient: ObservableObject {
     /// the ask: its picture is the keyframe kept, 300 ms later.
     func disconnect() {
         endQuickOpen()
+        overrideDefaultLaunch()
         guard freshPictureWait == nil else { return }
         switch freshPictureOnLeaving() {
         case .stored:

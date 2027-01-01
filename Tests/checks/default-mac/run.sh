@@ -8,3 +8,4 @@ source "$here/../common.sh"
 rm -f "$out/check"
 swiftc -O iOSClient/DefaultMacPolicy.swift "$here/main.swift" -o "$out/check"
 "$out/check" iOSClient/StreamClient+DefaultMac.swift iOSClient/StreamClient.swift iOSClient/ContentView.swift iOSClient/HostSettingsPanel.swift iOSClient/SettingsMenus.swift iOSClient/StreamClient+QuickOpen.swift iOSClient/StreamClient+Remote.swift
+python3 "$here/ownership.py"

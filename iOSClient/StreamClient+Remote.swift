@@ -1206,8 +1206,8 @@ extension StreamClient {
     func connectRemotely(_ macID: String) {
         endQuickOpen()
         endAfterPairingWatch()
+        overrideDefaultLaunch()
         reconnect = nil
-        endDefaultLaunch()
         dialSaved(macID, why: .connectRemotely)
     }
 

@@ -41,6 +41,8 @@ extension StreamClient {
     func startDefaultLaunchIfNeeded(setupShows: Bool) {
         guard !Self.defaultLaunchClaimed, !setupShows else { return }
         Self.defaultLaunchClaimed = true
+        guard !defaultLaunchOverridden,
+              connection == nil, remoteDial == nil, reconnect == nil, reconnectAtReturn == nil else { return }
         guard let stored = defaultMac, let mac = savedMac(stored),
               DefaultMacPolicy.usable(revoked: mac.revoked == true, newKey: mac.newKey == true, hasPin: mac.fingerprintData != nil) else { return }
         let overridden = quickOpening != nil || pendingLink != nil || pairing != .idle || homeAsk != nil
@@ -75,6 +77,7 @@ extension StreamClient {
         let now = ProcessInfo.processInfo.systemUptime
         guard let began = defaultBackgroundAt else { return }
         defaultBackgroundAt = nil
+        guard !defaultLaunchOverridden else { return }
         let stayed = now - began
         if defaultOpening != nil {
             resumeDefaultLaunchOnReturn(now: now)
@@ -103,20 +106,14 @@ extension StreamClient {
         a = DefaultMacPolicy.nudged(a, now: now)
         defaultOpening = a
         if let r = reconnect {
+            guard r.macID == a.macID else { endDefaultLaunch(cancelDial: false); return }
             if connection != nil || remoteDial != nil {
                 a.retryNow = true
                 defaultOpening = a
                 scheduleDefaultLaunchCheck()
                 return
             }
-            var next = r
-            next.nextRemoteAt = 0
-            next.rowDials = 0
-            next.lastRowDialAt = nil
-            reconnect = next
-            reconnectCheck?.cancel()
-            reconnectCheck = nil
-            reconnectRevivedByDefault()
+            reviveDefaultReconnect(r)
             scheduleDefaultLaunchCheck()
             return
         }
@@ -146,10 +143,16 @@ extension StreamClient {
         }
     }
 
+    /// A deliberate choice outranks the default until the next cold launch in a fresh window.
+    func overrideDefaultLaunch() {
+        defaultLaunchOverridden = true
+        endDefaultLaunch()
+    }
+
     /// Stop, on the banner: ends the launch's opening and goes back to the ordinary connect screen.
     func stopDefaultLaunch() {
         guard let a = defaultOpening else { return }
-        endDefaultLaunch(cancelDial: true)
+        overrideDefaultLaunch()
         setStatus(DefaultMacPolicy.Copy.stopped(name: a.name), kind: .message)
         #if DEBUG
         print("default: Stop tapped")
@@ -214,20 +217,14 @@ extension StreamClient {
         a = DefaultMacPolicy.nudged(a, now: now)
         defaultOpening = a
         if let r = reconnect {
+            guard r.macID == a.macID else { endDefaultLaunch(cancelDial: false); return }
             if connection != nil || remoteDial != nil {
                 a.retryNow = true
                 defaultOpening = a
                 scheduleDefaultLaunchCheck()
                 return
             }
-            var next = r
-            next.nextRemoteAt = 0
-            next.rowDials = 0
-            next.lastRowDialAt = nil
-            reconnect = next
-            reconnectCheck?.cancel()
-            reconnectCheck = nil
-            reconnectRevivedByDefault()
+            reviveDefaultReconnect(r)
             scheduleDefaultLaunchCheck()
             return
         }
@@ -257,6 +254,7 @@ extension StreamClient {
 
         // A reconnect/automatic fallback dialling the same Mac owns the line: one dial at a time.
         if let r = reconnect {
+            guard r.macID == a.macID else { endDefaultLaunch(cancelDial: false); return }
             if connection != nil || remoteDial != nil {
                 if a.phase == .dialling {
                     a = DefaultMacPolicy.delegatedFallback(a, now: now, why: nil, inFlight: true)
@@ -275,14 +273,7 @@ extension StreamClient {
             if a.retryNow {
                 a.retryNow = false
                 defaultOpening = a
-                var next = r
-                next.nextRemoteAt = 0
-                next.rowDials = 0
-                next.lastRowDialAt = nil
-                reconnect = next
-                reconnectCheck?.cancel()
-                reconnectCheck = nil
-                reconnectRevivedByDefault()
+                reviveDefaultReconnect(r)
             }
             scheduleDefaultLaunchCheck()
             return
@@ -365,10 +356,15 @@ extension StreamClient {
         }
     }
 
-    /// The reconnect was nudged to look now; if the client is the base one (no automatic home fallback)
-    /// this is just `reconnectIfListed`, which does nothing when there is no reconnect.
-    private func reconnectRevivedByDefault() {
-        if reconnect != nil { _ = reconnectIfListed() }
+    /// Reuse the reliability branch's entire home-attempt reset, not just its counter.
+    private func reviveDefaultReconnect(_ previous: Reconnect) {
+        var next = previous
+        next.nextRemoteAt = 0
+        next.restartHomeAttempts()
+        reconnect = next
+        reconnectCheck?.cancel()
+        reconnectCheck = nil
+        _ = reconnectIfListed()
     }
 
     /// The next look: often enough to notice a dial's end, at the quiet retry's due time, paused in the

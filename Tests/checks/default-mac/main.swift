@@ -234,7 +234,7 @@ check("one dial at a time: never starts beside a connection, a remote dial or a 
       && client.contains("DefaultMacPolicy.delegatedFallback"))
 check("Stop or another tap clears the reconnect a fallback started", client.contains("reconnect = nil")
       && client.contains("reconnectCheck?.cancel()"))
-check("a tap on another Mac ends the default opening", stream.contains("if !quick { endQuickOpen(); endDefaultLaunch() }"))
+check("a tap on another Mac ends the default opening", stream.contains("if !quick { endQuickOpen(); overrideDefaultLaunch() }"))
 check("a widget's link wins over the default", text(6, "iOSClient/StreamClient+QuickOpen.swift").contains("endDefaultLaunch(cancelDial: !connected)"))
 check("a pairing link wins over the default", remote.contains("endDefaultLaunch(cancelDial: !connected)"))
 check("the connect screen shows the banner with Stop", content.contains("DefaultOpeningBanner(opening: opening, stop: { client.stopDefaultLaunch() })"))
