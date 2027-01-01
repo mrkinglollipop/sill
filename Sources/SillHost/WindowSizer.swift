@@ -100,6 +100,9 @@ final class WindowSizer {
         func setSize(_ p: Placement, _ size: CGSize) -> WindowRestore.Write { ax.setSize(p, size) }
         func put(_ p: Placement, at frame: CGRect) -> Bool { ax.put(p, at: frame) }
         func name(_ p: Placement) -> String { ax.name(p) }
+        func windowIdentity(_ p: Placement) -> DesktopWindowLedger.WindowIdentity? {
+            DesktopWindowLedger.WindowIdentity(window: p.windowID, pid: WindowSizer.liveOwner(of: p.windowID) ?? p.pid)
+        }
         func leaveFullScreen(_ p: Placement) -> Bool {
             guard fullScreenWait > 0 else { return false }
             _ = WindowSizer.perform(.fullScreen, element: p.element)
@@ -484,6 +487,14 @@ final class WindowSizer {
     }
 
     /// The window server's current bounds (CG global, top-left origin — the same space AX uses).
+    /// The process that owns window `id` now, as the window server lists it (nil: no such window listed). A window number can
+    /// be reused by another process after a window closes; its owner tells the two apart.
+    nonisolated static func liveOwner(of id: CGWindowID) -> pid_t? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
+              let record = list.first else { return nil }
+        return record[kCGWindowOwnerPID as String] as? pid_t
+    }
+
     nonisolated static func liveBounds(of id: CGWindowID, owner: pid_t? = nil) -> CGRect? {
         guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
               let record = list.first,

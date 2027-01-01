@@ -193,3 +193,55 @@ multiplier applies to that pane's points, as Standard does today.
 - Not verified on real hardware: live display resize/fallback on the actual iPad, sharpness at Most Space, real
   Accessibility window moves (DesktopWindowLedger.refit is tested over the stand-in only), and the real screenless Mac's
   display creation/removal (only stand-in/loopback and the pure checks).
+
+### Independent review fixes (2027-01-01, second round)
+
+Merged `origin/foundation-upstream-fixes` first (`5b0aede2`). Fixes, all in Sources/SillHost:
+
+1. **Capture waits for the listed display and size** (StreamCoordinator): a headless resize or make now requests a
+   capture move (`headlessRequestCaptureMove`, `HeadlessCaptureTarget`); the old capture keeps streaming until
+   ScreenCaptureKit's catalog lists Sill's display ID at the new point size, then `select(.desktop)` runs. A resize
+   that lands on the same size as the stream restarts nothing (refusal keeps the old capture).
+2. **Old usable area read before the resize** (StreamCoordinator, DesktopWindowLedger): the windows snapshot and
+   `oldArea` are read before `driveInPlace`, and `DesktopWindowLedger.refit` receives that pre-resize area.
+3. **Under way cleared on lock/source change** (HeadlessFit, VirtualDesktopSize.Follow.interrupted, StreamCoordinator):
+   `interrupted` clears under way and leaves the wanted size pending after the spacing; lock and select hooks pump the
+   fit, and a resize finishing after a lock/source switch is interrupted rather than confirmed/refused.
+4. **Late landing noticed** (HeadlessFit.reconcile, StreamCoordinator): macOS's display-change message (and the fit's
+   look) compares the display's reading with the last confirmed size: a late landing at the wanted size is accepted and
+   confirmed; a wrong size or 1x is restored in place to the last confirmed size, never removing the display; a failed
+   restore records the size really present and leaves the target pending after the spacing (no restore loop, no
+   refusing the confirmed size).
+5. **One capture pixel limit from the real desktop** (HeadlessFit.captureLimit, StreamCoordinator): the cap source is
+   the device whose size was confirmed on Sill's display (not a new owner whose resize failed); `sillDesktopBudgetHold`
+   is applied in both the first capture path and `startDesktopAgain`.
+6. **Make retries kept and slowed** (HeadlessMakeRetry, StreamCoordinator): a second connection no longer resets/cancels
+   retries; pauses are 2, 5, 15, 30 s then 60 s repeatedly while the stand-in is in use, one make at a time
+   (`SILL_TEST_HEADLESS_RETRY` takes four fast pauses plus a fifth slow one). The picture stays on macOS's stand-in.
+7. **Window identity and closed windows** (DesktopWindowLedger, WindowSizer): ledger entries carry window number +
+   process (`WindowIdentity`), `WindowSizer.liveOwner` reads the window server's current owner so a reused window number
+   from another process does not inherit the closed window's place; closed windows are dropped from the book.
+
+Pure order-of-events checks in `Tests/checks/virtual-desktop/main.swift`: lock in the middle (`interrupted` clears
+under way and re-asks after spacing), late landing (`reconcile` confirms), refusal (stays, target not re-asked),
+phone takeover with failed resize keeps the iPad's capture limit, both devices in turn, retry sequence 2/5/15/30 then
+60 s without reset, and reused window numbers/by-process identity + closed-window drop. Loopback checks updated:
+`fit-refused` asserts no capture restart after the refusal line; `fitretry` has a second device connecting during a
+pending retry and checks the retries continue fast then slow.
+
+### Verification (Studio turns 2027-01-01, release build cached after first turn)
+
+- `swift build -c release --jobs 3`: **Build complete** (new source); old parent `5b0aede2` built from archived tree.
+- `Tests/checks/virtual-desktop/run.sh`: **160186 checks, 0 failed** (seed 560706631).
+- Loopback `Scripts/headless-check/live.py … fit fitretry` on the built host: **21 of 21 verdicts passed** (fit 9/9,
+  fit-refused 5/5, fitretry 7/7; fitrefused fallback 7.298 s had no later stream; fitretry had failures at
+  2.206/3.506/4.839/6.259/7.794/11.321 s with a second device connecting in the middle; the test ended at 13.8 s, product retries go on slowly).
+  One first-run failure was the harness counting the client's own disconnect at 13.0 s inside its "picture stayed"
+  window; the check was narrowed to before 12.9 s and rerun green.
+- Same new loopback checks against the parent `5b0aede2` build: fails exactly where expected — refused resize restarted
+  the capture (fallback 7.287 s, next stream 7.288 s), a second connection cancelled the pending retry (4 failures, not
+  6), and the fast/slow retry check failed for the same reason (18 of 21 after correcting the disconnect window; the
+  parent run itself showed 17 of 21 with that harness window bug).
+- Not tried on the Studio's live session: real ScreenCaptureKit listing of a resized display, real late mode changes,
+  and real Accessibility window moves need changing a display on the live desktop (Matthew's remote display), so they
+  remain for a test on a separate screenless Mac or a quiet Studio session before install.

@@ -705,6 +705,17 @@ package enum VirtualDesktopSize {
             if pending == size { pending = nil }
         }
 
+        /// A follow in place to `size` was interrupted before it landed (the Mac locked, another source came first):
+        /// it is no longer under way, and the size it was going to is wanted again, after the spacing.
+        mutating func interrupted(at now: Double) {
+            guard let going else { return }
+            self.going = nil
+            pending = going
+            cause = .device
+            since = now
+            lastChange = now
+        }
+
         /// The follow to `size` ended at `now`, done or fallen back (or left for the next make: `FollowStep.nextMake`); a
         /// newer size the space has meanwhile stays pending.
         mutating func took(_ size: Size, at now: Double) {

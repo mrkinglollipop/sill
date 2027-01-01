@@ -3566,6 +3566,7 @@ struct StandIn: DesktopWindowLedger.Access {
         var refuses = false             // it refuses to be moved
         var goes = true                 // it goes into full screen when asked
         var snap: CGFloat = 0           // the app moves itself this far right of where it was put (keeping itself on screen)
+        var pid: pid_t = 1              // the process that owns it (a reused window number has another process)
     }
     var wins: [Int: Win] = [:]
     var log: [String] = []
@@ -3587,6 +3588,10 @@ struct StandIn: DesktopWindowLedger.Access {
         return true
     }
     func name(_ w: Int) -> String { "window \(w)" }
+    func windowIdentity(_ w: Int) -> DesktopWindowLedger.WindowIdentity? {
+        guard let x = wins[w] else { return nil }
+        return DesktopWindowLedger.WindowIdentity(window: CGWindowID(w), pid: x.pid)
+    }
     mutating func leaveFullScreen(_ w: Int) -> Bool {
         log.append("leave \(w)")
         guard var x = wins[w], x.leaves else { return false }
@@ -3852,16 +3857,90 @@ for _ in 0..<2000 {
     }
 }
 check(headlessFitWrong == 0, "2,000 random runs: a connected owner keeps the display (\(headlessFitWrong) not)")
-// Tries at making Sill's display for a Mac with no screen after a failed make: after 2, 5, 15 and 30 s, then stop
-// until the next connection resets them. A test host can shorten the pauses (SILL_TEST_HEADLESS_RETRY).
+// Wanted, under way, confirmed: the order of events, each checked as it happens rather than only at the end.
+// 1. A lock (or another source) in the middle of a resize interrupts it: under way is cleared, the size stays wanted
+//    after the spacing, and the display stays at the confirmed size meanwhile.
+var midFit = HeadlessFit(display: phoneSize, owner: "iphone", at: -10)
+midFit.remember("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, at: 0)
+midFit.confirm(by: "iphone", matching: phoneSize)
+midFit.remember("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, at: 0)
+midFit.asked("ipad", connected: ["iphone", "ipad"], at: 0)
+check(midFit.due(now: 0) == .follow(padMore, .device), "the iPad asks: More Space wanted")
+midFit.started(padMore, by: "ipad")
+check(midFit.underWay == padMore && midFit.display == phoneSize && midFit.confirmedBy?.screen == proPhone,
+      "under way: the confirmed size and its device stay until it lands")
+midFit.interrupted(at: 0.1)
+check(midFit.underWay == nil && midFit.display == phoneSize && midFit.due(now: 0.5) == .wait(until: 1.1) && midFit.due(now: 1.1) == .follow(padMore, .device),
+      "lock in the middle: under way cleared, More Space wanted again after the spacing (\(String(describing: midFit.due(now: 0.5))))")
+midFit.started(padMore, by: "ipad")
+midFit.took(padMore, at: 1.3)
+check(midFit.display == padMore && midFit.underWay == nil && midFit.confirmedKey == "ipad", "the retry lands: confirmed with the iPad")
+// 2. A refusal stays at the size it had; a late landing at the wanted size is accepted and confirmed, never removed.
+var lateFit = HeadlessFit(display: phoneSize, owner: "iphone", at: -10)
+lateFit.remember("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, at: 0)
+lateFit.confirm(by: "iphone", matching: phoneSize)
+lateFit.remember("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, at: 0)
+lateFit.asked("ipad", connected: ["iphone", "ipad"], at: 0)
+lateFit.started(padMore, by: "ipad")
+lateFit.failed(to: padMore, actual: phoneSize, at: 0.5)
+check(lateFit.display == phoneSize && lateFit.underWay == nil && lateFit.refused.contains(VDS.id(padMore)) && lateFit.due(now: 2) == .nothing,
+      "refused: back at the confirmed size, More Space not asked again")
+check(lateFit.reconcile(actual: phoneSize, at: 2) == .none && lateFit.captureLimit(actual: phoneSize)?.screen == proPhone,
+      "after the refusal the desktop is still the iPhone's: its capture limit stays")
+check(lateFit.reconcile(actual: padMore, at: 2.5) == .confirmed(padMore) && lateFit.display == padMore
+      && lateFit.confirmedKey == "ipad" && !lateFit.refused.contains(VDS.id(padMore)) && lateFit.due(now: 3) == .nothing,
+      "late landing at the wanted size: accepted and confirmed, not removed or put back")
+check(lateFit.captureLimit(actual: padMore)?.factor == 1.25, "the capture limit follows the desktop that really landed (the iPad's)")
+// A wrong size or 1x is put back to the last confirmed size in place.
+var wrongFit = HeadlessFit(display: padMore, owner: "ipad", at: 0)
+wrongFit.remember("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, at: 0)
+wrongFit.confirm(by: "ipad", matching: padMore)
+let oneX = VDS.Size(widthPt: padMore.widthPt, heightPt: padMore.heightPt, scale: 1)
+check(wrongFit.reconcile(actual: oneX, at: 1) == .restore(from: oneX, to: padMore),
+      "a 1x landing is put right back to the confirmed size, in place")
+// 3. A phone taking over while its resize failed: the desktop is still the iPad's, so the cap stays the iPad's, not the
+//    phone's (no going past the iPad's pixels on the next capture attempt).
+var capFit = HeadlessFit(display: padMore, owner: "ipad", at: -10)
+capFit.remember("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, at: 0)
+capFit.confirm(by: "ipad", matching: padMore)
+capFit.remember("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, at: 0)
+capFit.asked("iphone", connected: ["ipad", "iphone"], at: 1)
+check(capFit.due(now: 1) == .follow(phoneSize, .device), "the phone takes over: its pixel-for-pixel size wanted")
+capFit.started(phoneSize, by: "iphone")
+capFit.failed(to: phoneSize, actual: padMore, at: 1.4)
+check(capFit.display == padMore && capFit.captureLimit(actual: padMore)?.screen == pad13Screen
+      && capFit.captureLimit(actual: padMore)?.factor == 1.25,
+      "its resize failed: the iPad's desktop and its capture limit stay, not the phone's")
+// 4. Both devices in turn: each follow lands in order, confirmed for the device it was for, and no bounce while an
+//    owner stays connected.
+var turnFit = HeadlessFit(display: size(1218, 800), owner: nil, at: -10)
+turnFit.viewport("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, connected: ["ipad"], at: 0)
+check(turnFit.owner == "ipad" && turnFit.due(now: 0) == .follow(padMore, .device), "the iPad first: More Space wanted")
+turnFit.started(padMore, by: "ipad"); turnFit.took(padMore, at: 0.4)
+turnFit.viewport("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, connected: ["ipad", "iphone"], at: 0.5)
+check(turnFit.owner == "ipad" && turnFit.due(now: 1) == .nothing, "the iPhone merely connects: nothing changes")
+turnFit.asked("iphone", connected: ["ipad", "iphone"], at: 1.4)
+check(turnFit.owner == "iphone" && turnFit.due(now: 1.4) == .follow(phoneSize, .device), "then the iPhone asks: phone size wanted")
+turnFit.started(phoneSize, by: "iphone"); turnFit.took(phoneSize, at: 1.8)
+turnFit.asked("ipad", connected: ["ipad", "iphone"], at: 2.8)
+check(turnFit.owner == "ipad" && turnFit.due(now: 2.8) == .follow(padMore, .device), "then the iPad asks again: iPad size wanted")
+turnFit.started(padMore, by: "ipad"); turnFit.took(padMore, at: 3.2)
+check(turnFit.display == padMore && turnFit.confirmedKey == "ipad" && turnFit.due(now: 4) == .nothing, "back in turn: the iPad's size, confirmed")
+// Tries at making Sill's display for a Mac with no screen after a failed make: after 2, 5, 15 and 30 s, then slowly,
+// about once a minute, while the stand-in is in use. A second device connecting does not reset or cancel them
+// (StreamCoordinator keeps the pending retry); a test host can shorten the pauses (SILL_TEST_HEADLESS_RETRY).
 var retry = HeadlessMakeRetry()
-check(retry.attempt == 0 && retry.next() == 2 && retry.next() == 5 && retry.next() == 15 && retry.next() == 30 && retry.next() == nil,
-      "a failed make's retries wait 2, 5, 15 then 30 s, and then stop until the next connection")
-retry.reset()
-check(retry.attempt == 0 && retry.next() == 2, "the next connection starts them over at 2 s")
+check(retry.attempt == 0 && retry.next() == 2 && retry.next() == 5 && retry.next() == 15 && retry.next() == 30
+      && retry.next() == 60 && retry.next() == 60 && retry.next() == 60,
+      "a failed make's retries wait 2, 5, 15, 30, then 60 s each while the stand-in is in use")
+var afterConnection = retry
+afterConnection.reset()
+check(afterConnection.attempt == 0 && afterConnection.next() == 2, "a reset starts them over at 2 s")
+check(retry.next() == 60, "without a reset the slow tries go on")
 var customRetry = HeadlessMakeRetry()
-check(customRetry.next(pauses: [0.2, 0.3]) == 0.2 && customRetry.next(pauses: [0.2, 0.3]) == 0.3 && customRetry.next(pauses: [0.2, 0.3]) == nil,
-      "a test host's own pauses in order, then none")
+check(customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 0.2 && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 0.3
+      && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 1.5 && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 1.5,
+      "a test host's own pauses in order, then its slow one")
 let stepsFails = VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-2"], on: true)
 check(stepsFails.knobs.makeFails == 2 && stepsFails.knobs.makeRefused == false
       && stepsFails.line?.contains("make-fails-2 (SILL_TEST_VD_STEPS)") == true,
@@ -3922,6 +4001,38 @@ _ = DWL.refit([(id: 7, w: 7, frame: wantBig)], from: bigArea, to: smallArea, on:
 check(rmac.wins[7]?.own == r(300, 700, 400, 300), "…and returns to its own place on the small display")
 check(DWL.refitLine(DWL.RefitCount(of: 2, moved: 0, kept: 2)) == "Headless display: no window needed moving." && DWL.refitLine(DWL.RefitCount()) == nil,
       "nothing needed moving; no windows: no line")
+// A reused window number: a closed window's place belongs to the window that was closed, not to another process's
+// window that took its number. Identity is the window number and process; a closed window is dropped from the book.
+var reuse = StandIn()
+reuse.wins[1] = StandIn.Win(own: r(100, 100, 500, 400), pid: 10)
+reuse.wins[9] = StandIn.Win(own: r(200, 200, 400, 300), pid: 30)
+var reuseBook = DWL.Book<Int>()
+_ = DWL.refit([(id: 1, w: 1, frame: r(100, 100, 500, 400)), (id: 9, w: 9, frame: r(200, 200, 400, 300))],
+              from: bigArea, to: smallArea, on: &reuse, into: &reuseBook)
+check(reuseBook.count == 2 && reuseBook.identity(for: 1)?.pid == 10, "two windows fitted, each with its process")
+reuse.wins[9] = StandIn.Win(own: nil, listed: false, pid: 30)
+let dropped = DWL.refit([(id: 1, w: 1, frame: reuse.wins[1]!.own!)], from: smallArea, to: bigArea, on: &reuse, into: &reuseBook)
+check(reuseBook.identity(for: 9) == nil && reuseBook.count == 1 && reuseBook.identity(for: 1)?.pid == 10,
+      "a closed window is dropped from the book (\(dropped))")
+// Window number 1 closed and reused by another process (pid 20), whose window was opened at r(50, 50, 400, 300) on
+// the large display: fitted like a new window, NOT given the closed window's place when the display goes small.
+reuse.wins[1] = StandIn.Win(own: r(50, 50, 400, 300), pid: 20)
+let reused = DWL.refit([(id: 1, w: 1, frame: r(50, 50, 400, 300))], from: bigArea, to: smallArea, on: &reuse, into: &reuseBook)
+let newPlace = DWL.place(r(50, 50, 400, 300), from: bigArea, to: smallArea)
+check(reused.moved == 1 && reused.kept == 0 && reuse.wins[1]?.own == newPlace && reuse.wins[1]?.own != r(100, 100, 500, 400)
+      && reuseBook.identity(for: 1)?.pid == 20,
+      "a reused window number gets the new window's place, not the closed window's (\(String(describing: reuse.wins[1]?.own)))")
+// Out and back: a reused number is not brought back to the closed window's place either.
+var backReuse = StandIn()
+backReuse.wins[4] = StandIn.Win(own: r(100, 100, 500, 400), pid: 40)
+var backReuseBook = DWL.Book<Int>()
+_ = DWL.moveOut(4, 4, area: bigArea, mainArea: r(0, 0, 1200, 800), on: &backReuse, into: &backReuseBook)
+backReuse.wins[4] = StandIn.Win(own: nil, listed: false, pid: 40)
+backReuse.wins[4] = StandIn.Win(own: r(10, 10, 300, 300), pid: 41)
+let backReused = DWL.bringBack(&backReuseBook, area: bigArea, on: &backReuse)
+check(backReused.closed == 1 && backReuse.wins[4]?.own == r(10, 10, 300, 300),
+      "back: another process's window with the reused number is left where it is, the old entry dropped (\(backReused))")
+
 // 3,000 random resizes: every window Sill fitted that the person has not touched goes back to its exact place when the
 // display has its old area again, and is never past the new display's top-left edge.
 var refitWrong = 0

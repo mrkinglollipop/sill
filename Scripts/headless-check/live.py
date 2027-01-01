@@ -68,7 +68,7 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 - hdr (Noah, 2026-12-25: "Why can't a Mac with no screen attached get HDR on the display"): Color on HDR, a device whose screen shows HDR: the
   display is said to be an HDR one and the Desktop is sent in 10 bits from its first stream; Color to SDR: today's picture, the display an ordinary one in place.
 - hdrlate: Color on SDR as the display is made, HDR chosen after: it becomes an HDR display in place, and the picture is 10-bit.
-- fitretry: a failed make of Sill's display on a Mac with no screen tries again after growing pauses while the picture stays on macOS's stand-in: fails twice then works (moves over only once the display exists), and always fails (one try and four retries, then a new connection tries again).
+- fitretry: a failed make of Sill's display on a Mac with no screen tries again after growing pauses while the picture stays on macOS's stand-in: fails twice then works (moves over only once the display exists), and always fails (one try, four fast retries then slowly about once a minute; a second device connecting does not cancel or reset them; one at a time; picture stays).
 - fit: Sill's only display on a Mac with no screen fits the device in use by lasting identity (iPhone, then iPad taking over More Space, an iPad turn, a reconnect and a merely connected iPhone changing nothing, Duo taking over and folding; one display, never removed). fit-refused: macOS will not take the new size: back at the size it had, calm, once, still streaming.
 Each host lives under 40 s and is killed at the end.
 
@@ -576,6 +576,9 @@ def run_fit(out):
             f"refused More Space: back at the iPhone's size, calm, once ({fallbacks})")
     verdict(len([l for t, l in h2.lines if "followed in place" in l and "not followed in place" not in l and "1720×1290" in l]) == 0,
             "never landed at the refused size")
+    falls = h2.all(r"not followed in place")
+    restarts = h2.all(STREAMING, after=falls[0] if falls else 0)
+    verdict(len(falls) == 1 and restarts == [], f"refused resize kept the working capture, no restart after it: fallback {falls}, later streams {restarts}")
     verdict(streaming_fps(h2) != [], f"the picture kept streaming after the refusal: {streaming_fps(h2)}")
 
 
@@ -588,7 +591,7 @@ def run_fit_retry(out):
     # Two makes fail, the third works: the picture stays on macOS's stand-in until the display exists, then moves over.
     d, l = files(out, "fitretry-two", STANDIN, "0")
     h = Host(out, "fitretry-two", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l,
-                                   "SILL_TEST_VD_STEPS": "make-fails-2", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5"})
+                                   "SILL_TEST_VD_STEPS": "make-fails-2", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5,1.0"})
     c = client(h, out, "fitretry-two-c", 8, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
     c.join(); h.at(10.0); h.stop()
     fails = h.all(FAILED)
@@ -596,26 +599,29 @@ def run_fit_retry(out):
     streams = h.all(STREAMING)
     verdict(len(fails) == 2, f"two makes failed, then it worked: {fails}")
     verdict(len(created) == 1 and not h.all(REMOVED), f"one display made, never removed: created {created}, removed {h.all(REMOVED)}")
-    verdict(len(streams) >= 2 and streams[0] < created[0] < max(streams),
+    verdict(len(streams) >= 2 and streams[0] < created[0] and len([s for s in streams if s >= created[0]]) >= 1,
             f"the picture stayed on the stand-in and moved over only once the display existed: streams {streams}, created {created}")
-    # Always failing: one initial try and four retries over the pauses, then stop; the picture stays throughout; a new
-    # connection starts the tries again.
+    # Always failing: one initial try, four fast retries, then slowly (about once a minute in use). A second device
+    # connecting in the middle of a retry does not cancel it or start over: the tries go on, one at a time, and the
+    # picture stays on the stand-in throughout.
     d2, l2 = files(out, "fitretry-always", STANDIN, "0")
     h2 = Host(out, "fitretry-always", {"SILL_TEST_HEADLESS": d2, "SILL_TEST_LOCKED_FILE": l2,
-                                       "SILL_TEST_VD_STEPS": "make-refused", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5"})
-    c1 = client(h2, out, "fitretry-always-c1", 8, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
-    c1.join(); h2.at(9.5)
-    first_fails = h2.all(FAILED)
-    verdict(len(first_fails) == 5, f"one try and four retries, then stop: {first_fails}")
+                                       "SILL_TEST_VD_STEPS": "make-refused", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5,2.5"})
+    c1 = client(h2, out, "fitretry-always-c1", 12.0, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    deadline = time.time() + 6
+    while len(h2.all(FAILED)) < 4 and time.time() < deadline:
+        time.sleep(0.01)
+    c2 = client(h2, out, "fitretry-always-c2", 0.6, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)"], start=0.0)
+    c1.join(); c2.join(); h2.at(13.8); h2.stop()
+    fails2 = h2.all(FAILED)
+    verdict(len(fails2) >= 6, f"the second device connecting did not cancel or reset the retries: failures {fails2}")
+    verdict(len(fails2) > 5 and fails2[4] - fails2[3] >= 0.8 and fails2[5] - fails2[4] >= 2.5
+            and fails2[5] - fails2[4] > fails2[4] - fails2[3] + 0.8,
+            f"fast pauses then the slow one, one at a time: {fails2}")
     verdict(not h2.all(CREATED) and not h2.all(REMOVED), f"never made, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
     streams2 = h2.all(STREAMING)
-    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing", before=8.9) == [],
+    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing", before=12.9) == [],
             f"the picture stayed on the stand-in: streams {streams2}")
-    c2 = client(h2, out, "fitretry-always-c2", 4, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=10.0)
-    c2.join(); h2.at(15.0); h2.stop()
-    after = h2.all(FAILED)
-    verdict(len(after) > len(first_fails) and not h2.all(CREATED) and h2.all(STREAMING),
-            f"a new connection tried again (failures {len(first_fails)} then {len(after)}), the picture still up")
 
 
 def run_nosize(out):
