@@ -94,6 +94,18 @@ final class EdgeUITests: XCTestCase {
         XCTAssertNil(tabIfAny(app), "the Edge tab is still on the screen when it should be gone", file: file, line: line)
     }
 
+    /// The application root's coordinates synthesize events on display 0 on the Duo, even when
+    /// the active screen's controls are on another display. Anchor to the live probe on that screen.
+    private func tapScreen(_ app: XCUIApplication, x: CGFloat, y: CGFloat) {
+        let screen = app.frame
+        let anchor = probeElement(app)
+        let origin = anchor.frame.origin
+        anchor.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: screen.minX + screen.width * x - origin.x,
+                                 dy: screen.minY + screen.height * y - origin.y))
+            .tap()
+    }
+
     private func assertPictureUnchanged(_ app: XCUIApplication, _ before: String, _ what: String,
                                         file: StaticString = #filePath, line: UInt = #line) {
         let now = probe(app)["picture"] ?? ""
@@ -173,7 +185,9 @@ final class EdgeUITests: XCTestCase {
         waitProbe(app, "drawer", "1")
         assertTabGone(app)
         assertPictureUnchanged(app, p0, "tapping Apps")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        // The drawer starts 22 pt from the leading edge. Use that narrow strip rather than
+        // the cover display's trailing camera column, which iOS can keep out of touch routing.
+        tapScreen(app, x: 0.01, y: 0.5)
         waitProbe(app, "drawer", "0")
         waitForTab(app)
         assertPictureUnchanged(app, p0, "tapping the drawer's dim")
@@ -220,13 +234,13 @@ final class EdgeUITests: XCTestCase {
         // The area beside the menu: the shield puts the menu away and nothing reaches the picture.
         tab(app).tap()
         waitProbe(app, "menu", "1")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.15)).tap()
+        tapScreen(app, x: 0.15, y: 0.15)
         waitProbe(app, "menu", "0")
         waitForTab(app)
         assertPictureUnchanged(app, p0, "tapping beside the menu")
 
         // Control: the picture still gets touches of its own (the probe counts them).
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        tapScreen(app, x: 0.5, y: 0.35)
         let next = (Int(p0) ?? 0) + 1
         waitProbe(app, "picture", String(next), timeout: 5, "the picture did not get its own touch")
     }
@@ -267,7 +281,7 @@ final class EdgeUITests: XCTestCase {
         waitProbe(app, "menu", "0")
         waitProbe(app, "drawer", "1")
         assertPictureUnchanged(app, p0, "tapping Apps after rotating")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        tapScreen(app, x: 0.01, y: 0.5)
         waitProbe(app, "drawer", "0")
         waitForTab(app)
         assertPictureUnchanged(app, p0, "closing the drawer after rotating")
