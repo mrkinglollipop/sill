@@ -283,3 +283,12 @@ back allowed a fresh operation on the replacement display.
 The focused pure checks passed: virtual-desktop **160,019** (seed `446601315`), viewport-bounds **115**,
 compatibility **597**, settings-menus **691**, settings-favorites **1,013**. Repo rules **25/25**. The whole pure
 suite was not run. All host checks were synthetic; no display, permission, or setting of the live Studio was changed.
+
+**Baseline `66615b18`, same Studio test setup.** The two added pure reproductions both failed there
+(160,361 checks, seed `305169689`): an interruption queued the older phone target over a newer iPad
+choice, and an externally selected 2× mode was restored over. The baseline host built and passed
+**22 of 40** `fitorder` verdicts, versus **40 of 40** at `7f4c2111`. It started a capture before the
+resize finished on a fresh Desktop ask, restarted six times over three quick device switches, did not
+attempt another resize after replacing the off-console display, and did not have the bounded rollback.
+The baseline does not implement the synthetic listing hook: the comparisons report its bypass and
+observed early restarts, not a claim that real ScreenCaptureKit was stalled on that build.
