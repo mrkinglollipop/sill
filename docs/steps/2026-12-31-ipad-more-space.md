@@ -271,3 +271,15 @@ and later restoring the probe's wide window without Sill moving it; it did not t
 The upstream window-move ledger still handles its distinct job when a separate Virtual Desktop goes away, using
 its retained Accessibility window handles. Reachability, full-screen Spaces and placement when changing back must be checked
 on a different screenless Mac before deployment; the live Studio was not touched.
+
+**Checked on 2027-01-01.** The Mac release `SillHost` built at `7f4c2111`; synthetic `fit fitretry fitorder` ran on
+loopback with software encoding and no ScreenCaptureKit reads: **61 of 61 verdicts passed**. The last picture stayed live
+through the listing withheld for over 10 seconds; when the catalog never listed the mode, the display was back at
+589×1189 @2× after the one timeout without restarting that capture. Quick takeover discarded an older listed shape;
+picking nothing or disconnecting did not let a late listing start a capture. The lock/unlock cases covered both a late
+listing and one that was still unlisted on return. Going off console during an outstanding mode operation and coming
+back allowed a fresh operation on the replacement display.
+
+The focused pure checks passed: virtual-desktop **160,019** (seed `446601315`), viewport-bounds **115**,
+compatibility **597**, settings-menus **691**, settings-favorites **1,013**. Repo rules **25/25**. The whole pure
+suite was not run. All host checks were synthetic; no display, permission, or setting of the live Studio was changed.
