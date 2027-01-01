@@ -16,6 +16,7 @@ protocol AudioSource: AnyObject {
     func stop() async
     /// Sill is quitting: hand the running stream to the leftover owner to stop before the process ends.
     func stopAtQuit()
+    func cancelStart()
 }
 
 /// A source's own failure, in its own words (the test tone's refused start); any other error is the system's
@@ -25,12 +26,11 @@ protocol AudioSourceFailure: Error, CustomStringConvertible {}
 extension AudioSource {
     /// Sill is quitting: a real capture hands its running stream to the leftover owner to stop before the process ends.
     func stopAtQuit() {}
+    func cancelStart() {}
 }
 
-/// How a source asks macOS for its start, waited for `answer` at most: `AnswerWithin.NoAnswer` when nothing came by then,
-/// which leaves the sound off (`AudioNoAnswer`). An answer after that is said in the log, as a picture start's is: its
-/// result goes to `stopLate` so the capture stops that stream and keeps it until macOS confirms the stop
-/// (`CaptureLeftovers`); never left running. `late` hears it and how many seconds late it was.
+/// The sound's existing wait budget. Real captures use CaptureLeftoverOwner; the synthetic tone
+/// uses this callback wait when the test host simulates an unanswered or delayed start.
 enum AudioStart {
     static let answer: TimeInterval = 2
 
@@ -202,6 +202,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         retryTask?.cancel()   // armed again once this call is decided (`run`), if the source is still down
         retryTask = nil
         requested = Request(key: key, reason: reason, make: make)
+        if phase == .starting, current != key { source?.cancelStart() }
         wanted = key
         if key == .none { status = nil }
         if worker == nil { worker = Task { @MainActor in await self.run() } }
@@ -318,6 +319,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         // One transition at a time (`run`): nothing else starts or stops a source while this one is made
         // and started. A request that comes meanwhile is decided once this start is done.
         let made = await make(key)
+        guard wanted == key else { phase = .ended; return }
         guard case .source(let s, let line) = made else {
             if case .failed(let why) = made { failed(key, why) }
             return
@@ -341,6 +343,11 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
             try await s.start()
         } catch {
             guard g == generation else { return }
+            if error is CancellationError {
+                phase = .ended
+                await stopSource()
+                return
+            }
             failed(key, Self.describe(error), answered: !(error is AnswerWithin.NoAnswer))
             await stopSource()   // a new generation: what the source still delivers is inert
             return

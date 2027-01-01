@@ -29,6 +29,8 @@ struct CaptureStart<Stream: AnyObject> {
     /// The start that has not been committed: its stream, how to fail the wait for it, and its stop, if one came.
     private var pending: (stream: Stream, fail: (Error) -> Void, stopped: Error?)?
 
+    var isStarting: Bool { pending != nil }
+
     /// `stream` is about to be asked to start.
     mutating func began(_ stream: Stream, fail: @escaping (Error) -> Void) {
         current = stream

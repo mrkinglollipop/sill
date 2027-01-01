@@ -9,5 +9,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "${@:2}"; exit; fi
 rm -f "$out/check"
-swiftc -O Sources/SillHost/CaptureRestart.swift Sources/SillHost/AnswerWithin.swift Sources/SillHost/CaptureStart.swift Sources/SillHost/CaptureLeftovers.swift "$here/main.swift" -o "$out/check"
+# The fixture supplies only the external I/O; compile the real owner and its queues.
+sed '/^import ScreenCaptureKit$/d' Sources/SillHost/CaptureLeftoverOwner.swift > "$out/OwnerUnderTest.swift"
+swiftc -O "$out/OwnerUnderTest.swift" "$here/owner-fixtures.swift" Sources/SillHost/CaptureRestart.swift Sources/SillHost/AnswerWithin.swift Sources/SillHost/CaptureStart.swift Sources/SillHost/CaptureLeftovers.swift "$here/main.swift" -o "$out/check"
 "$out/check"

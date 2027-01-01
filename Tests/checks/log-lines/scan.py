@@ -26,8 +26,8 @@ for name, call, what in (("askStart", "startCapture", "again ? .restart : .start
     order = [body[0].find(s) for s in ("CaptureAsks.shared.ask(CaptureAsk(what: " + what + ", of: of))", call + " { error in",
                                        "CaptureAsks.shared.answered(ask, error)", "answer(error)")] if body else [-1]
     check(-1 not in order and order == sorted(order), f"{name}: the ask's line, the ask, the answer's line, then the answer")
-check(len(re.findall(r"\.askStart\(", at("WindowCapture.swift"))) == 1, "the picture's start goes through askStart")
-check(len(re.findall(r"\.askStart\(", at("AudioCapture.swift"))) == 1, "the sound's start goes through askStart")
+check(len(re.findall(r"\.askStart\(", at(OWNER))) == 1 and "owner.start(stream, output: self, lane: .picture" in at("WindowCapture.swift"), "the picture's start goes through askStart")
+check("owner.start(stream, output: self, lane: .audio" in at("AudioCapture.swift"), "the sound's start goes through askStart")
 check(len(re.findall(r"\.askStop\(", at("WindowCapture.swift"))) == 0
       and len(re.findall(r"\.askStop\(", at("AudioCapture.swift"))) == 0
       and len(re.findall(r"\.askStop\(", at(OWNER))) == 1,

@@ -1,0 +1,46 @@
+"""ScreenCaptureKit and coordinator glue that cannot run in the pure timing test."""
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+overrides = dict(a.split("=", 1) for a in sys.argv[2:])
+
+def read(name):
+    path = "Sources/SillHost/" + name + ".swift"
+    return pathlib.Path(overrides.get(path, root / path)).read_text()
+
+window, audio, owner, coordinator = map(read, ("WindowCapture", "AudioCapture", "CaptureLeftoverOwner", "StreamCoordinator"))
+
+def body(text, name):
+    match = re.search(r"func " + name + r"\(.*?\n    }", text, re.S)
+    return match[0] if match else ""
+
+checks = [
+    ("A 7 s answer is within the original picture wait", "static let startAnswer: TimeInterval = 10" in window),
+    ("A replacement can never adopt a past capture or its filter", "owner.claim" not in window and "struct CaptureStartKey" not in owner),
+    ("A different pick cancels the current start before the queued pick runs", "capture.cancelPendingStart()" in body(coordinator, "handlePick")),
+    ("A lock cancels the current start even during a switch", "capture.cancelPendingStart()" in body(coordinator, "lockChanged")),
+    ("The last disconnect cancels a pending capture", "self.capture.cancelPendingStart()" in coordinator),
+    ("Screen and sound samples reach the owner, even for an abandoned stream",
+     all("owner.sampled(stream)" in body(text, "stream") for text in (window, audio))),
+    ("A pending or abandoned capture is never used again after quit begins",
+     all("beginQuit(" in body(coordinator, name) for name in ("shutdownForExit", "releaseKeysForExit"))),
+    ("No caller of the owner waits on macOS's stop call", "stopQueue.async" in owner),
+    ("A still screen's first picture waits for commit, and can go out without another sample",
+     "pendingFrame = (pixelBuffer, pts)" in window and "queue.async { [weak self] in self?.flushPendingFrame" in window
+     and 0 <= coordinator.find("active = source", coordinator.find("try capture.commit()"))
+     < coordinator.find("capture.publishFrames()")),
+    ("The host can recover without needing the device to try again",
+     "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "retryPictureWhenReady")
+     and "await self.select(source" in body(coordinator, "retryPictureWhenReady")),
+    ("Quit closes admission even when the app needs to leave full screen first",
+     "beginQuit()" in body(coordinator, "quitBegins")),
+    ("The owner retains its sample/delegate receiver across abandonment",
+     all("owner.start(stream, output: self" in text for text in (window, audio))
+     and "let output: AnyObject" in owner and "Entry(of: of, stream: stream, output: output" in owner),
+]
+failed = [name for name, ok in checks if not ok]
+for name, ok in checks:
+    print(("ok: " if ok else "FAIL: ") + name)
+sys.exit(bool(failed))

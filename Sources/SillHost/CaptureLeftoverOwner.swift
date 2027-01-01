@@ -1,82 +1,73 @@
-import Darwin
 import Foundation
 import ScreenCaptureKit
-import StreamProtocol
 
-/// What a picture start is for: a new start for the same key may wait a little for a previous unanswered start still
-/// wanted and use it instead of stopping it and asking macOS for another.
-struct CaptureStartKey: Equatable {
-    let source: StreamSource
-    let of: CaptureAsk.Of
-    let width: Int
-    let height: Int
-    let fps: Int
-    let displayHz: Double?
-    let sillsDisplay: Bool
-    let showsCursor: Bool
-    let sourceRect: CGRect?
-    let hdr: HDRChoice
-}
-
-/// Holds a late start answer until the stream has a number in the leftover owner: the wait can run out just before the
-/// timeout path hands the stream over.
-final class PendingLateStartAnswer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var id: Int?
-    private var pending: Result<Void, Error>?
-    private let deliver: (Int, Error?) -> Void
-
-    init(deliver: @escaping (Int, Error?) -> Void) {
-        self.deliver = deliver
-    }
-
-    /// macOS answered the start: deliver it now, or as soon as `attach` gives the stream its number.
-    func answer(_ result: Result<Void, Error>) {
-        var id: Int?
-        lock.lock()
-        id = self.id
-        if id == nil { pending = result }
-        lock.unlock()
-        if let id { deliver(id, Self.error(result)) }
-    }
-
-    func attach(_ id: Int) {
-        var result: Result<Void, Error>?
-        lock.lock()
-        self.id = id
-        result = pending
-        pending = nil
-        lock.unlock()
-        if let result { deliver(id, Self.error(result)) }
-    }
-
-    private static func error(_ result: Result<Void, Error>) -> Error? {
-        if case .failure(let error) = result { return error }
-        return nil
-    }
-}
-
-/// One owner for every ScreenCaptureKit stream Sill gives up on, picture and sound: it holds each stream until macOS
-/// confirms the stop or says it wasn't running (SCStreamErrorDomain −3808), retries with growing pauses
-/// (CaptureLeftovers), and writes what happened with how many are still open to Sill's log alone (the CLI's stdout stays
-/// as it was). A still-wanted start answers within CaptureLeftovers.lateGrace: the new start uses it rather than
-/// stopping it. A new start never waits for streams being stopped. At Sill's quit every held stream is stopped, waiting
-/// at most the caller's limit, and the count left is said.
+/// One owner from the first ask to the last confirmation. Start and stop invocations run outside the
+/// coordinator and ledger locks; a blocked ScreenCaptureKit call does not hold up a pick or quit.
 final class CaptureLeftoverOwner: @unchecked Sendable {
     static let shared = CaptureLeftoverOwner()
+    typealias Book = CaptureLeftovers<SCStream>
 
-    enum Claimed {
-        case none
-        case used(SCStream)
-        case failed(Error)
+    final class Start: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<Void, Error>?
+        private var continuation: CheckedContinuation<Void, Error>?
+        let deadline: DispatchTime
+        let timeout: AnswerWithin.NoAnswer
+        let late: ((TimeInterval) -> Void)?
+
+        init(seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)?) {
+            deadline = .now() + seconds
+            timeout = AnswerWithin.NoAnswer(what: what, seconds: seconds)
+            self.late = late
+        }
+
+        func answer(_ result: Result<Void, Error>) {
+            let c = lock.withLock {
+                self.result = result
+                defer { continuation = nil }
+                return continuation
+            }
+            c?.resume(with: result)
+        }
+
+        func wait() async throws {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let early = lock.withLock {
+                    if result == nil { continuation = c }
+                    return result
+                }
+                if let early { c.resume(with: early) }
+            }
+        }
     }
 
-    private typealias Book = CaptureLeftovers<SCStream, CaptureStartKey>
+    private struct Entry {
+        let of: CaptureAsk.Of
+        let stream: SCStream
+        // Keep the output/delegate alive after the caller releases it. A sample or a delegate
+        // stop may be the only evidence macOS sends, especially for an abandoned audio start.
+        let output: AnyObject
+        let start: Start
+        var waiting = true
+        var timedOut = false
+        var reportedLate = false
+    }
+
+    private struct Work {
+        var lines: [String] = []
+        var reply: (Start, Result<Void, Error>)?
+        var stop: (Book.Ask, CaptureAsk.Of)?
+        var released: Entry?
+    }
+
     private let lock = NSLock()
     private var book = Book()
-    private var ofs: [Int: CaptureAsk.Of] = [:]
-    private var waiters: [Int: CheckedContinuation<Claimed, Never>] = [:]
+    private var entries: [Int: Entry] = [:]
+    private var stopInvocations: Set<Int> = []
     private var wakeAt: Double?
+    private var quitDeadline: DispatchTime?
+    private let startQueue = DispatchQueue(label: "sill.capture.start", qos: .userInitiated, attributes: .concurrent)
+    private let stopQueue = DispatchQueue(label: "sill.capture.stop", qos: .userInitiated, attributes: .concurrent)
     private let write: (String) -> Void
 
     init(write: @escaping (String) -> Void = { HostLog.shared.append($0) }) {
@@ -85,205 +76,200 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    /// Streams Sill still holds: unanswered starts and stops not yet confirmed.
-    var openCount: Int { lock.withLock { book.open } }
+    func canStartPicture() -> Bool { lock.withLock { book.canStart(.picture, at: Self.now) } }
 
-    /// Say when a new start is made while old streams are still open.
-    func starting(tag: String) {
-        let lines = lock.withLock { book.starting(tag) }
-        lines.forEach(write)
-    }
-
-    /// Sill stopped waiting for `stream`'s start: keep it until macOS answers, and stop it then. Returns the stream's
-    /// number for `startAnswered`.
-    @discardableResult
-    func keepAwaitingStart(_ stream: SCStream, of: CaptureAsk.Of, key: CaptureStartKey?, tag: String) -> Int {
-        let now = Self.now
-        let (id, lines): (Int, [String]) = lock.withLock {
-            let (id, lines) = book.keepAwaitingStart(stream, key: key, tag: tag, at: now)
-            ofs[id] = of
-            return (id, lines)
+    func start(_ stream: SCStream, output: AnyObject, lane: Book.Lane, of: CaptureAsk.Of, again: Bool,
+               seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil) throws -> Start {
+        let start = Start(seconds: seconds, what: what, late: late)
+        let admitted = try lock.withLock {
+            guard !book.quitting else { throw CancellationError() }
+            guard let admitted = book.admit(stream, lane: lane, at: Self.now) else { throw Book.Deferred() }
+            entries[admitted.id] = Entry(of: of, stream: stream, output: output, start: start)
+            return admitted
         }
-        lines.forEach(write)
-        return id
-    }
-
-    /// `stream` ran and Sill is letting go of it: keep it and ask macOS to stop it now, without waiting for the answer.
-    func keepStopping(_ stream: SCStream, of: CaptureAsk.Of, tag: String) {
-        let now = Self.now
-        let (lines, ask): ([String], Book.Ask) = lock.withLock {
-            let (lines, ask) = book.keepStopping(stream, tag: tag, at: now)
-            ofs[ask.id] = of
-            return (lines, ask)
+        let id = admitted.id
+        admitted.lines.forEach(write)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: start.deadline) { [weak self] in
+            self?.timedOutStart(id)
         }
-        lines.forEach(write)
-        send(ask, of: of)
+        startQueue.async { [self] in
+            guard lock.withLock({ DispatchTime.now() < start.deadline && book.issue(id) }) else { return }
+            stream.askStart(of, again: again) { [weak self] error in self?.startAnswered(id, error: error) }
+        }
+        return start
     }
 
-    /// A new picture start for `key`: if an unanswered start for it is still within its grace, wait for that answer
-    /// (at most the grace) instead of asking macOS for another start.
-    func claim(_ key: CaptureStartKey) async -> Claimed {
-        await withCheckedContinuation { (cont: CheckedContinuation<Claimed, Never>) in
-            let now = Self.now
-            var wait: (id: Int, seconds: TimeInterval)?
-            let waitNow: Bool = lock.withLock {
-                switch book.claim(key, at: now) {
-                case .none:
-                    return false
-                case .wait(let id, let seconds):
-                    waiters[id] = cont
-                    wait = (id, seconds)
-                    return true
+    func abandon(_ stream: SCStream) {
+        perform(lock.withLock {
+            guard let id = book.id(of: stream) else { return Work() }
+            return work(book.abandon(id, error: CancellationError(), at: Self.now), id: id)
+        })
+    }
+
+    /// Sample output and recording evidence are separate: an abandoned stream can prove it needs
+    /// stopping, but its sample is never delivered to the current encoder.
+    func sampled(_ stream: SCStream) -> Bool {
+        let (accepted, actions): (Bool, [Work]) = lock.withLock {
+            guard let id = book.id(of: stream) else { return (false, []) }
+            if let entry = entries[id], entry.waiting, DispatchTime.now() >= entry.start.deadline {
+                let expired = work(book.abandon(id, error: entry.start.timeout, at: Self.now), id: id)
+                return (false, [expired, work(book.sampled(id), id: id)])
+            }
+            return (book.acceptsSamples(stream), [work(book.sampled(id), id: id)])
+        }
+        actions.forEach(perform)
+        return accepted
+    }
+
+    func stopped(_ stream: SCStream, error: Error) {
+        perform(lock.withLock {
+            guard let id = book.id(of: stream) else { return Work() }
+            return work(book.stopped(id, error: error, at: Self.now), id: id)
+        })
+    }
+
+    private func timedOutStart(_ id: Int) {
+        perform(lock.withLock {
+            guard let entry = entries[id], entry.waiting else { return Work() }
+            return work(book.abandon(id, error: entry.start.timeout, at: Self.now), id: id)
+        })
+    }
+
+    private func startAnswered(_ id: Int, error: Error?) {
+        var late: ((TimeInterval) -> Void)?
+        var behind: TimeInterval = 0
+        let actions: [Work] = lock.withLock {
+            guard let entry = entries[id] else { return [] }
+            let now = DispatchTime.now()
+            var actions: [Work] = []
+            // A busy host may not schedule its timer until after the reply. The monotonic deadline,
+            // not the timer's position in a queue, decides what counts as late.
+            if now >= entry.start.deadline {
+                if entry.waiting {
+                    actions.append(work(book.abandon(id, error: entry.start.timeout, at: Self.now), id: id))
+                }
+                if entries[id]?.timedOut == true, entries[id]?.reportedLate == false {
+                    entries[id]?.reportedLate = true
+                    late = entry.start.late
+                    behind = Double(now.uptimeNanoseconds - entry.start.deadline.uptimeNanoseconds) / 1_000_000_000
                 }
             }
-            guard waitNow, let wait = wait else {
-                cont.resume(returning: Claimed.none)
-                return
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + max(0, wait.seconds)) { [weak self] in
-                self?.claimTimedOut(wait.id)
-            }
+            actions.append(work(book.startAnswered(id, error: error, at: Self.now), id: id))
+            return actions
         }
+        actions.forEach(perform)
+        late?(behind)
     }
 
-    /// macOS answered the start of stream `id` after Sill stopped waiting for it.
-    func startAnswered(_ id: Int, error: Error?) {
-        let now = Self.now
-        var ask: Book.Ask?
-        var of: CaptureAsk.Of?
-        var waiter: CheckedContinuation<Claimed, Never>?
-        var resumed: Claimed?
-        let lines: [String] = lock.withLock {
-            let (answer, lines) = book.startAnswered(id, error: error, at: now)
-            switch answer {
-            case .used(let stream):
-                waiter = waiters.removeValue(forKey: id)
-                resumed = Claimed.used(stream)
-            case .failed(let error):
-                waiter = waiters.removeValue(forKey: id)
-                resumed = Claimed.failed(error)
-            case .stopNow(let a):
-                ask = a
-                of = ofs[id]
-            case .dropped:
-                break
+    /// Under the ledger lock, take the effects and their metadata before another callback can
+    /// change the entry. Apply them outside the lock.
+    private func work(_ update: Book.Update, id: Int) -> Work {
+        var action = Work(lines: update.lines)
+        if let entry = entries[id] {
+            if let result = update.result, entry.waiting {
+                action.reply = (entry.start, result)
+                entries[id]?.waiting = false
+                if case .failure(let error) = result, error is AnswerWithin.NoAnswer {
+                    entries[id]?.timedOut = true
+                }
             }
-            if !book.holds(id) {
-                ofs[id] = nil
-                waiters[id] = nil
-            }
-            return lines
+            if let ask = update.ask { action.stop = (ask, entry.of) }
         }
-        lines.forEach(write)
-        if let ask, let of { send(ask, of: of) }
-        if let waiter, let resumed { waiter.resume(returning: resumed) }
+        if !book.holds(id) { action.released = entries.removeValue(forKey: id) }
+        return action
     }
 
-    private func claimTimedOut(_ id: Int) {
-        let now = Self.now
-        var waiter: CheckedContinuation<Claimed, Never>?
-        let lines: [String] = lock.withLock {
-            let lines = book.claimTimedOut(id, at: now)
-            waiter = waiters.removeValue(forKey: id)
-            return lines
-        }
-        lines.forEach(write)
-        waiter?.resume(returning: .none)
+    private func perform(_ work: Work) {
+        work.lines.forEach(write)
+        if let (ask, of) = work.stop { send(ask, of: of) }
+        if let (start, result) = work.reply { start.answer(result) }
+        withExtendedLifetime(work.released) {}   // do not release the stream or its delegate under the owner lock
     }
 
     private func answered(_ id: Int, attempt: Int, error: Error?) {
-        let now = Self.now
-        let lines: [String] = lock.withLock {
-            let lines = book.answered(id, attempt: attempt, error: error, at: now)
-            if !book.holds(id) { ofs[id] = nil }
-            return lines
-        }
-        lines.forEach(write)
+        perform(lock.withLock { work(Book.Update(lines: book.answered(id, attempt: attempt, error: error, at: Self.now)), id: id) })
         scheduleNext()
     }
 
     private func timedOut(_ id: Int, attempt: Int) {
-        let now = Self.now
-        let lines: [String] = lock.withLock { book.timedOut(id, attempt: attempt, at: now) }
-        lines.forEach(write)
+        perform(lock.withLock { work(Book.Update(lines: book.timedOut(id, attempt: attempt, at: Self.now)), id: id) })
         scheduleNext()
     }
 
     private func send(_ ask: Book.Ask, of: CaptureAsk.Of) {
         let id = ask.id, attempt = ask.attempt
-        ask.stream.askStop(of) { [weak self] error in
-            self?.answered(id, attempt: attempt, error: error)
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + Book.stopAnswer) { [weak self] in
-            self?.timedOut(id, attempt: attempt)
+        stopQueue.async { [self] in
+            let (stillHeld, invoke) = lock.withLock {
+                guard book.holds(id), quitDeadline.map({ DispatchTime.now() < $0 }) != false else { return (false, false) }
+                return (true, stopInvocations.insert(id).inserted)
+            }
+            guard stillHeld else { return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + Book.stopAnswer) { [weak self] in
+                self?.timedOut(id, attempt: attempt)
+            }
+            // Retry a missing completion, but never pile blocked invocations onto the same stream.
+            guard invoke else { return }
+            defer { _ = lock.withLock { stopInvocations.remove(id) } }
+            ask.stream.askStop(of) { [weak self] error in
+                self?.answered(id, attempt: attempt, error: error)
+            }
         }
     }
 
     private func scheduleNext() {
         let now = Self.now
         let due: Double? = lock.withLock {
-            guard let next = book.nextDue else {
-                wakeAt = nil
-                return nil
-            }
+            guard let next = book.nextDue else { wakeAt = nil; return nil }
             if let wakeAt, wakeAt <= next { return nil }
             wakeAt = next
             return next
         }
         guard let due else { return }
-        DispatchQueue.global().asyncAfter(deadline: .now() + max(0, due - now)) { [weak self] in
-            self?.wake()
-        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + max(0, due - now)) { [weak self] in self?.wake() }
     }
 
     private func wake() {
-        let now = Self.now
-        let work: [(Book.Ask, CaptureAsk.Of)] = lock.withLock {
+        let actions: [Work] = lock.withLock {
             wakeAt = nil
-            return book.due(at: now).compactMap { ask in
-                guard let of = ofs[ask.id] else { return nil }
-                return (ask, of)
-            }
+            return book.due(at: Self.now).map { work(Book.Update(ask: $0), id: $0.id) }
         }
-        for (ask, of) in work { send(ask, of: of) }
+        actions.forEach(perform)
         scheduleNext()
     }
 
-    /// Sill is quitting: ask a stop for every held stream and wait at most `seconds` for macOS to confirm; write how
-    /// many were still open. Returns that number.
-    @discardableResult
-    func stopAllForQuit(within seconds: TimeInterval) -> Int {
-        let now = Self.now
-        let (lines, work, abandoned): ([String], [(Book.Ask, CaptureAsk.Of)], [CheckedContinuation<Claimed, Never>]) = lock.withLock {
-            let (lines, asks) = book.beginQuit(tag: "Capture", at: now)
+    /// Seal admission when Quit is requested, even if the app needs time to leave full screen.
+    /// At final shutdown the caller sets the one deadline for waiting on stops and flushing logs.
+    func beginQuit(within seconds: TimeInterval? = nil) {
+        let (actions, open): ([Work], Int?) = lock.withLock {
+            if let seconds, quitDeadline == nil { quitDeadline = .now() + max(0, seconds) }
+            guard !book.quitting else { return ([], nil) }
             wakeAt = nil
-            let pairs = asks.compactMap { ask -> (Book.Ask, CaptureAsk.Of)? in
-                guard let of = ofs[ask.id] else { return nil }
-                return (ask, of)
-            }
-            // A start waiting for a still-wanted late start will not use it now: Sill is quitting.
-            let waiting = Array(waiters.values)
-            waiters.removeAll()
-            return (lines, pairs, waiting)
+            let updates = book.beginQuit(at: Self.now)
+            return (updates.map { work($0.update, id: $0.id) }, book.open)
+        }
+        actions.forEach(perform)
+        if let open { write("Capture: Sill is quitting with \(open) capture streams left to settle.") }
+    }
+
+    func finishQuit() {
+        guard let deadline = lock.withLock({ quitDeadline }) else { return }
+        // Allow the final count to reach the log even when a stream uses up the entire stop wait.
+        let reportAt = DispatchTime(uptimeNanoseconds: deadline.uptimeNanoseconds - min(50_000_000, deadline.uptimeNanoseconds))
+        while DispatchTime.now() < reportAt && lock.withLock({ book.held != 0 }) {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        let (lines, released) = lock.withLock {
+            let released = entries
+            entries.removeAll()
+            return (book.quitFinished(), released)
         }
         lines.forEach(write)
-        abandoned.forEach { $0.resume(returning: .none) }
-        for (ask, of) in work { send(ask, of: of) }
-        let deadline = Self.now + max(0, seconds)
-        while Self.now < deadline {
-            if lock.withLock({ book.open == 0 }) { break }
-            usleep(10_000)
+        withExtendedLifetime(released) {}
+        let flushed = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            HostLog.shared.flush()
+            flushed.signal()
         }
-        let (endLines, remaining): ([String], Int) = lock.withLock {
-            let remaining = book.open
-            let endLines = book.quitFinished(at: Self.now)
-            ofs.removeAll()
-            waiters.removeAll()
-            wakeAt = nil
-            return (endLines, remaining)
-        }
-        endLines.forEach(write)
-        HostLog.shared.flush()
-        return remaining
+        _ = flushed.wait(timeout: deadline)
     }
 }

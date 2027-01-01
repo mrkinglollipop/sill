@@ -1,83 +1,82 @@
 import Foundation
 
-/// Every stream Sill gives up on: one whose start answered after Sill stopped waiting for it, or one it stopped
-/// waiting to stop. Holds the stream until macOS confirms the stop or says it is not running (SCStreamErrorDomain
-/// −3808, attemptToStopStreamState: “already stopped or doesn't exist”), asks again with growing pauses when a stop
-/// fails or does not answer, counts what is still open, and says the truth with that count. A still-wanted start that
-/// answers within `lateGrace` of Sill giving up on it is used instead of stopped.
-///
-/// Pure: Foundation only; the caller owns the clock, the stop calls and the state's locks
-/// (`CaptureLeftoverOwner` runs one for picture and sound). Checked with swiftc (Tests/checks/capture-restart).
-struct CaptureLeftovers<Stream: AnyObject, Key: Equatable> {
-    /// Pauses after a stop that failed or did not answer before the next stop try: growing, then every 30 s.
+/// The capture owner's ledger. A stream occupies its lane from admission until a failed start
+/// or a confirmed stop. An abandoned stream never runs for a caller again. The caller owns the
+/// lock and supplies monotonic time (the timing checks use a virtual clock).
+struct CaptureLeftovers<Stream: AnyObject> {
     static var delays: [TimeInterval] { [0.5, 1, 2, 4, 8, 15, 30] }
-    /// How long one stop ask is waited for before it counts as not answered.
     static var stopAnswer: TimeInterval { 3 }
-    /// How long after Sill stopped waiting for a start a still-wanted one may answer and be used instead of stopped.
-    static var lateGrace: TimeInterval { 3 }
-    /// ScreenCaptureKit's own error for a stop of a stream that is already stopped or does not exist.
     static var errorDomain: String { "com.apple.ScreenCaptureKit.SCStreamErrorDomain" }
     static var notRunningCode: Int { -3808 }
 
-    /// Whether `error` says the stream was not running (already stopped or gone).
     static func notRunning(_ error: Error) -> Bool {
         let e = error as NSError
         return e.domain == Self.errorDomain && e.code == Self.notRunningCode
     }
 
-    /// One owned stream: what it is, whose lines it writes (`tag`: "Capture" or "Audio"), and where its stop stands.
+    enum Lane: String {
+        case picture = "Capture"
+        case audio = "Audio"
+    }
+
+    struct Deferred: Error, CustomStringConvertible {
+        var description: String { "macOS is still settling earlier capture requests" }
+    }
+
     private struct Owned {
         let id: Int
         let stream: Stream
-        let key: Key?
-        let tag: String
-        var stage: Stage
+        let lane: Lane
+        var tag: String { lane.rawValue }
+        var stage: Stage = .starting
+        var issued = false
+        var sampled = false
+        var answeredStart = false
+        // A late -3808 from a stop asked *before* the start answer cannot confirm a stop,
+        // even when the reply is delivered after the start answer.
+        var firstStopAfterStartAnswer: Int?
     }
 
     private enum Stage {
-        /// Sill stopped waiting for the start; macOS has not answered it. `graceUntil`: the end of the time a
-        /// still-wanted start may be used; `claimed`: a new start is waiting for that answer now.
-        case awaitingStart(graceUntil: Double, claimed: Bool)
-        /// macOS answered the start (the stream runs) and Sill is stopping it. `attempts`: stops asked;
-        /// `next`: when the next stop is due, nil while one is asked and its answer awaited.
+        case starting, running, abandoned
         case stopping(attempts: Int, next: Double?)
     }
 
-    /// A stop Sill should ask macOS for now.
+    private struct Backoff {
+        var failures = 0
+        var until = 0.0
+    }
+
     struct Ask {
         let id: Int
         let stream: Stream
         let attempt: Int
     }
 
-    /// A new start's wait for a still-wanted unanswered start.
-    enum Claim: Equatable {
-        case none
-        case wait(id: Int, for: TimeInterval)
-    }
-
-    /// What became of the start of an owned stream when macOS answered it.
-    enum StartAnswer {
-        /// Still wanted: the new start uses it.
-        case used(Stream)
-        /// Still wanted: its start failed with this error.
-        case failed(Error)
-        /// Not wanted: ask macOS to stop it now.
-        case stopNow(Ask)
-        /// Nobody waited for it (or Sill was quitting): nothing more to do.
-        case dropped
+    struct Update {
+        var result: Result<Void, Error>?
+        var ask: Ask?
+        var lines: [String] = []
     }
 
     private var owned: [Owned] = []
+    private var backoffs: [Lane: Backoff] = [:]
     private var nextID = 0
-    private var quitting = false
-    private var quitTag = "Capture"
+    private(set) var quitting = false
 
-    /// How many streams Sill still holds.
-    var open: Int { owned.count }
-    /// Whether Sill still holds this stream.
+    /// Leftovers only; a stream the caller is starting or using is not a leftover.
+    var open: Int {
+        owned.filter { entry in
+            switch entry.stage {
+            case .starting, .running: return false
+            case .abandoned, .stopping: return true
+            }
+        }.count
+    }
+    var held: Int { owned.count }
     func holds(_ id: Int) -> Bool { owned.contains { $0.id == id } }
-    /// When the next scheduled stop retry is due; nil while none is scheduled.
+    func id(of stream: Stream) -> Int? { owned.first { $0.stream === stream }?.id }
+
     var nextDue: Double? {
         guard !quitting else { return nil }
         return owned.compactMap { entry -> Double? in
@@ -86,74 +85,132 @@ struct CaptureLeftovers<Stream: AnyObject, Key: Equatable> {
         }.min()
     }
 
-    // MARK: Keeping a stream
+    private func atCapacity(_ lane: Lane) -> Bool {
+        // Two picture slots allow a retry beside one unanswered start. Sound cannot use either,
+        // and has at most one unanswered start of its own.
+        let entries = owned.filter { $0.lane == lane }
+        return entries.count >= 2 || (lane == .audio && entries.contains { !$0.answeredStart })
+    }
 
-    /// Sill stopped waiting for `stream`'s start (5 s): keep it until macOS answers the start, and stop it then.
-    /// `key` names what is wanted, for a new start's `claim`; nil when no new start can use it.
-    mutating func keepAwaitingStart(_ stream: Stream, key: Key?, tag: String, at now: Double) -> (id: Int, lines: [String]) {
+    func canStart(_ lane: Lane, at now: Double) -> Bool {
+        !quitting && !atCapacity(lane) && now >= (backoffs[lane]?.until ?? 0)
+    }
+
+    mutating func admit(_ stream: Stream, lane: Lane, at now: Double) -> (id: Int, lines: [String])? {
+        guard canStart(lane, at: now) else { return nil }
         nextID += 1
-        let id = nextID
-        owned.append(Owned(id: id, stream: stream, key: key, tag: tag,
-                           stage: .awaitingStart(graceUntil: now + Self.lateGrace, claimed: false)))
-        return (id, ["\(tag): keeping a stream whose start Sill stopped waiting for until macOS answers (\(Self.openWords(owned.count)))."])
+        owned.append(Owned(id: nextID, stream: stream, lane: lane))
+        return (nextID, open == 0 ? [] : ["\(lane.rawValue): starting a new stream; \(Self.openWords(open))."])
     }
 
-    /// `stream` ran and Sill is letting go of it: keep it and ask macOS to stop it now.
-    mutating func keepStopping(_ stream: Stream, tag: String, at now: Double) -> (lines: [String], ask: Ask) {
-        nextID += 1
-        let id = nextID
-        owned.append(Owned(id: id, stream: stream, key: nil, tag: tag, stage: .stopping(attempts: 1, next: nil)))
-        return (["\(tag): keeping a stream until macOS confirms its stop (\(Self.openWords(owned.count)))."],
-                Ask(id: id, stream: stream, attempt: 1))
+    /// If cancellation beats the worker, no call is sent and there is nothing to clean up.
+    mutating func issue(_ id: Int) -> Bool {
+        guard !quitting, let i = owned.firstIndex(where: { $0.id == id }),
+              case .starting = owned[i].stage, !owned[i].issued else { return false }
+        owned[i].issued = true
+        return true
     }
 
-    // MARK: A still-wanted start
-
-    /// A new start for `key` is about to be asked: was a stream's start given up on still waiting within its grace?
-    /// If so, wait for its answer for at most that time instead of asking macOS for another start.
-    mutating func claim(_ key: Key, at now: Double) -> Claim {
-        guard !quitting else { return .none }
-        guard let i = owned.firstIndex(where: { entry in
-            guard entry.key == key, case .awaitingStart(let until, let claimed) = entry.stage else { return false }
-            return !claimed && until > now
-        }) else { return .none }
-        guard case .awaitingStart(let until, _) = owned[i].stage else { return .none }
-        owned[i].stage = .awaitingStart(graceUntil: until, claimed: true)
-        return .wait(id: owned[i].id, for: until - now)
+    func acceptsSamples(_ stream: Stream) -> Bool {
+        guard !quitting, let entry = owned.first(where: { $0.stream === stream }) else { return false }
+        switch entry.stage {
+        case .starting, .running: return true
+        case .abandoned, .stopping: return false
+        }
     }
 
-    /// The claimed start did not answer within its grace: leave it open to be stopped when it answers; the new start goes on.
-    mutating func claimTimedOut(_ id: Int, at now: Double) -> [String] {
-        guard let i = owned.firstIndex(where: { $0.id == id }),
-              case .awaitingStart(let until, let claimed) = owned[i].stage, claimed else { return [] }
-        owned[i].stage = .awaitingStart(graceUntil: until, claimed: false)
-        return ["\(owned[i].tag): the late start still hasn’t answered; starting a new stream while it stays open (\(Self.openWords(owned.count)))."]
+    mutating func sampled(_ id: Int) -> Update {
+        guard let i = owned.firstIndex(where: { $0.id == id }), !owned[i].sampled else { return Update() }
+        owned[i].sampled = true
+        guard case .abandoned = owned[i].stage else { return Update() }
+        return stop(i, because: "that abandoned stream sent a sample; stopping it")
     }
 
-    /// Line for a new start while streams Sill gave up on are still open: nil when none are.
-    func starting(_ tag: String) -> [String] {
-        owned.isEmpty ? [] : ["\(tag): starting a new stream; \(Self.openWords(owned.count))."]
-    }
-
-    /// macOS answered the start of stream `id` after Sill stopped waiting.
-    mutating func startAnswered(_ id: Int, error: Error?, at now: Double) -> (answer: StartAnswer, lines: [String]) {
-        guard let i = owned.firstIndex(where: { $0.id == id }),
-              case .awaitingStart(_, let claimed) = owned[i].stage else { return (.dropped, []) }
+    mutating func startAnswered(_ id: Int, error: Error?, at now: Double) -> Update {
+        guard let i = owned.firstIndex(where: { $0.id == id }), !owned[i].answeredStart else { return Update() }
         let entry = owned[i]
-        if let error {
-            owned.remove(at: i)
-            let line = "\(entry.tag): that stream’s start answered after Sill stopped waiting and failed (\(Self.codeWords(error))); nothing to stop (\(Self.openWords(owned.count)))."
-            return (claimed ? .failed(error) : .dropped, [line])
+        let full = atCapacity(entry.lane)
+        owned[i].answeredStart = true
+        if full && !atCapacity(entry.lane) { backoffs[entry.lane]?.until = now }
+        switch entry.stage {
+        case .running, .stopping:
+            return Update()
+        case .starting:
+            if let error {
+                var update = Update()
+                if entry.sampled {
+                    update = stop(i, because: "the start failed after sending samples; stopping it")
+                } else {
+                    remove(at: i, now: now)
+                }
+                update.result = .failure(error)
+                return update
+            }
+            owned[i].stage = .running
+            backoffs[entry.lane] = nil
+            return Update(result: .success(()))
+        case .abandoned:
+            if let error {
+                remove(at: i, now: now)
+                return Update(lines: ["\(entry.tag): that abandoned start failed (\(Self.codeWords(error))); nothing to stop (\(Self.openWords(open)))."])
+            }
+            return stop(i, because: "that abandoned start answered; stopping it")
         }
-        if claimed {
-            owned.remove(at: i)
-            let line = "\(entry.tag): that stream’s start answered after Sill stopped waiting and is still wanted; using it (\(Self.openWords(owned.count)))."
-            return (.used(entry.stream), [line])
+    }
+
+    /// Timeout, supersession, normal stop or quit. Fail the original wait now, retaining the
+    /// stream if macOS could still be starting it.
+    mutating func abandon(_ id: Int, error: Error, at now: Double) -> Update {
+        guard let i = owned.firstIndex(where: { $0.id == id }) else { return Update() }
+        let entry = owned[i]
+        switch entry.stage {
+        case .abandoned, .stopping: return Update()
+        case .running: return stop(i, because: "keeping a stream until macOS confirms its stop")
+        case .starting:
+            if !entry.issued {
+                remove(at: i, now: now)
+                return Update(result: .failure(error))
+            }
+            if !quitting {
+                var backoff = backoffs[entry.lane] ?? Backoff()
+                backoff.failures = min(backoff.failures + 1, Self.delays.count)
+                backoff.until = now + Self.delay(after: backoff.failures)
+                backoffs[entry.lane] = backoff
+            }
+            owned[i].stage = .abandoned
+            var update = entry.sampled
+                ? stop(i, because: "that abandoned stream already sent samples; stopping it")
+                : Update(lines: ["\(entry.tag): keeping a stream whose start Sill stopped waiting for (\(Self.openWords(open)))."])
+            update.result = .failure(error)
+            return update
         }
+    }
+
+    mutating func stopped(_ id: Int, error: Error, at now: Double) -> Update {
+        guard let i = owned.firstIndex(where: { $0.id == id }) else { return Update() }
+        let entry = owned[i]
+        remove(at: i, now: now)
+        switch entry.stage {
+        case .starting: return Update(result: .failure(error))
+        case .running: return Update()
+        case .abandoned, .stopping:
+            return Update(lines: ["\(entry.tag): macOS reported the abandoned stream stopped (\(Self.codeWords(error)); \(Self.openWords(open)))."])
+        }
+    }
+
+    private mutating func stop(_ i: Int, because: String) -> Update {
+        let entry = owned[i]
         owned[i].stage = .stopping(attempts: 1, next: nil)
-        let ask = Ask(id: entry.id, stream: entry.stream, attempt: 1)
-        return (.stopNow(ask),
-                ["\(entry.tag): that stream’s start answered after Sill stopped waiting; stopping it (\(Self.openWords(owned.count)))."])
+        if entry.answeredStart { owned[i].firstStopAfterStartAnswer = 1 }
+        return Update(ask: Ask(id: entry.id, stream: entry.stream, attempt: 1),
+                      lines: ["\(entry.tag): \(because) (\(Self.openWords(open)))."])
+    }
+
+    private mutating func remove(at i: Int, now: Double) {
+        let lane = owned[i].lane
+        let full = atCapacity(lane)
+        owned.remove(at: i)
+        if full && !atCapacity(lane) { backoffs[lane]?.until = now }
     }
 
     // MARK: Stopping
@@ -166,6 +223,9 @@ struct CaptureLeftovers<Stream: AnyObject, Key: Equatable> {
             guard case .stopping(let attempts, let next) = owned[i].stage, let next, next <= now else { continue }
             let attempt = attempts + 1
             owned[i].stage = .stopping(attempts: attempt, next: nil)
+            if owned[i].answeredStart, owned[i].firstStopAfterStartAnswer == nil {
+                owned[i].firstStopAfterStartAnswer = attempt
+            }
             asks.append(Ask(id: owned[i].id, stream: owned[i].stream, attempt: attempt))
         }
         return asks
@@ -177,8 +237,9 @@ struct CaptureLeftovers<Stream: AnyObject, Key: Equatable> {
         guard let i = owned.firstIndex(where: { $0.id == id }),
               case .stopping(let attempts, let next) = owned[i].stage else { return [] }
         let entry = owned[i]
-        if error == nil || Self.notRunning(error!) {
-            owned.remove(at: i)
+        let knownStarted = entry.firstStopAfterStartAnswer.map { attempt >= $0 } ?? false
+        if error == nil || (knownStarted && Self.notRunning(error!)) {
+            remove(at: i, now: now)
             let line: String
             if let error, Self.notRunning(error) {
                 line = "\(entry.tag): macOS says the stream Sill had given up on wasn’t running (\(Self.codeWords(error)); \(Self.openWords(owned.count)))."
@@ -214,41 +275,33 @@ struct CaptureLeftovers<Stream: AnyObject, Key: Equatable> {
 
     // MARK: Quitting
 
-    /// Sill is quitting: ask a stop for every stream still held that has none in flight, and schedule no more retries.
-    mutating func beginQuit(tag: String, at now: Double) -> (lines: [String], asks: [Ask]) {
-        guard !quitting else { return ([], []) }
+    /// No speculative stop of an unanswered start that has not sent samples:
+    /// at that point -3808 proves nothing about a later start.
+    mutating func beginQuit(at now: Double) -> [(id: Int, update: Update)] {
+        guard !quitting else { return [] }
         quitting = true
-        quitTag = tag
-        if owned.isEmpty {
-            return (["\(tag): Sill is quitting; no capture streams were still open."], [])
-        }
-        var asks: [Ask] = []
-        for i in owned.indices {
-            switch owned[i].stage {
-            case .awaitingStart:
-                owned[i].stage = .stopping(attempts: 1, next: nil)
-                asks.append(Ask(id: owned[i].id, stream: owned[i].stream, attempt: 1))
-            case .stopping(let attempts, let next):
-                if next != nil {
-                    let attempt = attempts + 1
-                    owned[i].stage = .stopping(attempts: attempt, next: nil)
-                    asks.append(Ask(id: owned[i].id, stream: owned[i].stream, attempt: attempt))
+        var updates: [(Int, Update)] = []
+        for id in owned.map(\.id) {
+            guard let i = owned.firstIndex(where: { $0.id == id }) else { continue }
+            if case .stopping(let attempts, let next) = owned[i].stage, next != nil {
+                let attempt = attempts + 1
+                owned[i].stage = .stopping(attempts: attempt, next: nil)
+                if owned[i].answeredStart, owned[i].firstStopAfterStartAnswer == nil {
+                    owned[i].firstStopAfterStartAnswer = attempt
                 }
+                updates.append((id, Update(ask: Ask(id: id, stream: owned[i].stream, attempt: attempt))))
+            } else {
+                updates.append((id, abandon(id, error: CancellationError(), at: now)))
             }
         }
-        return (["\(tag): Sill is quitting with \(Self.openWords(owned.count)); stopping them."], asks)
+        return updates
     }
 
-    /// Sill is about to end: the line saying how many streams were still open, and letting go of them.
-    mutating func quitFinished(at now: Double) -> [String] {
-        let count = owned.count
-        let tag = quitTag
+    mutating func quitFinished() -> [String] {
+        let count = open
         owned.removeAll()
-        quitting = false
-        if count == 0 {
-            return ["\(tag): every capture stream stopped before Sill quit."]
-        }
-        return ["\(tag): Sill quit with \(Self.openWords(count))."]
+        if count == 0 { return ["Capture: every capture stream stopped before Sill quit."] }
+        return ["Capture: Sill quit with \(Self.openWords(count))."]
     }
 
     // MARK: Words

@@ -11,6 +11,7 @@ RULE = "Sources/SillHost/CaptureRestart.swift"
 WAIT = "Sources/SillHost/AnswerWithin.swift"
 START = "Sources/SillHost/CaptureStart.swift"
 LEFT = "Sources/SillHost/CaptureLeftovers.swift"
+OWNER = "Sources/SillHost/CaptureLeftoverOwner.swift"
 COORD = "Sources/SillHost/StreamCoordinator.swift"   # read by the check, not compiled
 RETRIED = "        case .person, .permission: return false\n        case .system, .interrupted, .gone, .noAnswer, .other: return true\n"
 FIRST_TRY = "        return Decision(deselect: !Self.restartsInPlace(cause), tryIn: delay,\n"
@@ -118,25 +119,47 @@ MUTANTS = [
     # Every stream Sill gives up on (CaptureLeftovers)
     (LEFT, "L1 notRunning ignores the domain", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.code == Self.notRunningCode\n"),
     (LEFT, "L2 notRunning ignores the code", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.domain == Self.errorDomain\n"),
-    (LEFT, "L3 a stop failure taken for stopped", "        if error == nil || Self.notRunning(error!) {\n", "        if true {\n"),
-    (LEFT, "L4 −3808 does not confirm the stop", "        if error == nil || Self.notRunning(error!) {\n", "        if error == nil {\n"),
-    (LEFT, "L5 no grace for a still-wanted start", "                           stage: .awaitingStart(graceUntil: now + Self.lateGrace, claimed: false)))\n", "                           stage: .awaitingStart(graceUntil: now, claimed: false)))\n"),
-    (LEFT, "L6 a start after the grace still waits", "            return !claimed && until > now\n", "            return !claimed\n"),
-    (LEFT, "L7 another key waits for it", "            guard entry.key == key, case .awaitingStart(let until, let claimed) = entry.stage else { return false }\n", "            guard case .awaitingStart(let until, let claimed) = entry.stage else { return false }\n"),
-    (LEFT, "L8 a claimed failure not given back", "            return (claimed ? .failed(error) : .dropped, [line])\n", "            return (.dropped, [line])\n"),
-    (LEFT, "L9 a still-wanted late answer stopped not used", "        if claimed {\n            owned.remove(at: i)\n", "        if false {\n            owned.remove(at: i)\n"),
-    (LEFT, "L10 an unwanted late answer used", "            return (.used(entry.stream), [line])\n", "            return (.dropped, [line])\n"),
+    (LEFT, "L3 a stop failure taken for stopped", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n", "        if true {\n"),
+    (LEFT, "L4 −3808 does not confirm a proven stop", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n", "        if error == nil {\n"),
+    (LEFT, "L5 −3808 accepted for a stop asked before the start answer", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n", "        if error == nil || (entry.answeredStart && Self.notRunning(error!)) {\n"),
+    (LEFT, "L6 abandoned samples not stopped", '        return stop(i, because: "that abandoned stream sent a sample; stopping it")\n', "        return Update()\n"),
+    (LEFT, "L7 samples before timeout not stopped", "            var update = entry.sampled\n", "            var update = false\n"),
+    (LEFT, "L8 an abandoned late answer does not stop", '            return stop(i, because: "that abandoned start answered; stopping it")\n', "            return Update(result: .success(()))\n"),
+    (LEFT, "L9 a successful original start not delivered", "            return Update(result: .success(()))\n", "            return Update()\n"),
+    (LEFT, "L10 too many starts", "entries.count >= 2 ||", "entries.count >= 3 ||"),
     (LEFT, "L11 failed stops do not wait longer", "        delays[min(max(attempts - 1, 0), delays.count - 1)]\n", "        delays[0]\n"),
     (LEFT, "L12 a failed stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): stopping the stream failed", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): stopping the stream failed"),
     (LEFT, "L13 an unanswered stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): macOS did not answer", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): macOS did not answer"),
-    (LEFT, "L14 a confirmed stop still held", "        if error == nil || Self.notRunning(error!) {\n            owned.remove(at: i)\n", "        if error == nil || Self.notRunning(error!) {\n"),
+    (LEFT, "L14 a confirmed stop still held", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n            remove(at: i, now: now)\n", "        if error == nil || (knownStarted && Self.notRunning(error!)) {\n"),
     (LEFT, "L15 a stale failure retries", "        guard attempt == attempts, next == nil else { return [] }\n", ""),
-    (LEFT, "L16 quitting still retries", "        guard !quitting else { return nil }\n", ""),
-    (LEFT, "L17 quitting does not stop an unanswered start", "            case .awaitingStart:\n                owned[i].stage = .stopping(attempts: 1, next: nil)\n                asks.append(Ask(id: owned[i].id, stream: owned[i].stream, attempt: 1))\n", "            case .awaitingStart:\n                break\n"),
-    (LEFT, "L18 quitting forgets how many were open", "        let count = owned.count\n", "        let count = 0\n"),
-    (LEFT, "L19 a new start while open says nothing", "        owned.isEmpty ? [] : [\"\\(tag): starting a new stream; \\(Self.openWords(owned.count)).\"]\n", "        []\n"),
+    (LEFT, "L26 quit stops an unproven start", "            var update = entry.sampled\n", "            var update = quitting || entry.sampled\n"),
+    (LEFT, "L16 a failed stop schedules another try while quitting", "        if quitting {\n            return [\"\\(entry.tag): stopping the stream failed while Sill is quitting", "        if false {\n            return [\"\\(entry.tag): stopping the stream failed while Sill is quitting"),
+    (LEFT, "L17 a new stream conceals leftovers", '        return (nextID, open == 0 ? [] : ["\\(lane.rawValue): starting a new stream; \\(Self.openWords(open))."])\n', "        return (nextID, [])\n"),
+    (LEFT, "L18 quitting forgets how many were open", "        let count = open\n", "        let count = 0\n"),
+    (LEFT, "L19 no wait between starts", "            backoff.until = now + Self.delay(after: backoff.failures)\n", "            backoff.until = now\n"),
+    (LEFT, "L20 audio occupies picture slots", "        let entries = owned.filter { $0.lane == lane }\n", "        let entries = owned\n"),
+    (LEFT, "L21 starts admitted in quit", "        !quitting && !atCapacity(lane)", "        !atCapacity(lane)"),
+    (LEFT, "L22 gives up on an abandoned stream's stop notice", "            return Update(lines: [\"\\(entry.tag): macOS reported the abandoned stream stopped", "            return Update(lines: [\"\\(entry.tag): ignored the abandoned stream stopped"),
+    (LEFT, "L23 abandoned samples still deliver", "        case .abandoned, .stopping: return false\n", "        case .abandoned, .stopping: return true\n"),
+    (LEFT, "L24 audio admits multiple unanswered starts", " || (lane == .audio && entries.contains { !$0.answeredStart })", ""),
+    (LEFT, "L25 timeout doesn't resume the original waiter", "            update.result = .failure(error)\n            return update\n        }\n    }\n\n    mutating func stopped", "            return update\n        }\n    }\n\n    mutating func stopped"),
+
 ]
-if sys.argv[1:]: MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]
+WIRING = [
+    ("W1 times out a 7 s start", "WindowCapture", "startAnswer: TimeInterval = 10", "startAnswer: TimeInterval = 5"),
+    ("W2 does not interrupt on a new pick", "StreamCoordinator", "&& capture.cancelPendingStart()", "&& false"),
+    ("W3 does not interrupt on lock", "StreamCoordinator",
+     "            capture.cancelPendingStart()\n            cancelPictureRecovery()", "            cancelPictureRecovery()"),
+    ("W4 does not interrupt on last disconnect", "StreamCoordinator", "                    self.capture.cancelPendingStart()\n", ""),
+    ("W5 never flushes a still frame", "WindowCapture", "self?.flushPendingFrame(for: stream)", "()"),
+    ("W6 drops the abandoned audio output receiver", "CaptureLeftoverOwner", "Entry(of: of, stream: stream, output: output", "Entry(of: of, stream: stream, output: stream"),
+    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(source, why: .captureBack, rateOnly: rateOnly)", "return"),
+    ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
+    ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
+]
+if sys.argv[1:]:
+    MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]
+    WIRING = [m for m in WIRING if m[0].startswith(tuple(sys.argv[1:]))]
 FILES = (RULE, WAIT, START, LEFT, COORD)
 orig = {p: open(os.path.join(ROOT, p)).read() for p in FILES}
 caught = 0
@@ -146,7 +169,11 @@ for path, name, old, new in MUTANTS:
         print(f"{name}: NOT APPLIED (pattern found {text.count(old)} times)"); continue
     files = dict(orig)
     files[path] = text.replace(old, new, 1)
-    srcs = []
+    owner = os.path.join(OUT, "OwnerUnderTest.swift")
+    with open(os.path.join(ROOT, OWNER)) as f:
+        source = f.read().replace("import ScreenCaptureKit\n", "")
+    with open(owner, "w") as f: f.write(source)
+    srcs = [owner, os.path.join(SP, "owner-fixtures.swift")]
     for p, t in files.items():
         dst = os.path.join(OUT, os.path.basename(p))
         open(dst, "w").write(t)
@@ -169,8 +196,25 @@ for path, name, old, new in MUTANTS:
         print(f"{name}: caught ({failed[0][:110] if failed else f'exit {r.returncode}'})")
     else:
         print(f"{name}: NOT CAUGHT")
+for name, file, old, new in WIRING:
+    path = f"Sources/SillHost/{file}.swift"
+    with open(os.path.join(ROOT, path)) as f:
+        source = f.read()
+    if source.count(old) != 1:
+        print(f"{name}: NOT APPLIED (pattern found {source.count(old)} times)")
+        continue
+    dst = os.path.join(OUT, "wiring-mutant.swift")
+    with open(dst, "w") as f:
+        f.write(source.replace(old, new, 1))
+    r = subprocess.run([sys.executable, os.path.join(SP, "wiring.py"), ROOT, f"{path}={dst}"], capture_output=True, text=True)
+    failed = [line for line in r.stdout.splitlines() if line.startswith("FAIL:")]
+    if r.returncode == 1 and failed:
+        caught += 1
+        print(f"{name}: caught ({failed[0]})")
+    else:
+        print(f"{name}: NOT CAUGHT")
 for p in FILES:
     f = os.path.join(OUT, os.path.basename(p))
     if os.path.exists(f): os.remove(f)
-print(f"{caught} of {len(MUTANTS)} mutants caught")
-sys.exit(0 if caught == len(MUTANTS) else 1)
+print(f"{caught} of {len(MUTANTS) + len(WIRING)} mutants caught")
+sys.exit(0 if caught == len(MUTANTS) + len(WIRING) else 1)

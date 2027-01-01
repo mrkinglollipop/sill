@@ -8,11 +8,11 @@ B, A, W, P = S + "LineBudget.swift", S + "CaptureAsks.swift", S + "TextFocusWhy.
 C, V, X, O = S + "StreamCoordinator.swift", S + "StreamServer.swift", S + "WindowCapture.swift", S + "AudioCapture.swift"
 L = S + "CaptureLeftoverOwner.swift"
 SCAN = [
-    ("the picture started without a line", X, "stream.askStart(of, again: again) {", "stream.startCapture {"),
+    ("the picture started without a line", L, "stream.askStart(of, again: again) {", "stream.startCapture {"),
     ("the picture stopped without a line", L, "ask.stream.askStop(of) { [weak self] error in", "ask.stream.stopCapture { [weak self] error in"),
-    ("the sound stopped without a line", O, "CaptureLeftoverOwner.shared.keepStopping(stream, of: of, tag: \"Audio\")\n        // stopCapture returning", "stream.stopCapture { _ in }\n        // stopCapture returning"),
+    ("the sound stopped without a line", O, "owner.abandon(stream)", "stream.stopCapture { _ in }"),
     ("the owner's lines on the CLI's stdout", L, "init(write: @escaping (String) -> Void = { HostLog.shared.append($0) }) {", "init(write: @escaping (String) -> Void = { print($0) }) {"),
-    ("the sound started without a line", O, "stream.askStart(of, again: false, ", "stream.startCapture(completionHandler: "),
+    ("the sound started without a line", O, "owner.start(stream, output: self, lane: .audio", "stream.startCapture(lane: .audio"),
     ("a capture elsewhere", C, "        testPicture.stop(givesBack: false)      // a Conn", "        stream.stopCapture { _ in }\n        testPicture.stop(givesBack: false)      // a Conn"),
     ("an answer that is not told", X, "        startCapture { error in\n            CaptureAsks.shared.answered(ask, error)\n", "        startCapture { error in\n"),
     ("a stop said to be a start", X, "what: .stop, of: of", "what: .start, of: of"),

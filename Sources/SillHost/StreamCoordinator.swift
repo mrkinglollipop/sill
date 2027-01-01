@@ -573,6 +573,8 @@ package final class StreamCoordinator {
     private weak var failedDesktopFilterStream: SCStream?
     private var updatingDesktopFilter = false
     private var selectionRevision = 0
+    private typealias CaptureBook = CaptureLeftoverOwner.Book
+    private var pictureRecovery: (source: StreamSource, rateOnly: Bool, task: Task<Void, Never>)?
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -1542,6 +1544,8 @@ package final class StreamCoordinator {
                 SessionLock.shared.devices(count)
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 if count == 0 {
+                    self.capture.cancelPendingStart()
+                    self.cancelPictureRecovery()
                     self.captureRestart.devicesLeft()
                     self.picks &+= 1    // invalidate a pick still waiting on the Dock
                     self.showCaptureNote()
@@ -3700,6 +3704,10 @@ package final class StreamCoordinator {
         guard now != was || view != wasView
               || LockPolicy.reconciles(now, streams: streams, lockedListSent: lockedListSent, offConsoleView: view) else { return }
         defer { curtainWindowsChanged() }
+        if (now != was && (now.locked || was != nil)) || view != wasView {
+            capture.cancelPendingStart()
+            cancelPictureRecovery()
+        }
         let allowed = LockPolicy.allowed(now, offConsoleView: view)
         let catalogWithheld = catalog.locked
         catalog.locked = !allowed.windows
@@ -4608,7 +4616,10 @@ package final class StreamCoordinator {
         if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
             print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
         }
+        if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly { return }   // the host already owes a new start for this source
+        cancelPictureRecovery()
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
+        let interrupted = switching && selecting?.target != source && capture.cancelPendingStart()
         // A confirmed refusal holds the pick, not a slow or unanswered preflight.
         if source != .none, recordingAccess?.permission(activity: "handling a device's pick") == .no {
             if captureRestart.phase == .trying, captureRestart.wanted == Self.restartWanted(source) { return }
@@ -4622,7 +4633,7 @@ package final class StreamCoordinator {
             // A reconnect can arrive during a try begun for the old visit. Keep its pick, even for
             // the same source: that try may fail, and its invalidated plan won't retry on its behalf.
             let oldTry = inCaptureRestartTry && captureRestart.phase != .trying
-            if oldTry || (restartOf ?? startingAgain).map({ source != $0 || stageHold?.blocksStaging == true }) == true {
+            if interrupted || oldTry || (restartOf ?? startingAgain).map({ source != $0 || stageHold?.blocksStaging == true }) == true {
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
             }
             return
@@ -4683,7 +4694,15 @@ package final class StreamCoordinator {
             watchPermission()
             return
         }
+        // An optional rate change must not tear down a good picture when abandoned streams
+        // already fill the start budget. Retry the newest rate when macOS makes room.
+        if rateOnly, source == active, capture.filterStream != nil,
+           !CaptureLeftoverOwner.shared.canStartPicture() {
+            retryPictureWhenReady(source, rateOnly: true)
+            return
+        }
         pendingPermissionRate = nil
+        cancelPictureRecovery()
         MainWork.began("a switch of what streams")
         selectionRevision &+= 1
         switching = true
@@ -4718,7 +4737,7 @@ package final class StreamCoordinator {
             }
             if catalog.clientCount == 0 {
                 pick = nil
-            } else if pick == nil, active == .none, source != .none, !shuttingDown, lockAllowed.display,
+            } else if pick == nil, pendingPermissionPick == nil, active == .none, source != .none, !shuttingDown, lockAllowed.display,
                       !inCaptureRestartTry, captureRestart.phase != .trying, recordingAccess?.snapshot == .no {
                 // A refusal confirmed in the middle of a fresh pick can prevent its first census or display
                 // from appearing, without producing a capture-start error. Keep the pick in that case too.
@@ -4748,7 +4767,9 @@ package final class StreamCoordinator {
             // Locked while this switch was under way, and what started is a picture of the Mac (a window,
             // the display): the placeholder now (LockPolicy). The gate withheld its frames meanwhile.
             // The off-console view: the placeholder that started meanwhile gives way to this session's picture.
-            if lockReading.locked, active != .none, !placeholderStreams || lockGate.offConsoleView { Task { @MainActor in await self.enforceLock() } }
+            if !shuttingDown, lockReading.locked, pictureRecovery == nil, !placeholderStreams || lockGate.offConsoleView {
+                Task { @MainActor in await self.enforceLock() }
+            }
             if !stage.isStaged { pendingStageCaptureRefresh = nil }
             if pendingStageCaptureRefresh != nil {
                 Task { @MainActor in await self.refreshStageCaptureIfNeeded() }
@@ -5137,6 +5158,7 @@ package final class StreamCoordinator {
                                     width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
                                     asItIs: asItIs)
         } catch {
+            if await settledPictureWait(error, source: source) { return }
             let ns = error as NSError
             let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
             if cause == .permission {
@@ -5628,6 +5650,7 @@ package final class StreamCoordinator {
                                     describe: locked ? "a placeholder (this Mac is locked: nothing of it is captured)" : describe,
                                     title: locked ? "Locked" : title, kind: kind, picture: locked ? .placeholder : .display)
         } catch {
+            if await settledPictureWait(error, source: .desktop) { return }
             let ns = error as NSError
             if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission {
                 catalog.noteCaptureRefused("starting the Desktop again", error: error)
@@ -5701,6 +5724,7 @@ package final class StreamCoordinator {
         startingAgain = .window(id)
         defer { startingAgain = nil }
         while !shuttingDown {
+            if await settledPictureWait(error, source: .window(id)) { return }
             let e = error as NSError
             if CaptureRestart.cause(domain: e.domain, code: e.code) == .permission {
                 catalog.noteCaptureRefused("starting a window again", error: error)
@@ -5735,6 +5759,52 @@ package final class StreamCoordinator {
         active = .none
     }
 
+    /// Cancellation is not a filter or HDR failure; a timed-out or held start needs a fresh
+    /// selection after the owner's gate opens, not an immediate fallback with the old filter.
+    private func settledPictureWait(_ error: Error, source: StreamSource) async -> Bool {
+        guard error is CancellationError || (!synthetic && (error is AnswerWithin.NoAnswer || error is CaptureBook.Deferred)) else { return false }
+        if case .window = source, !lockAllowed.windows, !shuttingDown {
+            await lockedMidSwitch(source)
+            return true
+        }
+        // A lock transition may still allow this source (for example the Desktop on return
+        // to the console). Rebuild its filter; a different pick or last disconnect already
+        // has its own continuation in select's tail.
+        if !shuttingDown, lockAllowed.display, catalog.clientCount > 0,
+           pickArrivedWhileSwitching == nil, pendingPermissionPick == nil, !deselectWhenSettled {
+            retryPictureWhenReady(source)
+        }
+        if case .window = source, stage.isStaged { await stage.releaseHome() }
+        active = .none
+        broadcastList()
+        return true
+    }
+
+    private func cancelPictureRecovery() {
+        pictureRecovery?.task.cancel()
+        pictureRecovery = nil
+    }
+
+    private func retryPictureWhenReady(_ source: StreamSource, rateOnly: Bool = false) {
+        cancelPictureRecovery()
+        let revision = selectionRevision
+        print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
+        pictureRecovery = (source, rateOnly, Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, !self.shuttingDown, self.catalog.clientCount > 0,
+                      self.selectionRevision == revision, !rateOnly || self.active == source else { break }
+                if !self.switching, CaptureLeftoverOwner.shared.canStartPicture() {
+                    self.pictureRecovery = nil
+                    print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
+                    await self.select(source, why: .captureBack, rateOnly: rateOnly)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !Task.isCancelled { self?.pictureRecovery = nil }
+        })
+    }
+
     /// Encoder, then capture (ScreenCaptureKit for a filter, the test pattern without one), then
     /// `active`. Throws with `active` untouched if either refuses; the caller decides what to do.
     /// `title` and `kind` describe the stream in the app's menu. `displayScale`: the source's display's
@@ -5757,7 +5827,9 @@ package final class StreamCoordinator {
                                     height: height, describe: describe, title: title, kind: kind, picture: picture, asItIs: asItIs, hdr: hdr)
         } catch {
             // Locked meanwhile, or quitting: nothing of the Mac's again; the caller's.
-            guard hdr.isOn, !shuttingDown, source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw error }
+            guard !(error is CancellationError), !(error is CaptureBook.Deferred),
+                  synthetic || !(error is AnswerWithin.NoAnswer),
+                  hdr.isOn, !shuttingDown, source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw error }
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale, width: width,
                                     height: height, describe: describe, title: title, kind: kind, picture: picture, asItIs: asItIs, hdr: .off)
             hdrRefused = true
@@ -5841,11 +5913,19 @@ package final class StreamCoordinator {
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
             stillCapture.start(width: width, height: height)
         } else if let filter {
+            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+                  source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw CancellationError() }
+            let reading = lockReading, offConsole = lockGate.offConsoleView
             capture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            try await capture.start(filter: filter, source: source, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
+            try await capture.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
                                     showsCursor: false, sourceRect: sourceRect,
                                     scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), hdr: hdr,
                                     of: captureOf(source, staged: sourceRect != nil && asItIs == nil), again: restartOf == source)
+            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+                  reading == lockReading, offConsole == lockGate.offConsoleView else {
+                capture.cancelPendingStart()
+                throw CancellationError()
+            }
             // Nothing is awaited from here to `active`: a stop of the stream before this line fails the start, one after it
             // finds `active` set and is started again (CaptureStart, #646).
             try capture.commit()
@@ -5864,6 +5944,7 @@ package final class StreamCoordinator {
         fullScreenFollow = FullScreenPick.Follow()
         outOfReach = nil
         active = source
+        if filter != nil, picture != .placeholder { capture.publishFrames() }
         streamDisplayScale = displayScale
         streamDisplayHz = displayHz
         injector.displayScale = displayScale
@@ -5876,8 +5957,6 @@ package final class StreamCoordinator {
                                                   mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil && asItIs == nil,
                                                   softwareEncoder: useSoftwareEncoder, onSillDisplay: onSills)
         }
-        // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
-        // may already have fired, and that report was ignored (no current encoder yet).
         if enc.isDead { Task { @MainActor in await self.encoderHung(enc) } }
         paceDevices()
     }
@@ -7527,6 +7606,9 @@ package final class StreamCoordinator {
     /// of the keys, puts a sized window back and dies of the signal with no goodbye
     /// (`releaseKeysForExit`): its devices notice by liveness.
     package func shutdownForExit() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit(within: 1.5)
+        cancelPictureRecovery()
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
         files.quit()                 // every transfer stopped, its partial files deleted
@@ -7536,11 +7618,10 @@ package final class StreamCoordinator {
         macKeys.quit()               // a shortcut's command ended, the Mac free to sleep
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
-        shuttingDown = true
         pendingStageCaptureRefresh = nil
         capture.handOverForQuit()
         audio.shutdown()   // "Audio stopped: Sill is quitting." (and its stream goes to the leftover owner to stop)
-        CaptureLeftoverOwner.shared.stopAllForQuit(within: 1.5)   // stops every held stream and confirms how many, before exit
+        CaptureLeftoverOwner.shared.finishQuit()
         restoreFits(keeping: nil)
         restoreMain()        // the arrangement as it was (macOS also puts back an app-only change when Sill exits)
         endLidAwake()
@@ -9506,6 +9587,9 @@ package final class StreamCoordinator {
     /// happens (no goodbye), as before, but that a lock's wait under way ends with its line (only a
     /// --synthetic host with --lock-after-session has one).
     package func releaseKeysForExit() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit(within: 0.5)
+        cancelPictureRecovery()
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
         files.quit()
@@ -9515,13 +9599,18 @@ package final class StreamCoordinator {
         injector.releaseAll()
         capture.handOverForQuit()
         audio.handOverForQuit()
-        CaptureLeftoverOwner.shared.stopAllForQuit(within: 0.5)   // confirmation before the watchdog ends the process
+        CaptureLeftoverOwner.shared.finishQuit()
         restoreFits(keeping: nil)
     }
 
     /// Sill.app's Quit began (applicationShouldTerminate, before an update's install step or a full-screen window
     /// makes it wait): Lock this Mac when the last device leaves locks nothing from here on, as at a signal.
     package func quitBegins() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit()
+        cancelPictureRecovery()
+        capture.handOverForQuit()
+        audio.handOverForQuit()
         privacy.quit()
         darken.quit()
     }

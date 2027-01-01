@@ -14,8 +14,7 @@ import SillAudio
 /// away as it comes (without a screen output ScreenCaptureKit logs every frame it drops). Sill's own
 /// sound never goes out (`excludesCurrentProcessAudio`). Each buffer's layout is read from its own
 /// description, never assumed (`PCMLayout`), and becomes interleaved stereo for the pipeline; its
-/// time stamp is on the host clock, as the picture's frames are. Starting and stopping are bounded (2
-/// s each, `AudioStart` and `AnswerWithin`), as every other ScreenCaptureKit call of the host is.
+/// time stamp is on the host clock, as the picture's frames are. The start is bounded (`AudioStart`); stops and abandoned starts belong to the shared capture owner.
 ///
 /// Not run by any test here: the tests never capture a person's sound (the test tone, SyntheticAudio,
 /// stands in for it). The device tests P1–P16 are Noah's.
@@ -34,7 +33,9 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     /// and the delegate never both think they own it, and a replaced stream's stop is told from this
     /// one's.
     private let streamLock = NSLock()
+    private let owner = CaptureLeftoverOwner.shared
     private var current: SCStream?
+    private var ready = false  // under streamLock; do not publish samples from an unconfirmed start
     // On `queue`.
     private var firstLogged = false
     private var tally = AudioBufferTally()
@@ -49,8 +50,8 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
         self.queue = queue
     }
 
+    @MainActor
     func start() async throws {
-        CaptureLeftoverOwner.shared.starting(tag: "Audio")
         let config = SCStreamConfiguration()
         config.capturesAudio = true
         config.sampleRate = 48_000
@@ -65,41 +66,42 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        streamLock.withLock { current = stream }
-        let late = PendingLateStartAnswer { id, error in CaptureLeftoverOwner.shared.startAnswered(id, error: error) }
+        streamLock.withLock { current = stream; ready = false }
         do {
-            try await AudioStart.ask(late: { [onAnsweredLate = self.onAnsweredLate] _, behind in onAnsweredLate?(behind) },
-                                     { [of] answer in stream.askStart(of, again: false, answer) },
-                                     stopLate: { result in late.answer(result) })
+            let start = try owner.start(stream, output: self, lane: .audio, of: of, again: false,
+                                        seconds: AudioStart.answer, what: "a sound start",
+                                        late: onAnsweredLate)
+            try await start.wait()
+            guard streamLock.withLock({
+                guard current === stream else { return false }
+                ready = true
+                return true
+            }) else { throw CancellationError() }
         } catch {
             _ = take(stream)
-            if error is AnswerWithin.NoAnswer {
-                let id = CaptureLeftoverOwner.shared.keepAwaitingStart(stream, of: of, key: nil, tag: "Audio")
-                late.attach(id)
-            }
             throw error
         }
     }
 
     func stop() async {
-        guard let stream = take() else { return }
-        // The stop is asked and retried by the leftover owner, not waited for here (CaptureLeftovers); a new start is not
-        // held up by a stop that is slow or unanswered.
-        CaptureLeftoverOwner.shared.keepStopping(stream, of: of, tag: "Audio")
+        stopAtQuit()
         // stopCapture returning does not mean the handler queue has drained.
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { c.resume() } }
     }
 
-    /// Sill is quitting: the stream that runs (if any) goes to the leftover owner to stop before the process ends.
+    func cancelStart() { stopAtQuit() }
+
+    /// Detach local output immediately; the owner waits for a confirmed stop.
     func stopAtQuit() {
         guard let stream = take() else { return }
-        CaptureLeftoverOwner.shared.keepStopping(stream, of: of, tag: "Audio")
+        owner.abandon(stream)
     }
 
     // MARK: SCStreamOutput, SCStreamDelegate (on `queue`, and ScreenCaptureKit's own queue)
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio else { return }   // the 2×2 picture
+        // The 2×2 picture also proves macOS is recording, even without an audio sample.
+        guard owner.sampled(stream), type == .audio, streamLock.withLock({ current === stream && ready }) else { return }
         guard CMSampleBufferIsValid(buffer), CMSampleBufferDataIsReady(buffer),
               let description = CMSampleBufferGetFormatDescription(buffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else { return }
@@ -138,6 +140,7 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
                 print(tally.line)
             }
         }
+        guard streamLock.withLock({ current === stream && ready }) else { return }
         onPCM?(PCMChunk(samples: samples, channels: 2, sampleRate: rate, hostTime: time))
     }
 
@@ -167,8 +170,9 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        guard take(stream) != nil else { return }   // a stream already replaced or stopped
-        onStopped?(Self.describe(error))
+        let wasCurrent = take(stream) != nil
+        owner.stopped(stream, error: error)
+        if wasCurrent { onStopped?(Self.describe(error)) }
     }
 
     /// The running stream, taken (nil from then on) if it is `expected` (any, with nil); nil when it
@@ -177,6 +181,7 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
         streamLock.withLock {
             guard let s = current, expected == nil || s === expected else { return nil }
             current = nil
+            ready = false
             return s
         }
     }
