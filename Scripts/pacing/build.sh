@@ -56,6 +56,8 @@ host_files+=(AudioQuiet)
 host_files+=(AnswerWithin)
 # A test host's made-up weak link (StreamServer.weakLink, 2026-12-28) is TestLink's; a side before it lacks the file.
 host_files+=(TestLink)
+# The home listener's interface rule (StreamServer.makeListener) is ListenerInterfaces'; a side before it lacks the file.
+host_files+=(ListenerInterfaces)
 
 # put DEST: stdin to DEST, only if it differs.
 put() {
