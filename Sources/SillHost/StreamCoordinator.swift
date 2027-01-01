@@ -542,6 +542,12 @@ package final class StreamCoordinator {
     private var pickArrivedWhileSwitching: StreamSource?
     /// The window whose start is tried again (`startWindowAgain`): a pick of something else meanwhile is kept, and ends it.
     private var startingAgain: StreamSource?
+    /// A pick waiting for a confirmed Screen Recording permission (a device's automatic Desktop ask included).
+    private var pendingPermissionPick: (source: StreamSource, why: SourceChange.Why?)?
+    /// Polls the light Screen Recording check while such a pick waits; resumes the pick when it says yes.
+    private var permissionWatch: Task<Void, Never>?
+    /// True around the select of a CaptureRestart try, which reports its own failed start to the rule.
+    private var inCaptureRestartTry = false
     /// Its reason, for the log's line (SourceChange).
     private var pickArrivedWhy: SourceChange.Why?
     /// The display the Desktop's capture was built on (`desktopCapture`). When the catalog's Desktop
@@ -2120,7 +2126,7 @@ package final class StreamCoordinator {
         if config.sendAudio { audio.prepare() }       // the codec, loaded before the first chunk needs it
         server.start()
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
-        if promptForPermissions || ScreenRecordingAccess.shared.allowed(activity: "starting up") { await catalog.refreshWindows() }
+        if promptForPermissions || ScreenRecordingAccess.shared.permission(activity: "starting up") == .yes { await catalog.refreshWindows() }
         if let match = preselect?.lowercased(),
            let w = catalog.infos.first(where: { $0.appName.lowercased().contains(match) || $0.title.lowercased().contains(match) }) {
             await select(.window(w.id), bringForward: true, why: .commandLine)   // a pick, made on the command line
@@ -2738,7 +2744,7 @@ package final class StreamCoordinator {
             appKitLoop: appKitLoop || scripted,
             synthetic: synthetic && !scripted,
             apiAvailable: scripted || VirtualDisplay.checkPrivateAPI().isEmpty,
-            screenRecording: scripted || ScreenRecordingAccess.shared.allowed(activity: "checking whether a headless display can be made"),  // never a display without it (VirtualStage.prepare's rule)
+            screenRecording: scripted || ScreenRecordingAccess.shared.freshPermission(activity: "checking whether a headless display can be made") == .yes,  // a fresh yes, never a display without it
             onConsole: LockPolicy.makesDesktopDisplay(lockReading),         // locked too (#298); never off console
             guardHolds: guardHolds ?? (displayGuard?.holds ?? false),       // two runs in a row ended making one (#380)
             switchOn: switchOn ?? config.headlessDisplay                    // the person's switch, on by default
@@ -2752,7 +2758,7 @@ package final class StreamCoordinator {
         let scripted = testHeadlessFile != nil
         return PrivacyPolicy.WayBack(canMake: scripted || (appKitLoop && !synthetic && virtualDesktopAPIProblem == nil),
                                      switchOn: config.headlessDisplay, held: displayGuard?.holds ?? false,
-                                     screenRecording: scripted || ScreenRecordingAccess.shared.allowed(activity: "deciding whether to make a display at the lock screen"),
+                                     screenRecording: scripted || ScreenRecordingAccess.shared.freshPermission(activity: "deciding whether to make a display at the lock screen") == .yes,  // a fresh yes; wait while a no is being confirmed
                                      accessibility: scripted || AXIsProcessTrusted(),
                                      paired: status.snapshot.remote?.paired.isEmpty == false)
     }
@@ -4431,6 +4437,18 @@ package final class StreamCoordinator {
 
     // MARK: Source switching
 
+    /// Whether the display a device's asked-for source would show on reads asleep (a test host reads its test display).
+    private func sourceReadsAsleep(_ source: StreamSource) -> Bool {
+        if synthetic { return testDisplayAsleepFile.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+        let display: CGDirectDisplayID
+        switch source {
+        case .desktop: display = catalog.desktopDisplayID ?? desktopStreamDisplay ?? CGMainDisplayID()
+        case .window(let id): display = Self.display(under: id) ?? CGMainDisplayID()
+        case .none: return false
+        }
+        return CGDisplayIsAsleep(display) != 0
+    }
+
     /// A pick from a device's switcher, and one that waited out a restart (select's defer): one
     /// rule for both, so a queued pick is not lost to a select that starts before its Task runs.
     /// While the active source restarts (a settings change, a resize, a rate change, the encoder
@@ -4446,7 +4464,19 @@ package final class StreamCoordinator {
     ///
     /// `why`: the pick's reason for the log's line (SourceChange): which device, or what opened it.
     private func handlePick(_ source: StreamSource, why: SourceChange.Why?, caller: String = #function) async {
+        if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
+            print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
+        }
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
+        // Real captures only on a confirmed yes. While a no is checking or confirmed, keep the pick and keep whatever
+        // streams (the main picture is untouched); a light check watches, and the pick runs by itself when it is yes.
+        if !synthetic, ScreenRecordingAccess.shared.permission(activity: "handling a device's pick") != .yes {
+            if captureRestart.phase == .trying, captureRestart.wanted == Self.restartWanted(source) { return }
+            pendingPermissionPick = (source, why)
+            watchPermissionForPick()
+            return
+        }
+        pendingPermissionPick = nil
         if switching {
             if let r = restartOf ?? startingAgain, source != r || stageHold?.blocksStaging == true {
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
@@ -4934,11 +4964,15 @@ package final class StreamCoordinator {
                                     asItIs: asItIs)
         } catch {
             let ns = error as NSError
-            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission {
+            let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
+            if cause == .permission {
                 catalog.noteCaptureRefused("starting a capture", error: error)
-            }
-            // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
-            if virtualDisplay, stage.isStaged, let w = picked {
+                // The same limited retry as a stopped capture (CaptureRestart's 0.25, 1, 2, 4, 8 and 15 s), waiting
+                // for the shared permission rule to say yes before trying ScreenCaptureKit again. A try already
+                // inside CaptureRestart reports its own failure there.
+                if !inCaptureRestartTry { await beginPermissionRetry(for: source, error: error) }
+                active = .none
+            } else if virtualDisplay, stage.isStaged, let w = picked {
                 // The display filter failed to start: send the window home and stream it there.
                 print("Capture on the virtual display failed: \(error); retrying with the real window.")
                 status.update { $0.lastStageFailure = "capture on the display failed" }
@@ -5304,8 +5338,50 @@ package final class StreamCoordinator {
                                     describe: locked ? "a placeholder (this Mac is locked: nothing of it is captured)" : describe,
                                     title: locked ? "Locked" : title, kind: kind, picture: locked ? .placeholder : .display)
         } catch {
-            print("Could not start streaming \(describe): \(error)")
+            let ns = error as NSError
+            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission, !inCaptureRestartTry {
+                catalog.noteCaptureRefused("starting the Desktop again", error: error)
+                await beginPermissionRetry(for: .desktop, error: error)
+            } else {
+                print("Could not start streaming \(describe): \(error)")
+            }
             active = .none
+        }
+    }
+
+    /// Plans CaptureRestart's limited retry after a capture start was refused for permission. The rule's tries wait for
+    /// the permission rule to say yes (makeCaptureTry), so a confirmed no makes no ScreenCaptureKit call meanwhile and
+    /// a short refusal comes back by itself.
+    private func beginPermissionRetry(for source: StreamSource, error: Error) async {
+        guard let wanted = Self.restartWanted(source), catalog.clientCount > 0 else { return }
+        let ns = error as NSError
+        let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
+        let decision = captureRestart.stopped(cause, code: CaptureRestart.codeWords(domain: ns.domain, code: ns.code),
+                                              wanted: wanted, what: captureWords(source), context: captureContext(for: wanted),
+                                              at: restartClock, permissionAllowed: true)
+        await applyCaptureDecision(decision)
+    }
+
+    /// Polls the light Screen Recording check while a pick waits; runs the newest waiting pick once it says yes. No
+    /// ScreenCaptureKit call is made here, so a confirmed no cannot raise the permission window meanwhile.
+    private func watchPermissionForPick() {
+        guard permissionWatch == nil else { return }
+        permissionWatch = Task { @MainActor [weak self] in
+            defer { self?.permissionWatch = nil }
+            while let self, !self.shuttingDown {
+                if ScreenRecordingAccess.shared.permission(activity: "waiting for Screen Recording permission") == .yes {
+                    if let pending = self.pendingPermissionPick {
+                        self.pendingPermissionPick = nil
+                        await self.handlePick(pending.source, why: pending.why)
+                    }
+                    return
+                }
+                if self.catalog.clientCount == 0 {
+                    self.pendingPermissionPick = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
 
@@ -5340,6 +5416,13 @@ package final class StreamCoordinator {
                                         width: pixels.width, height: pixels.height, describe: describe, title: title, kind: .window, picture: .window)
                 return
             } catch let next {
+                let ns = next as NSError
+                if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission, !inCaptureRestartTry {
+                    catalog.noteCaptureRefused("starting a window again", error: next)
+                    await beginPermissionRetry(for: .window(id), error: next)
+                    active = .none
+                    return
+                }
                 error = next
                 tries += 1
             }
@@ -5953,7 +6036,7 @@ package final class StreamCoordinator {
         await applyCaptureDecision(captureRestart.stopped(cause,
                                                           code: CaptureRestart.codeWords(domain: e.domain, code: e.code),
                                                           wanted: wanted, what: captureWords(active), context: captureContext(for: wanted),
-                                                          at: restartClock, permissionAllowed: ScreenRecordingAccess.shared.allowed(activity: "deciding whether to retry a stopped capture")))
+                                                          at: restartClock, permissionAllowed: true))
     }
 
     /// A capture's stream started (WindowCapture's, or the test pattern's): the plan ends, said after tries.
@@ -6005,6 +6088,9 @@ package final class StreamCoordinator {
     /// display woken, then what streamed started again through the same `select` a pick goes through (a restart in
     /// place while `active` still names it).
     private func makeCaptureTry(plan: Int) async {
+        // While the permission rule is checking or says no, wait for its light check without spending a try or making
+        // a ScreenCaptureKit call; the try then runs by itself when it says yes.
+        if !synthetic, !(await waitForCapturePermission(plan: plan)) { return }
         let free = await waitForSwitch()
         let (number, early) = captureRestart.due(plan: plan, context: captureContext, at: restartClock)
         guard number != nil, let wanted = captureRestart.wanted else { await applyCaptureDecision(early); return }
@@ -6013,7 +6099,7 @@ package final class StreamCoordinator {
                 catalog.noteCaptureRefused("starting a capture again" + (code.map { " (\($0))" } ?? ""))
             }
             await applyCaptureDecision(captureRestart.tried(o, context: captureContext, at: restartClock,
-                                                             permissionAllowed: ScreenRecordingAccess.shared.allowed(activity: "deciding whether to retry a capture")))
+                                                             permissionAllowed: true))
         }
         guard free else { print("Capture: a switch under way has not ended in 30 s."); await outcome(.failed(.noAnswer, code: nil)); return }
         // One look at the windows and the displays (never waited for past WindowCatalog.lookAnswer, and made even while
@@ -6042,11 +6128,23 @@ package final class StreamCoordinator {
         if let stop = captureRestart.recheck(context: captureContext) { await applyCaptureDecision(stop); return }
         capture.forgetStartFailure()
         testStartFailure = nil
+        inCaptureRestartTry = true
         await select(source, why: .captureBack)
+        inCaptureRestartTry = false
         if active == source { await outcome(.started); return }
         let failure = (synthetic ? testStartFailure : capture.lastStartFailure).map { $0 as NSError }
         await outcome(.failed(failure.map { CaptureRestart.cause(domain: $0.domain, code: $0.code) } ?? .other("Sill", 0),
                               code: failure.flatMap { CaptureRestart.codeWords(domain: $0.domain, code: $0.code) }))
+    }
+
+    /// Waits while a CaptureRestart try cannot call ScreenCaptureKit yet (the permission rule is checking or says no),
+    /// polling only the light check. False when the plan ended meanwhile (another pick, no device, quitting).
+    private func waitForCapturePermission(plan: Int) async -> Bool {
+        while !shuttingDown, catalog.clientCount > 0, captureRestart.phase == .trying, captureRestart.plan == plan {
+            if ScreenRecordingAccess.shared.permission(activity: "waiting to retry a capture") == .yes { return true }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return false
     }
 
     /// Before a try: a display that reads asleep (the Desktop's, else the main display), or none on at all, is woken as
@@ -7113,7 +7211,7 @@ package final class StreamCoordinator {
         let real = appKitLoop && !synthetic
         return VirtualDesktopWords.note(testHost: synthetic && !testVirtualDesktop, appKitLoop: appKitLoop || testVirtualDesktop,
                                         apiProblem: real ? virtualDesktopAPIProblem : nil,
-                                        screenRecording: testVirtualDesktop || ScreenRecordingAccess.shared.allowed(activity: "checking the Virtual Desktop"),
+                                        screenRecording: testVirtualDesktop || ScreenRecordingAccess.shared.permission(activity: "checking the Virtual Desktop") == .yes,
                                         failure: virtualDesktopFailure, guardHolds: !ownRules && displayGuard?.holds == true,
                                         offConsole: !ownRules && lockReading == .offConsole)
     }

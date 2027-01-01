@@ -664,7 +664,7 @@ do {
     let observed = part(model, from: "    private func observePresentation() {", to: "\n    }\n")
     let two = part(access, from: "    private func readStatus(fresh: Bool) {", to: "\n    }\n")
     check(observed.contains("self?.permissions.refreshStatus()") && !observed.contains("permissions.refresh()"), "a change of the status reads the two permissions it shows")
-    check(two.contains("ScreenRecordingAccess.shared.refresh(activity:") && two.contains("ScreenRecordingAccess.shared.allowed(activity:") && two.contains("AXIsProcessTrusted()")
+    check(two.contains("ScreenRecordingAccess.shared.freshPermission(activity:") && two.contains("ScreenRecordingAccess.shared.permission(activity:") && two.contains("AXIsProcessTrusted()")
           && !two.contains("cameraAccess()") && !two.contains("RemovableVolumesAccess")
           && !two.contains("MacClipboard") && !two.contains("AudioCaptureAccess"), "and no other")
     check(part(access, from: "    func refresh() {", to: "\n    }\n").contains("        readStatus(fresh: true)\n"), "a whole look reads them too")
