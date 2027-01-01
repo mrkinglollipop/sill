@@ -1,9 +1,12 @@
 import Foundation
 
-/// Default Computer on the client (DefaultMacPolicy): its choice, its launch opening the saved Mac
-/// by the same rows and dials a tap uses, its quiet changes of route, and stopping it.
+/// Default Computer on the client (DefaultMacPolicy): its choice; opening it on a cold launch and on a
+/// return to the front after a stay in the background; trying home and Remote Access in turn, the other
+/// at once and waiting only after both failed; pausing in the background; retrying at once on return or
+/// a path change; and stopping it. It follows the existing connect path, one dial at a time, and leaves
+/// a fallback/reconnect already dialling the same Mac to that dial.
 extension StreamClient {
-    /// Whether this process already looked at opening the default Mac: a cold launch does, once.
+    /// Whether this process already looked at opening the default Mac on a cold launch: once.
     private static var defaultLaunchClaimed = false
 
     #if DEBUG
@@ -42,18 +45,91 @@ extension StreamClient {
               DefaultMacPolicy.usable(revoked: mac.revoked == true, newKey: mac.newKey == true, hasPin: mac.fingerprintData != nil) else { return }
         let overridden = quickOpening != nil || pendingLink != nil || pairing != .idle || homeAsk != nil
         guard DefaultMacPolicy.shouldBegin(stored: stored, usable: true, setup: setupShows, override: overridden, connected: connected) else { return }
-        let name = displayName(stored)
-        let now = ProcessInfo.processInfo.systemUptime
-        defaultOpening = DefaultMacPolicy.begin(macID: stored, name: name, now: now)
-        setStatus(DefaultMacPolicy.Copy.opening(name: name), kind: .message)
+        beginDefaultLaunch(macID: stored, now: ProcessInfo.processInfo.systemUptime)
         #if DEBUG
-        print("default: opening to \(name) (\(stored)) on this launch")
+        print("default: opening to \(displayName(stored)) (\(stored)) on this launch")
         #endif
-        scheduleDefaultLaunchCheck()
+    }
+
+    /// Sill went to the background: record when, pause the retries, and stop looking until it is back
+    /// in front. Anything already dialling finishes or is left to the other reconnect that owns it.
+    func defaultAppBackgrounded() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if defaultBackgroundAt == nil { defaultBackgroundAt = now }
+        defaultLaunchCheck?.cancel()
+        defaultLaunchCheck = nil
+        if defaultOpening != nil, reconnect != nil {
+            reconnectCheck?.cancel()
+            reconnectCheck = nil
+        }
+        #if DEBUG
+        if let a = defaultOpening { print("default: \(a.name) paused in the background") }
+        #endif
+    }
+
+    /// Sill came back to the front. With an opening under way, try at once. With the list showing,
+    /// no session, no dial and no reconnect of its own, and at least a minute in the background,
+    /// treat the return as an opening too. A quick switch away, or leaving a Mac with Sill in front,
+    /// does not.
+    func defaultAppBecameActive(setupShows: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let began = defaultBackgroundAt else { return }
+        defaultBackgroundAt = nil
+        let stayed = now - began
+        if defaultOpening != nil {
+            resumeDefaultLaunchOnReturn(now: now)
+            return
+        }
+        guard let stored = defaultMac, let mac = savedMac(stored),
+              DefaultMacPolicy.usable(revoked: mac.revoked == true, newKey: mac.newKey == true, hasPin: mac.fingerprintData != nil) else { return }
+        let overridden = quickOpening != nil || pendingLink != nil || pairing != .idle || homeAsk != nil
+        let open = DefaultMacPolicy.shouldOpenOnReturn(backgroundFor: stayed, stored: stored, usable: true,
+                                                       setup: setupShows, override: overridden, connected: connected,
+                                                       session: session != nil, connecting: connection != nil || remoteDial != nil,
+                                                       reconnecting: reconnect != nil, awaitingReconnect: reconnectAtReturn != nil,
+                                                       windowShown: windowPlace == .shown)
+        guard open else { return }
+        beginDefaultLaunch(macID: stored, now: now)
+        #if DEBUG
+        print("default: back in front after \(Int(stayed)) s; opening to \(displayName(stored)) (\(stored))")
+        #endif
+    }
+
+    /// The network path changed while the default opening is trying: try at once. A dial already in
+    /// flight is not raced; its end is followed by an immediate retry.
+    func defaultLaunchPathChanged() {
+        guard var a = defaultOpening, !connected else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        a = DefaultMacPolicy.nudged(a, now: now)
+        defaultOpening = a
+        if let r = reconnect {
+            if connection != nil || remoteDial != nil {
+                a.retryNow = true
+                defaultOpening = a
+                scheduleDefaultLaunchCheck()
+                return
+            }
+            var next = r
+            next.nextRemoteAt = 0
+            next.rowDials = 0
+            next.lastRowDialAt = nil
+            reconnect = next
+            reconnectCheck?.cancel()
+            reconnectCheck = nil
+            reconnectRevivedByDefault()
+            scheduleDefaultLaunchCheck()
+            return
+        }
+        if connection != nil || remoteDial != nil {
+            scheduleDefaultLaunchCheck()
+            return
+        }
+        advanceDefaultLaunch()
     }
 
     /// The person chose another Mac, opened a link, started pairing, or tapped Stop: the launch's
-    /// default opening ends here. With `cancelDial`, its own dial in flight is let go quietly too.
+    /// default opening ends here. With `cancelDial`, its own dial (or the fallback/reconnect it
+    /// started) is let go quietly too.
     func endDefaultLaunch(cancelDial: Bool = true) {
         guard defaultOpening != nil else { return }
         #if DEBUG
@@ -62,7 +138,12 @@ extension StreamClient {
         defaultOpening = nil
         defaultLaunchCheck?.cancel()
         defaultLaunchCheck = nil
-        if cancelDial, !connected { cancelDefaultDial() }
+        if cancelDial, !connected {
+            reconnect = nil
+            reconnectCheck?.cancel()
+            reconnectCheck = nil
+            cancelDefaultDial()
+        }
     }
 
     /// Stop, on the banner: ends the launch's opening and goes back to the ordinary connect screen.
@@ -82,7 +163,7 @@ extension StreamClient {
         defaultLaunchCheck?.cancel()
         defaultLaunchCheck = nil
         #if DEBUG
-        print("default: connected to \(a.name) on try \(a.attempts)")
+        print("default: connected to \(a.name) after \(a.attempts) try\(a.attempts == 1 ? "" : "s")")
         #endif
     }
 
@@ -105,86 +186,204 @@ extension StreamClient {
         }
     }
 
-    /// Called whenever the rows change or a check comes due: dial the default Mac's row when one is
-    /// there, notice a dial that ended, and make the next quiet try.
+    /// Called whenever the rows change or a check comes due: notices a dial that ended, and dials the
+    /// next route or schedules the next quiet try.
     func continueDefaultLaunch() {
+        advanceDefaultLaunch()
+    }
+
+    /// The next look at the launch's opening: notices a dial that ended and makes a due try.
+    func checkDefaultLaunch() {
+        defaultLaunchCheck = nil
+        advanceDefaultLaunch()
+    }
+
+    // MARK: - Carrying it out
+
+    private func beginDefaultLaunch(macID: String, now: Double) {
+        let name = displayName(macID)
+        defaultOpening = DefaultMacPolicy.begin(macID: macID, name: name, now: now)
+        setStatus(DefaultMacPolicy.Copy.opening(name: name), kind: .message)
+        continueDefaultLaunch()
+    }
+
+    /// Return to the front with an opening under way: try at once. A dial in flight is followed by an
+    /// immediate retry if it fails; one owned by a reconnect has its retry position reset.
+    private func resumeDefaultLaunchOnReturn(now: Double) {
+        guard var a = defaultOpening else { return }
+        a = DefaultMacPolicy.nudged(a, now: now)
+        defaultOpening = a
+        if let r = reconnect {
+            if connection != nil || remoteDial != nil {
+                a.retryNow = true
+                defaultOpening = a
+                scheduleDefaultLaunchCheck()
+                return
+            }
+            var next = r
+            next.nextRemoteAt = 0
+            next.rowDials = 0
+            next.lastRowDialAt = nil
+            reconnect = next
+            reconnectCheck?.cancel()
+            reconnectCheck = nil
+            reconnectRevivedByDefault()
+            scheduleDefaultLaunchCheck()
+            return
+        }
+        if connection != nil || remoteDial != nil {
+            scheduleDefaultLaunchCheck()
+            return
+        }
+        advanceDefaultLaunch()
+    }
+
+    /// One pass of the opening: wait while a dial is in flight, notice its failed end, pick the next
+    /// route (the other at once, or the wait only after every available route failed), and schedule
+    /// the next look. Paused in the background and while another dial owns the same Mac.
+    private func advanceDefaultLaunch() {
         guard var a = defaultOpening else { return }
         if connected { defaultLaunchConnected(); return }
         if quickOpening != nil || pendingLink != nil || pairing != .idle || homeAsk != nil {
             endDefaultLaunch(cancelDial: true)
             return
         }
-        let now = ProcessInfo.processInfo.systemUptime
-        if a.phase == .unreachable, !DefaultMacPolicy.canRetry(a, now: now) { return }
-        if a.phase == .waiting || a.phase == .unreachable {
-            guard DefaultMacPolicy.canRetry(a, now: now) || a.phase == .waiting else { return }
-            let rows = macs.map { row in
-                (macID: row.savedID, remote: row.route == .remote,
-                 pinned: row.savedID == a.macID && homeDecision(row, macID: a.macID, tap: true) == .pinned)
-            }
-            let mac = savedMac(a.macID)
-            let canRemote = mac.map { SavedMacs.hasAddress($0, now: Date().timeIntervalSince1970) && $0.revoked != true && $0.newKey != true } ?? false
-            let choice = DefaultMacPolicy.choice(rows: rows, macID: a.macID, lastRoute: a.lastRoute, canRemote: canRemote)
-            switch choice {
-            case .wait:
-                return
-            case .row(let i):
-                guard macs.indices.contains(i) else { return }
-                let row = macs[i]
-                a = DefaultMacPolicy.dialling(a, route: row.route == .remote ? .remote : .home, now: now)
-                defaultOpening = a
-                let failedStatus = a.failureText
-                connect(to: row, quick: true)
-                if a.quiet, let failedStatus, !connected { status = failedStatus }
-                scheduleDefaultLaunchCheck()
-            case .remoteSaved:
-                a = DefaultMacPolicy.dialling(a, route: .remote, now: now)
-                defaultOpening = a
-                let failedStatus = a.failureText
-                dialSaved(a.macID, why: .tap)
-                if a.quiet, let failedStatus, !connected { status = failedStatus }
-                scheduleDefaultLaunchCheck()
-            }
+        if let mac = savedMac(a.macID), !DefaultMacPolicy.usable(revoked: mac.revoked == true, newKey: mac.newKey == true, hasPin: mac.fingerprintData != nil) {
+            endDefaultLaunch(cancelDial: true)
+            return
         }
-    }
-
-    /// The next look at the launch's opening: notices a dial that ended and makes a due quiet try.
-    func checkDefaultLaunch() {
-        defaultLaunchCheck = nil
-        guard var a = defaultOpening else { return }
-        if connected { defaultLaunchConnected(); return }
+        guard !appInBackground else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if a.phase == .dialling, connection == nil, remoteDial == nil {
+
+        // A reconnect/automatic fallback dialling the same Mac owns the line: one dial at a time.
+        if let r = reconnect {
+            if connection != nil || remoteDial != nil {
+                if a.phase == .dialling {
+                    a = DefaultMacPolicy.delegatedFallback(a, now: now, why: nil, inFlight: true)
+                    defaultOpening = a
+                }
+                scheduleDefaultLaunchCheck()
+                return
+            }
+            if a.phase == .dialling {
+                a = DefaultMacPolicy.delegatedFallback(a, now: now, why: status, inFlight: false)
+                defaultOpening = a
+                #if DEBUG
+                print("default: \(a.name) unreachable after the reconnect’s fallback; still trying quietly")
+                #endif
+            }
+            if a.retryNow {
+                a.retryNow = false
+                defaultOpening = a
+                var next = r
+                next.nextRemoteAt = 0
+                next.rowDials = 0
+                next.lastRowDialAt = nil
+                reconnect = next
+                reconnectCheck?.cancel()
+                reconnectCheck = nil
+                reconnectRevivedByDefault()
+            }
+            scheduleDefaultLaunchCheck()
+            return
+        }
+
+        // The reconnect that owned the line ended without a session: take the retries back at once.
+        if a.delegated {
+            a = DefaultMacPolicy.retakingAfterDelegate(a, now: now)
+            defaultOpening = a
+        }
+
+        if a.phase == .dialling {
+            if connection != nil || remoteDial != nil {
+                defaultOpening = a
+                scheduleDefaultLaunchCheck()
+                return
+            }
             let why = status
             a = DefaultMacPolicy.failed(a, now: now, why: why)
-            defaultOpening = a
             if why == DefaultMacPolicy.Copy.opening(name: a.name) {
-                setStatus(DefaultMacPolicy.Copy.unreachable(name: a.name, stillTrying: DefaultMacPolicy.stillTrying(a)), kind: .message)
+                setStatus(DefaultMacPolicy.Copy.unreachable(name: a.name), kind: .message)
                 a.failureText = status
-                defaultOpening = a
             }
+            let (after, retryAtOnce) = DefaultMacPolicy.afterRetryNow(a)
+            a = after
+            if retryAtOnce { a = DefaultMacPolicy.ready(a) }
+            defaultOpening = a
             #if DEBUG
             print("default: \(a.name) did not answer on try \(a.attempts) (\(a.lastRoute.map { "\($0)" } ?? "?")); "
-                  + (a.nextTryAt.map { _ in "next in \(DefaultMacPolicy.wait(after: a.attempts)) s" } ?? "no more tries"))
+                  + (retryAtOnce ? "trying at once (path or return)"
+                                 : (a.failedRoutes.contains(.home) && a.failedRoutes.contains(.remote) ? "both ways failed" : "other way next")))
             #endif
         }
-        continueDefaultLaunch()
-        scheduleDefaultLaunchCheck()
+
+        // Not dialling: wait for the next due time, or pick a route now.
+        if let at = a.nextTryAt, now < at, !a.retryNow {
+            defaultOpening = a
+            scheduleDefaultLaunchCheck()
+            return
+        }
+        if a.nextTryAt != nil { a = DefaultMacPolicy.ready(a) }
+        defaultOpening = a
+
+        let rows = macs.map { row in
+            (macID: row.savedID, remote: row.route == .remote,
+             pinned: row.savedID == a.macID && homeDecision(row, macID: a.macID, tap: true) == .pinned)
+        }
+        let mac = savedMac(a.macID)
+        let canRemote = mac.map { SavedMacs.hasAddress($0, now: Date().timeIntervalSince1970) && $0.revoked != true && $0.newKey != true } ?? false
+        switch DefaultMacPolicy.step(rows: rows, macID: a.macID, canRemote: canRemote, failedRoutes: a.failedRoutes) {
+        case .waitForRow:
+            defaultOpening = a
+            scheduleDefaultLaunchCheck()
+        case .bothFailed:
+            a = DefaultMacPolicy.exhausted(a, now: now)
+            defaultOpening = a
+            #if DEBUG
+            print("default: \(a.name) unreachable on both ways (round \(a.cycles)); next try in \(DefaultMacPolicy.wait(afterCycle: a.cycles)) s")
+            #endif
+            scheduleDefaultLaunchCheck()
+        case .dial(let choice, let route):
+            // One dial at a time: never beside a connection or a remote dial already in flight.
+            guard connection == nil, remoteDial == nil else { scheduleDefaultLaunchCheck(); return }
+            a = DefaultMacPolicy.dialling(a, route: route, now: now)
+            defaultOpening = a
+            let failureText = a.failureText
+            switch choice {
+            case .row(let i):
+                guard macs.indices.contains(i) else { defaultOpening = a; scheduleDefaultLaunchCheck(); return }
+                connect(to: macs[i], quick: true)
+            case .remoteSaved:
+                dialSaved(a.macID, why: .tap)
+            }
+            if a.failed, let failureText, !connected { status = failureText }
+            #if DEBUG
+            let how = route == .home ? "home" : "Remote"
+            print("default: \(a.name) try \(a.attempts) via \(how)\(a.failed ? " (quiet)" : "")")
+            #endif
+            scheduleDefaultLaunchCheck()
+        }
     }
 
-    /// The next look at the launch's opening: often enough to notice a dial's end, at the quiet
-    /// retry's due time while it waits, and not at all once the tries are spent (Stop or a tap still ends it).
+    /// The reconnect was nudged to look now; if the client is the base one (no automatic home fallback)
+    /// this is just `reconnectIfListed`, which does nothing when there is no reconnect.
+    private func reconnectRevivedByDefault() {
+        if reconnect != nil { _ = reconnectIfListed() }
+    }
+
+    /// The next look: often enough to notice a dial's end, at the quiet retry's due time, paused in the
+    /// background, and not at all without an opening.
     private func scheduleDefaultLaunchCheck() {
         defaultLaunchCheck?.cancel()
-        guard let a = defaultOpening else { defaultLaunchCheck = nil; return }
+        guard let a = defaultOpening, !appInBackground else { defaultLaunchCheck = nil; return }
         let now = ProcessInfo.processInfo.systemUptime
         let delay: Double
         switch a.phase {
         case .dialling: delay = 0.25
         case .waiting: delay = 1
         case .unreachable:
-            guard let at = a.nextTryAt else { defaultLaunchCheck = nil; return }
-            delay = at > now ? at - now : 1
+            if let at = a.nextTryAt, at > now { delay = at - now }
+            else { delay = a.delegated ? 0.5 : 1 }
         }
         let work = DispatchWorkItem { [weak self] in self?.checkDefaultLaunch() }
         defaultLaunchCheck = work

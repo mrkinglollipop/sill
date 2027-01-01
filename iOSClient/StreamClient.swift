@@ -244,6 +244,8 @@ final class StreamClient: ObservableObject {
     @Published var defaultMacID: String?
     @Published var defaultOpening: DefaultMacPolicy.Attempt?
     var defaultLaunchCheck: DispatchWorkItem?
+    /// When Sill went to the background, for Default Computer's return-to-front opening (DefaultMacPolicy).
+    var defaultBackgroundAt: Double?
     /// A quick launch under way, and whether it is what taps now (StreamClient+QuickOpen).
     var quickOpening: QuickOpenPolicy.Pending?
     var quickOpenActs = false
@@ -1795,9 +1797,11 @@ final class StreamClient: ObservableObject {
         // the return may have been made before Wi-Fi was back.
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.becameActive()
+            self?.defaultAppBecameActive(setupShows: SetupMemory.shared.shows)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.appInBackground = true
+            self?.defaultAppBackgrounded()
             self?.runningChanged()
             self?.beginBackgroundGrace()
         }

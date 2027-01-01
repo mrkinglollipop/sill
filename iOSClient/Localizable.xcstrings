@@ -3941,11 +3941,18 @@
       }
     },
     "%@ didn’t allow this %@. It can ask again in a few minutes." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ hat dieses %2$@ nicht erlaubt. In einigen Minuten kann es erneut fragen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ didn’t allow this %2$@. It can ask again in a few minutes."
           }
         },
         "es" : {
@@ -3993,11 +4000,18 @@
       }
     },
     "%@ didn’t allow this %@. To ask again, unplug it and plug it back in." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ hat dieses %2$@ nicht erlaubt. Um erneut zu fragen, trenne es vom Kabel und schließe es wieder an."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ didn’t allow this %2$@. To ask again, unplug it and plug it back in."
           }
         },
         "es" : {
@@ -5117,11 +5131,18 @@
       }
     },
     "%@ has an older Sill that can’t tell where you’re typing, so this is on for passwords, Terminal, and code too. Update Sill on %@ to fix that." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ hat ein älteres Sill, das nicht erkennt, wo du schreibst. Deshalb ist dies auch bei Passwörtern, im Terminal und in Code an. Aktualisiere Sill auf %2$@, um das zu beheben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ has an older Sill that can’t tell where you’re typing, so this is on for passwords, Terminal, and code too. Update Sill on %2$@ to fix that."
           }
         },
         "es" : {
@@ -6183,11 +6204,18 @@
       }
     },
     "%@ is locked. Type the password on %@’s screen." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%1$@ ist gesperrt. Gib das Passwort auf dem Bildschirm von %2$@ ein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is locked. Type the password on %2$@’s screen."
           }
         },
         "es" : {
@@ -26526,11 +26554,18 @@
       }
     },
     "Can’t see %@’s screen? Connect this %@ to it with a cable, then click Allow on the Mac through Screen Sharing." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Du siehst den Bildschirm von %1$@ nicht? Verbinde dieses %2$@ per Kabel damit und klicke dann über die Bildschirmfreigabe auf dem Mac auf „Erlauben“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Can’t see %1$@’s screen? Connect this %2$@ to it with a cable, then click Allow on the Mac through Screen Sharing."
           }
         },
         "es" : {
@@ -28101,11 +28136,18 @@
       }
     },
     "Click Allow on %@ to pair this %@." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Klicke auf %1$@ auf „Erlauben“, um dieses %2$@ zu koppeln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Click Allow on %1$@ to pair this %2$@."
           }
         },
         "es" : {
@@ -31271,7 +31313,6 @@
         }
       }
     },
-    "Couldn’t reach %@." : {},
     "Couldn’t reach %@. Still trying quietly." : {},
     "Couldn’t save the recording: %@." : {
       "localizations" : {
@@ -45725,11 +45766,18 @@
       }
     },
     "Just making sure! You’re about to tip %@ every month. You’ll pay %@ today, then %@ each month until you cancel." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Nur zur Sicherheit! Du gibst gleich jeden Monat %1$@ Trinkgeld. Du zahlst heute %2$@ und danach %3$@ pro Monat, bis du kündigst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Just making sure! You’re about to tip %1$@ every month. You’ll pay %2$@ today, then %3$@ each month until you cancel."
           }
         },
         "es" : {
@@ -45987,11 +46035,18 @@
       }
     },
     "Keeps %@’s password on this %@, readable only with %@, never with the passcode. When %@ is locked, tap Unlock and it types the password on its lock screen. Anyone who can pass %@ on this %@ can unlock %@." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Bewahrt das Passwort von %1$@ auf diesem %2$@ auf, lesbar nur mit %3$@, nie mit dem Code. Ist %4$@ gesperrt, tippe auf „Entsperren“, und das Passwort wird auf dem Sperrbildschirm eingegeben. Wer sich auf diesem %6$@ mit %5$@ ausweisen kann, kann %7$@ entsperren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Keeps %1$@’s password on this %2$@, readable only with %3$@, never with the passcode. When %4$@ is locked, tap Unlock and it types the password on its lock screen. Anyone who can pass %5$@ on this %6$@ can unlock %7$@."
           }
         },
         "es" : {
@@ -48164,7 +48219,7 @@
     },
     "ListSeparator" : {
       "comment" : "Between the items of a list but the last two",
-      "extractionState" : "manual",
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -83723,7 +83778,6 @@
         }
       }
     },
-    "Tap it to try again, or pick another Mac." : {},
     "Tap one on the next screen to connect." : {
       "localizations" : {
         "de" : {
@@ -96959,11 +97013,18 @@
       }
     },
     "Unlock %@ to pair this %@." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Entsperre %1$@, um dieses %2$@ zu koppeln."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Unlock %1$@ to pair this %2$@."
           }
         },
         "es" : {
@@ -101427,11 +101488,18 @@
       }
     },
     "While an app on %@ listens, this %@’s microphone and the sound from %@ go on after you leave Sill. Your microphone is only heard if you turn on Share Microphone." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Solange eine App auf %1$@ zuhört, laufen das Mikrofon dieses %2$@ und der Ton von %3$@ weiter, wenn du Sill verlässt. Dein Mikrofon ist nur zu hören, wenn du „Mikrofon teilen“ einschaltest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "While an app on %1$@ listens, this %2$@’s microphone and the sound from %3$@ go on after you leave Sill. Your microphone is only heard if you turn on Share Microphone."
           }
         },
         "es" : {
@@ -103684,11 +103752,18 @@
       }
     },
     "Your %@’s keyboard suggests words and fixes typos when you type on %@, just like in your other apps. You’ll see a word change on %@ right after you type it, and the keyboard gets a little taller. It stays off for passwords, search boxes, Terminal, and code, and with a keyboard connected." : {
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Die Tastatur deines %1$@ schlägt Wörter vor und korrigiert Tippfehler, wenn du auf %2$@ schreibst, genau wie in deinen anderen Apps. Ein Wort ändert sich auf %3$@, kurz nachdem du es getippt hast, und die Tastatur wird etwas höher. Bei Passwörtern, Suchfeldern, Terminal und Code sowie mit angeschlossener Tastatur bleibt das aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Your %1$@’s keyboard suggests words and fixes typos when you type on %2$@, just like in your other apps. You’ll see a word change on %3$@ right after you type it, and the keyboard gets a little taller. It stays off for passwords, search boxes, Terminal, and code, and with a keyboard connected."
           }
         },
         "es" : {

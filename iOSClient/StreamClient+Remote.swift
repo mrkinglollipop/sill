@@ -476,6 +476,7 @@ extension StreamClient {
                 guard let self, signature != self.pathSignature else { return }
                 self.pathSignature = signature
                 if self.reconnect != nil { self.reconnectIfListed() }
+                self.defaultLaunchPathChanged()
             }
         }
         monitor.start(queue: queue)

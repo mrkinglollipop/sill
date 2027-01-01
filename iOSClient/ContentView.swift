@@ -2457,10 +2457,9 @@ struct DefaultOpeningBanner: View {
     let opening: DefaultMacPolicy.Attempt
     let stop: () -> Void
 
-    private var failed: Bool { opening.phase == .unreachable || opening.quiet }
-    private var stillTrying: Bool { DefaultMacPolicy.stillTrying(opening) }
+    private var failed: Bool { opening.failed || opening.phase == .unreachable }
     private var title: String {
-        failed ? DefaultMacPolicy.Copy.unreachable(name: opening.name, stillTrying: stillTrying)
+        failed ? DefaultMacPolicy.Copy.unreachable(name: opening.name)
                : DefaultMacPolicy.Copy.opening(name: opening.name)
     }
 
@@ -2484,7 +2483,7 @@ struct DefaultOpeningBanner: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(DefaultMacPolicy.Copy.note(failed: failed, stillTrying: stillTrying))
+                Text(DefaultMacPolicy.Copy.note(failed: failed))
                     .font(.system(size: 13))
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
