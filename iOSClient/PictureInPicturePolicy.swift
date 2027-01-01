@@ -291,8 +291,8 @@ enum PictureInPicturePolicy {
         /// Multitasking & Gestures › Picture in Picture. `device`: "iPhone" or "iPad", whose system is iPadOS.
         static func footnote(mac: String, device: String) -> String {
             let system = device == "iPad" ? "iPadOS" : "iOS"
-            let path = device == "iPad" ? "Settings › Multitasking & Gestures › Picture in Picture"
-                                        : "Settings › General › Picture in Picture"
+            let path = device == "iPad" ? String(localized: "Settings › Multitasking & Gestures › Picture in Picture")
+                                        : String(localized: "Settings › General › Picture in Picture")
             return String(localized: "Leave Sill while \(mac)’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. That window only shows the picture: tap it to come back to Sill. If \(system) doesn’t start it by itself, turn on Start PiP Automatically in \(path).")
         }
     }
