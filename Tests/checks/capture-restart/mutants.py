@@ -142,6 +142,8 @@ MUTANTS = [
     (LEFT, "L22 gives up on an abandoned stream's stop notice", "            return Update(lines: [\"\\(entry.tag): macOS reported the abandoned stream stopped", "            return Update(lines: [\"\\(entry.tag): ignored the abandoned stream stopped"),
     (LEFT, "L23 abandoned samples still deliver", "        case .abandoned, .stopping: return false\n", "        case .abandoned, .stopping: return true\n"),
     (LEFT, "L24 audio admits multiple unanswered starts", " || (lane == .audio && entries.contains { !$0.answeredStart })", ""),
+    (LEFT, "L27 a user pick pays the timeout backoff", "            if !quitting, error is AnswerWithin.NoAnswer {\n", "            if !quitting {\n"),
+    (START, "S17 loses a superseding pick after an early delegate stop", "        return current ?? pending?.stream\n", "        return current\n"),
     (LEFT, "L25 timeout doesn't resume the original waiter", "            update.result = .failure(error)\n            return update\n        }\n    }\n\n    mutating func stopped", "            return update\n        }\n    }\n\n    mutating func stopped"),
 
 ]
@@ -157,6 +159,9 @@ WIRING = [
     ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
     ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
+    ("W11 counts audio admission delay as an ordinary failure", "AudioCapture", "catch is CaptureLeftoverOwner.Book.Deferred", "catch is CancellationError"),
+    ("W12 drops repeat picks while awaiting a slot", "StreamCoordinator", "pictureRecovery?.pick = (why, caller)", "return"),
+
 ]
 if sys.argv[1:]:
     MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]

@@ -944,6 +944,18 @@ do {
     _ = neverIssued.abandon(notSent, error: CancellationError(), at: 0)
     check(!neverIssued.issue(notSent) && neverIssued.held == 0, "cancel before dispatch does not send or retain a start")
 
+    // A deliberate supersession can use the second picture slot at once. A stop that
+    // arrived just before that pick still belongs to the pending start, not the new pick.
+    var superseded: CaptureStart<Stream> = CaptureStart()
+    let endedWhileWaiting = Stream()
+    superseded.began(endedWhileWaiting, fail: { _ in })
+    _ = superseded.stopped(endedWhileWaiting, sck(-3821))
+    check(superseded.taken() === endedWhileWaiting, "a new pick takes a pending start even after its delegate stop")
+    var userPick = L()
+    let canceled = issued(Stream(), .picture, in: &userPick)
+    _ = userPick.abandon(canceled, error: CancellationError(), at: 1)
+    check(userPick.canStart(.picture, at: 1), "a different pick can immediately use the spare slot")
+
     // A stop that never answers: growing pauses, counted open throughout; a late success settles it.
     var d = L()
     let d1 = Stream()

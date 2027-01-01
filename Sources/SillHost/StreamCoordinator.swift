@@ -574,7 +574,8 @@ package final class StreamCoordinator {
     private var updatingDesktopFilter = false
     private var selectionRevision = 0
     private typealias CaptureBook = CaptureLeftoverOwner.Book
-    private var pictureRecovery: (source: StreamSource, rateOnly: Bool, task: Task<Void, Never>)?
+    private var pictureRecovery: (source: StreamSource, rateOnly: Bool,
+                                  pick: (why: SourceChange.Why?, caller: String)?, task: Task<Void, Never>)?
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -4602,10 +4603,10 @@ package final class StreamCoordinator {
     /// A pick from a device's switcher, and one that waited out a restart (select's defer): one
     /// rule for both, so a queued pick is not lost to a select that starts before its Task runs.
     /// While the active source restarts (a settings change, a resize, a rate change, the encoder
-    /// fallback, a lost display), the pick waits for it and runs once it is done: the newest
-    /// wins, and a pick of the source being restarted needs nothing. During a switch to another
-    /// source it is dropped, as before this rule existed: the device's automatic Desktop request
-    /// can land then and must not override the user's pick.
+    /// fallback, a lost display), the newest pick wins; a pick of the source restarting needs
+    /// nothing. While ScreenCaptureKit is starting a different picture, interrupt its wait and
+    /// queue the pick. Earlier in an ordinary switch the automatic Desktop request must not
+    /// override the user's pick, as before.
     ///
     /// The host cannot tell that request from a Desktop tap. The device holds it back when the
     /// user has picked since the watched window closed (StreamClient's window list); an older
@@ -4617,7 +4618,12 @@ package final class StreamCoordinator {
         if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
             print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
         }
-        if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly { return }   // the host already owes a new start for this source
+        if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly {
+            // The host already owes this source a start. Preserve the pick (including bringing
+            // a window forward), but do not do another display/filter look while the gate is shut.
+            pictureRecovery?.pick = (why, caller)
+            return
+        }
         cancelPictureRecovery()
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
         let interrupted = switching && selecting?.target != source && capture.cancelPendingStart()
@@ -5763,7 +5769,8 @@ package final class StreamCoordinator {
     /// Cancellation is not a filter or HDR failure; a timed-out or held start needs a fresh
     /// selection after the owner's gate opens, not an immediate fallback with the old filter.
     private func settledPictureWait(_ error: Error, source: StreamSource) async -> Bool {
-        guard error is CancellationError || (!synthetic && (error is AnswerWithin.NoAnswer || error is CaptureBook.Deferred)) else { return false }
+        let superseded = pickArrivedWhileSwitching != nil || pendingPermissionPick != nil || deselectWhenSettled || shuttingDown
+        guard superseded || error is CancellationError || (!synthetic && (error is AnswerWithin.NoAnswer || error is CaptureBook.Deferred)) else { return false }
         if case .window = source, !lockAllowed.windows, !shuttingDown {
             await lockedMidSwitch(source)
             return true
@@ -5790,14 +5797,19 @@ package final class StreamCoordinator {
         cancelPictureRecovery()
         let revision = selectionRevision
         print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
-        pictureRecovery = (source, rateOnly, Task { @MainActor [weak self] in
+        pictureRecovery = (source, rateOnly, nil, Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.shuttingDown, self.catalog.clientCount > 0,
                       self.selectionRevision == revision, !rateOnly || self.active == source else { break }
                 if !self.switching, CaptureLeftoverOwner.shared.canStartPicture() {
+                    let pick = self.pictureRecovery?.pick
                     self.pictureRecovery = nil
                     print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
-                    await self.select(source, why: .captureBack, rateOnly: rateOnly)
+                    if let pick {
+                        await self.handlePick(source, why: pick.why, caller: pick.caller)
+                    } else {
+                        await self.select(source, why: .captureBack, rateOnly: rateOnly)
+                    }
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(250))
@@ -5829,7 +5841,8 @@ package final class StreamCoordinator {
         } catch {
             // Locked meanwhile, or quitting: nothing of the Mac's again; the caller's.
             guard !(error is CancellationError), !(error is CaptureBook.Deferred),
-                  synthetic || !(error is AnswerWithin.NoAnswer),
+                  synthetic || !(error is AnswerWithin.NoAnswer), !deselectWhenSettled,
+                  pickArrivedWhileSwitching == nil, pendingPermissionPick == nil,
                   hdr.isOn, !shuttingDown, source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw error }
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale, width: width,
                                     height: height, describe: describe, title: title, kind: kind, picture: picture, asItIs: asItIs, hdr: .off)

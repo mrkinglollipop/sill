@@ -67,10 +67,22 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         streamLock.withLock { current = stream; ready = false }
+        // A replacement may have to wait for the previous sound stream's slot. That is not
+        // a failed sound start: keep the same request while wanted, without touching picture
+        // slots, the failure counter, or the sound's own timeout policy.
+        @MainActor func requestStart() async throws -> CaptureLeftoverOwner.Start {
+            while streamLock.withLock({ current === stream }) {
+                do {
+                    return try owner.start(stream, output: self, lane: .audio, of: of, again: false,
+                                           seconds: AudioStart.answer, what: "a sound start", late: onAnsweredLate)
+                } catch is CaptureLeftoverOwner.Book.Deferred {
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+            }
+            throw CancellationError()
+        }
         do {
-            let start = try owner.start(stream, output: self, lane: .audio, of: of, again: false,
-                                        seconds: AudioStart.answer, what: "a sound start",
-                                        late: onAnsweredLate)
+            let start = try await requestStart()
             try await start.wait()
             guard streamLock.withLock({
                 guard current === stream else { return false }

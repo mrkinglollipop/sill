@@ -171,7 +171,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
                 remove(at: i, now: now)
                 return Update(result: .failure(error))
             }
-            if !quitting {
+            if !quitting, error is AnswerWithin.NoAnswer {
                 var backoff = backoffs[entry.lane] ?? Backoff()
                 backoff.failures = min(backoff.failures + 1, Self.delays.count)
                 backoff.until = now + Self.delay(after: backoff.failures)

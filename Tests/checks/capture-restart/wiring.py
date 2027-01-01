@@ -36,6 +36,11 @@ checks = [
     ("The host can recover without needing the device to try again",
      "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "retryPictureWhenReady")
      and "await self.select(source" in body(coordinator, "retryPictureWhenReady")),
+    ("Sound waits for a free slot instead of entering the failure retry interval",
+     "catch is CaptureLeftoverOwner.Book.Deferred" in audio and "Task.sleep(for: .milliseconds(250))" in audio),
+    ("A pick during recovery keeps the user's pick semantics",
+     "pictureRecovery?.pick = (why, caller)" in coordinator
+     and "await self.handlePick(source, why: pick.why, caller: pick.caller)" in coordinator),
     ("Quit closes admission even when the app needs to leave full screen first",
      "beginQuit()" in body(coordinator, "quitBegins")),
     ("The owner retains its sample/delegate receiver across abandonment",
