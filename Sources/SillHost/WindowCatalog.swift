@@ -461,8 +461,10 @@ final class WindowCatalog {
         guard number != 0, !Self.screenless else { return nil }
         let start = ContinuousClock.now
         while true {
-            if let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 2),
-               let w = all.windows.first(where: { $0.windowID == number && Self.isOwn($0) }) { return w }
+            if let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 2) {
+                rememberOwnApplication(in: all)
+                if let w = all.windows.first(where: { $0.windowID == number && Self.isOwn($0) }) { return w }
+            }
             guard CatalogLook.seconds(ContinuousClock.now - start) < seconds else { return nil }
             try? await Task.sleep(for: .milliseconds(100))
         }

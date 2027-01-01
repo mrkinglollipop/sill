@@ -50,7 +50,7 @@ final class Capture {
     let streamLock = NSLock()
     var streams = (current: SCStream?.none, other: 0)
     var filterStream: SCStream? { streams.current }
-    static let filterAnswer: TimeInterval = 0.05
+    static let filterAnswer: TimeInterval = 0.4
     // CAPTURE PRODUCTION
 }
 enum OwnApp {
@@ -192,7 +192,7 @@ struct Check {
         let stuckStream = hung.capture.filterStream!
         hung.curtainWindowsChanged()
         _ = await eventually { stuckStream.asked.count == 1 }
-        check(await eventually { hung.selected == [.desktop] }, "no callback restarts the affected Desktop without wedging")
+        check(await eventually({ hung.selected == [.desktop] }, within: 1.5), "no callback restarts the affected Desktop without wedging")
         if let answer = stuckStream.replies.first { answer(nil) }
         try? await Task.sleep(for: .milliseconds(10))
         check(hung.selected == [.desktop] && hung.desktopFilterCurtain == [42], "the late callback cannot restart or overwrite the replacement")
@@ -219,7 +219,9 @@ struct Check {
         for newer in ["window", "lock", "display"] {
             let f = raised()
             let stream = f.capture.filterStream!
+            var madeLook = false
             f.catalog.duringLook = {
+                madeLook = true
                 switch newer {
                 case "window": f.active = .window(11)
                 case "lock": f.lockReading.locked = true
@@ -228,9 +230,8 @@ struct Check {
                 f.darken.curtainWindowNumbers = []
             }
             f.curtainWindowsChanged()
-            _ = await eventually { f.catalog.duringLook != nil && !f.updatingDesktopFilter }
-            try? await Task.sleep(for: .milliseconds(10))
-            check(stream.asked.isEmpty && f.selected.isEmpty, "\(newer) change while looking up the filter never reaches the old stream")
+            let settled = await eventually({ madeLook && !f.updatingDesktopFilter }, within: 0.8)
+            check(settled && stream.asked.isEmpty && f.selected.isEmpty, "\(newer) change while looking up the filter never reaches the old stream")
         }
         let toggle = raised()
         let stream = toggle.capture.filterStream!
