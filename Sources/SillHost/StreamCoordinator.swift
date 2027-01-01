@@ -205,6 +205,7 @@ package final class StreamCoordinator {
     private var useSoftwareEncoder = false
     private var softwareRestarts = 0
     private var lastSoftwareHangAt: CFAbsoluteTime = 0
+    private var encoderPictureRetry = EncoderPictureRetry<StreamSource>()
     /// The re-check while on the software encoder. It runs only while a device is connected, so an
     /// idle host opens no hardware session. Only the task itself clears it, when its loop has ended
     /// (`stopRecheck` only cancels), so there is never a second loop, and never two tests at once;
@@ -1513,7 +1514,10 @@ package final class StreamCoordinator {
                 if count == 0 { self.viewports = [:]; self.newestViewport = nil; self.desktopAsker = nil; self.headlessRefusedHz = nil }
                 if count == 0 { self.gestureChords.forget() }                 // and did not open a view it could close
                 // On the software encoder, the hardware is checked only while someone watches.
-                if count == 0 { self.stopRecheck() } else { self.devicesPresent(firstArrived: wasEmpty) }
+                if count == 0 {
+                    self.encoderPictureRetry.cancel()
+                    self.stopRecheck()
+                } else { self.devicesPresent(firstArrived: wasEmpty) }
                 // With nobody left, no window comes back at the unlock (LockPolicy.Restore).
                 if count == 0 { self.restore.devicesLeft() }
                 if count > 0 {
@@ -4551,10 +4555,12 @@ package final class StreamCoordinator {
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
         if switching {
             if let r = restartOf ?? startingAgain, source != r || stageHold?.blocksStaging == true {
+                encoderPictureRetry.cancel()
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
             }
             return
         }
+        encoderPictureRetry.cancel()
         picks += 1
         if case .window(let id) = source, inDock(id) {
             // Minimized: out of the Dock first, while what streams goes on; then a pick like any (this rule again, for a
@@ -4601,6 +4607,7 @@ package final class StreamCoordinator {
         case .desktop: source = .desktop; why = .locked
         case .stay: return
         }
+        if why != .encoderStopped { encoderPictureRetry.cancel() }
         MainWork.began("a switch of what streams")
         switching = true
         // A window in the Desktop's place while a pick's panel is in it: no picture shows the panel any more, so the pick ends.
@@ -4608,7 +4615,8 @@ package final class StreamCoordinator {
         if source != active || bringForward { stageHold = nil }
         selecting = (source, why)
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
-        restartOf = (source == active && source != .none) ? source : nil
+        // A pick arriving while the failed encoder is being stopped must still get its turn.
+        restartOf = (source == active && source != .none) || why == .encoderStopped ? active : nil
         defer {
             switching = false
             let retryStage = viewportSizeChangedWhileSwitching
@@ -9598,11 +9606,27 @@ package final class StreamCoordinator {
             softwareRestarts += 1
             guard softwareRestarts <= 3 else {
                 print("Software encoder hung too; stopping the stream.")
+                captureRestartPicked(.none)
+                let plan = encoderPictureRetry.stopped(active)
                 await select(.none, why: .encoderStopped)
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(EncoderPictureRetry<StreamSource>.cooldown))
+                    guard !Task.isCancelled, let self, await self.waitForSwitch() else { return }
+                    await self.tryEncoderPictureAgain(plan: plan)
+                }
                 return
             }
         }
         await select(active)
+    }
+
+    /// The cooldown or the return to hardware may resume what the watchdog stopped. A manual
+    /// pick, a lock withholding this source, or the last device leaving must still win.
+    private func tryEncoderPictureAgain(plan: Int? = nil) async {
+        guard !switching, let source = encoderPictureRetry.take(plan: plan),
+              active == .none, catalog.clientCount > 0, !shuttingDown,
+              !captureContext(for: Self.restartWanted(source)).locked else { return }
+        await select(source, why: .encoderRetry)
     }
 
     // MARK: The software fallback and the way back
@@ -9806,6 +9830,7 @@ package final class StreamCoordinator {
             await select(active)   // nothing awaited since `switching` read false: this select runs
         } else {
             print("Hardware encoder is back (\(test)); the next stream uses it.")
+            await tryEncoderPictureAgain()
         }
         return true
     }

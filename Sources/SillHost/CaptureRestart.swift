@@ -509,3 +509,28 @@ struct CaptureRestart {
         }
     }
 }
+
+/// A software encoder's watchdog, unlike ScreenCaptureKit, deliberately stopped the picture.
+/// A cooldown and a successful hardware probe race for one retry. Only the current stop's
+/// cooldown may take it; a pick or the last device leaving can forget it.
+struct EncoderPictureRetry<Source> {
+    static var cooldown: TimeInterval { 30 }
+
+    private(set) var wanted: Source?
+    private var plan = 0
+
+    mutating func stopped(_ source: Source) -> Int {
+        plan &+= 1
+        wanted = source
+        return plan
+    }
+
+    mutating func cancel() { wanted = nil }
+
+    mutating func take(plan expected: Int? = nil) -> Source? {
+        guard expected == nil || expected == plan else { return nil }
+        let source = wanted
+        wanted = nil
+        return source
+    }
+}

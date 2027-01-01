@@ -764,5 +764,28 @@ check(CaptureRestart.lockStops(nil, locked: true, lockScreenStreams: true), "not
 check(!CaptureRestart.lockStops(.window(3), locked: false, lockScreenStreams: false) && !CaptureRestart.lockStops(.desktop, locked: false, lockScreenStreams: false),
       "unlocked: nothing stopped")
 
+// A software encoder can give up while ScreenCaptureKit is still healthy. After a cooldown or
+// when the hardware returns, retry only the picture that was stopped, and only once per plan.
+do {
+    var retry = EncoderPictureRetry<CaptureRestart.Wanted>()
+    check(retry.take() == nil, "no encoder stop: hardware coming back cannot start a picture")
+    let first = retry.stopped(.window(3))
+    check(retry.take(plan: first) == .window(3), "the cooldown retries the same window")
+    check(retry.take() == nil, "hardware coming back after the cooldown cannot retry it again")
+
+    let second = retry.stopped(.desktop)
+    check(retry.take() == .desktop, "hardware can retry the Desktop without waiting for the cooldown")
+    check(retry.take(plan: second) == nil, "the old cooldown after hardware recovery has nothing to do")
+
+    let obsolete = retry.stopped(.window(4))
+    retry.cancel()
+    let current = retry.stopped(.window(5))
+    check(retry.take(plan: obsolete) == nil, "a cancelled cooldown cannot take a newer stop")
+    check(retry.take(plan: current) == .window(5), "the current cooldown still gets the newer source")
+
+    _ = retry.stopped(.window(6))
+    retry.cancel()
+    check(retry.take() == nil, "a new pick or the last device leaving forgets the stopped picture")
+}
 print("\(passes) ok, \(failures) FAIL")
 exit(failures == 0 ? 0 : 1)
