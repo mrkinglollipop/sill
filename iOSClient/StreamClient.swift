@@ -5276,6 +5276,11 @@ final class StreamClient: ObservableObject {
     /// for the Mac's list to show the last one landed, or times out.
     private struct DisplaySwitchRun {
         var target: Int
+        /// The display tapped, by the name the Mac gave it: how the switch follows it if the Mac's stops change
+        /// under it (a display comes or goes). Nil when the Mac named none.
+        var targetName: String?
+        /// How many stops the Mac listed when the run was planned.
+        var count: Int
         /// The steps not yet sent.
         var steps: [EdgeTab.DisplayStep]
         /// The step in flight.
@@ -5303,7 +5308,9 @@ final class StreamClient: ObservableObject {
         onCaretMayMove?()
         displaySwitchTimer?.cancel()
         displaySwitchTimer = nil
-        displaySwitchRun = DisplaySwitchRun(target: target, steps: steps, waiting: nil, from: nil, sentAt: Date(), timeout: 0)
+        let targetName = hostDesktopDisplayNames.flatMap { $0.count == count && target >= 1 && target <= count ? $0[target - 1] : nil }
+        displaySwitchRun = DisplaySwitchRun(target: target, targetName: targetName, count: count, steps: steps,
+                                            waiting: nil, from: nil, sentAt: Date(), timeout: 0)
         #if DEBUG
         // Layout harness (mock, no connection): show the pick locally so a photo can check the tap.
         if connection == nil {
@@ -5436,9 +5443,28 @@ final class StreamClient: ObservableObject {
         if hostDesktopDisplayNames != list.desktopDisplayNames { hostDesktopDisplayNames = list.desktopDisplayNames }
         if hostDesktopVirtual != list.desktopVirtual { hostDesktopVirtual = list.desktopVirtual }
         if hostDesktopReturns != (list.desktopReturns == true) { hostDesktopReturns = list.desktopReturns == true }
-        // This device's own step, kept on the button: let go once the Mac shows it; until then nothing is said either
-        // (a list from while the Virtual Desktop is made names another stop).
-        if displaySwitchRun != nil { checkDisplaySwitch() }
+        // A Screens switch whose stops changed under it (a display came or went): follow the display tapped by its
+        // name in the new list, or stop and let the Mac's own fallback be the working picture.
+        if let run = displaySwitchRun, let newCount = list.desktopDisplays, newCount != run.count {
+            displaySwitchTimer?.cancel()
+            displaySwitchTimer = nil
+            displaySwitchRun = nil
+            if let target = EdgeTab.retarget(name: run.targetName, names: list.desktopDisplayNames, count: newCount),
+               let current = list.desktopDisplay {
+                let steps = EdgeTab.displaySteps(current: current, target: target, count: newCount, virtual: list.desktopVirtual,
+                                                 byName: (hostDesktopByName ?? 0) >= DesktopDisplays.byNameGeneration,
+                                                 desktopStreams: active == .desktop)
+                if !steps.isEmpty {
+                    displaySwitchRun = DisplaySwitchRun(target: target, targetName: run.targetName, count: newCount, steps: steps,
+                                                        waiting: nil, from: current, sentAt: Date(), timeout: 0)
+                    sendDisplayStep()
+                }
+            }
+        } else if displaySwitchRun != nil {
+            // This device's own step, kept on the button: let go once the Mac shows it; until then nothing is said either
+            // (a list from while the Virtual Desktop is made names another stop).
+            checkDisplaySwitch()
+        }
         if let hold = desktopStepHold {
             if DesktopDisplays.holds(hold, current: list.desktopDisplay, elapsed: Date().timeIntervalSince(desktopStepHoldAt)) { return }
             keepDesktopStep(nil)

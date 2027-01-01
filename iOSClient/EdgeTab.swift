@@ -206,7 +206,7 @@ struct EdgeTabLayer: View {
     let portrait: Bool
     @Binding var menuOpen: Bool
     @Binding var panelOpen: Bool
-    let screenRows: [EdgeTab.ScreenRow]
+    let screens: EdgeTab.Screens
     let onCommand: (EdgeTabCommand) -> Void
     let onScreen: (Int) -> Void
     let onShowControls: () -> Void
@@ -224,14 +224,14 @@ struct EdgeTabLayer: View {
     @State private var idleTick = 0
 
     init(field: EdgeTab.Field, layoutKey: String, portrait: Bool, menuOpen: Binding<Bool>, panelOpen: Binding<Bool>,
-         screenRows: [EdgeTab.ScreenRow], onCommand: @escaping (EdgeTabCommand) -> Void,
+         screens: EdgeTab.Screens, onCommand: @escaping (EdgeTabCommand) -> Void,
          onScreen: @escaping (Int) -> Void, onShowControls: @escaping () -> Void, claims: EdgeTabClaims) {
         self.field = field
         self.layoutKey = layoutKey
         self.portrait = portrait
         self._menuOpen = menuOpen
         self._panelOpen = panelOpen
-        self.screenRows = screenRows
+        self.screens = screens
         self.onCommand = onCommand
         self.onScreen = onScreen
         self.onShowControls = onShowControls
@@ -275,7 +275,7 @@ struct EdgeTabLayer: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
                 if let panel {
-                    EdgeTabScreensPanel(rows: screenRows, reduceTransparency: reduceTransparency,
+                    EdgeTabScreensPanel(screens: screens, reduceTransparency: reduceTransparency,
                                         onPick: { id in screenTapped(id) }, onClose: { dismiss() })
                         .frame(width: panel.width, height: panel.height)
                         .position(x: panel.midX, y: panel.midY)
@@ -477,11 +477,12 @@ struct EdgeTabLayer: View {
         return local
     }
 
-    /// The Screens panel's height for its rows: the header (44), each row (44) and its separator, with the
-    /// mockup's padding. EdgeTab.panel caps it to the room above the keyboard.
+    /// The Screens panel's height for its rows: the header (44), the note when the Mac has one display alone, each
+    /// row (44) and its separator, with the mockup's padding. EdgeTab.panel caps it to the room above the keyboard.
     private var panelHeight: CGFloat {
-        let rows = max(1, screenRows.count)
-        return 4 + 44 + CGFloat(rows) * 44 + CGFloat(max(0, rows - 1)) + 8
+        let rows = max(1, screens.rows.count)
+        let note: CGFloat = screens.note == nil ? 0 : 36
+        return 4 + 44 + note + CGFloat(rows) * 44 + CGFloat(max(0, rows - 1)) + 8
     }
 
     /// Each menu variant's measured size, from the labels' own width at their fonts (localised text included).
@@ -762,11 +763,12 @@ struct EdgeTabMenuRow: View {
 // MARK: - The Screens panel
 
 /// The Screens panel the menu's Screens row opens: the Mac's displays and its Virtual Desktop, the one shown
-/// ticked, and the tapped one switched to; a close button and a tap outside put it away, back to full screen. The
-/// mockup's pane: 16 pt corners, a header with a 44 pt close button, 44 pt rows with hairline separators, the
-/// same glass.
+/// ticked, and the tapped one switched to; a close button and a tap outside put it away, back to full screen. With
+/// one display it says "This Mac has one display." above a single Desktop row, which offers to bring the Desktop
+/// back from a window ("Show") instead of pretending to be a list to choose from. The mockup's pane: 16 pt
+/// corners, a header with a 44 pt close button, 44 pt rows with hairline separators, the same glass.
 struct EdgeTabScreensPanel: View {
-    let rows: [EdgeTab.ScreenRow]
+    let screens: EdgeTab.Screens
     let reduceTransparency: Bool
     let onPick: (Int) -> Void
     let onClose: () -> Void
@@ -791,7 +793,14 @@ struct EdgeTabScreensPanel: View {
             .padding(.leading, 10)
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if let note = screens.note {
+                        Text(note)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color(hex: 0xC4C9D1))
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .padding(.horizontal, 10)
+                    }
+                    ForEach(Array(screens.rows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 {
                             Rectangle()
                                 .fill(Color.white.opacity(0.12))
@@ -813,6 +822,10 @@ struct EdgeTabScreensPanel: View {
                                 if row.isCurrent {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 13, weight: .bold))
+                                } else if screens.single {
+                                    Text("Show")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Color(hex: 0x9BB7FF))
                                 }
                             }
                             .foregroundStyle(Color(hex: 0xF7F9FF))
@@ -827,7 +840,8 @@ struct EdgeTabScreensPanel: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hover)
                         .accessibilityLabel(Text(row.title))
                         .accessibilityValue(Text(row.isCurrent ? String(localized: "Shown") : ""))
-                        .accessibilityHint(Text(row.isCurrent ? String(localized: "This display is showing.") : String(localized: "Shows this display.")))
+                        .accessibilityHint(Text(row.isCurrent ? String(localized: "This display is showing.")
+                            : screens.single ? String(localized: "Shows the Mac’s desktop.") : String(localized: "Shows this display.")))
                     }
                 }
             }

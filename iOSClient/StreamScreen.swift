@@ -247,6 +247,13 @@ struct StreamScreen: View {
     @State private var edgeMenuOpen = false
     @State private var edgePanelOpen = false
     @State private var edgeClaims = EdgeTabClaims()
+    #if DEBUG
+    /// UI tests (`-SillEdgeProbe 1`): how many touches landed on the picture (the stream's input view). The probe
+    /// element's value is the screen's state; a test proves a tap on the tab or its menu never reaches the Mac.
+    @State private var edgeProbeTouches = 0
+    /// Ticks with each second's link figures so the probe's fps is fresh without redrawing anything else.
+    @State private var edgeProbeTick = 0
+    #endif
     /// The Unlock button's memory at a locked Mac (docs/unlock-biometric-plan.md); held here so hiding the
     /// button under the panel or the drawer forgets nothing.
     @StateObject private var unlockModel = UnlockModel()
@@ -744,6 +751,9 @@ struct StreamScreen: View {
                                    close: { withAnimation(.easeOut(duration: 0.2)) { pairingOverlay = false } })
                         .transition(.opacity.lettingGo)
                 }
+                #if DEBUG
+                edgeProbe
+                #endif
             }
             .coordinateSpace(.named(TourSpace.name))
             .environment(\.underSetup, setupAgain)
@@ -1798,10 +1808,12 @@ struct StreamScreen: View {
 
     // MARK: Full screen's Edge tab
 
-    /// The Mac's displays and any Virtual Desktop, for full screen's Screens panel.
-    private var edgeScreens: [EdgeTab.ScreenRow] {
-        EdgeTab.screenRows(displays: client.hostDesktopDisplays, current: client.hostDesktopDisplay,
-                           names: client.hostDesktopDisplayNames, virtual: client.hostDesktopVirtual)
+    /// The Mac's displays and any Virtual Desktop, for full screen's Screens panel: with one display alone, the
+    /// panel says so and offers the Desktop itself (ticked while it streams, "Show" while a window streams).
+    private var edgeScreens: EdgeTab.Screens {
+        EdgeTab.screens(displays: client.hostDesktopDisplays, current: client.hostDesktopDisplay,
+                        names: client.hostDesktopDisplayNames, virtual: client.hostDesktopVirtual,
+                        desktopStreams: client.active == .desktop)
     }
 
     /// What full screen's Edge tab goes by: the screen, its safe area, the picture drawn, and the camera boxes,
@@ -1837,11 +1849,53 @@ struct StreamScreen: View {
         }
     }
 
-    /// A display tapped in the Screens panel: the Mac switches to that stop (EdgeTab.displaySteps; StreamClient.switchDisplay).
+    /// A row tapped in the Screens panel: a display's stop switches to it (EdgeTab.displaySteps; StreamClient.switchDisplay);
+    /// the single Desktop row (0) brings the Desktop back from a window.
     private func edgeScreen(_ id: Int) {
-        guard id >= 1 else { return }
+        guard id >= 1 else {
+            if client.active != .desktop { client.select(.desktop) }
+            return
+        }
         client.switchDisplay(to: id)
     }
+
+    #if DEBUG
+    /// `-SillEdgeProbe 1`: an invisible element for the UI tests whose accessibility value is this screen's state:
+    /// the Edge menu and panel, the keyboard, drawer, Settings, chrome, how many touches reached the picture, what
+    /// streams, the connection and frames, and the Mac's stops. It takes no touch and draws 1 pt of near-black.
+    @ViewBuilder
+    private var edgeProbe: some View {
+        if UserDefaults.standard.bool(forKey: "SillEdgeProbe") {
+            Text(edgeProbeLine)
+                .font(.system(size: 1))
+                .foregroundStyle(Color(hex: 0x010101).opacity(0.01))
+                .frame(width: 1, height: 1, alignment: .topLeading)
+                .clipped()
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("SillEdgeProbe")
+                .accessibilityLabel(edgeProbeLine)
+                .accessibilityValue(edgeProbeLine)
+                .onReceive(NotificationCenter.default.publisher(for: .sillPictureTouched)) { _ in edgeProbeTouches += 1 }
+                .onReceive(client.linkSecond.objectWillChange) { _ in edgeProbeTick &+= 1 }
+        }
+    }
+
+    private var edgeProbeLine: String {
+        let active: String
+        switch client.active {
+        case .none: active = "none"
+        case .desktop: active = "desktop"
+        case .window: active = "window"
+        }
+        let screens = edgeScreens
+        _ = edgeProbeTick
+        return "menu=\(edgeMenuOpen ? 1 : 0);panel=\(edgePanelOpen ? 1 : 0);keyboard=\(keyboardShown ? 1 : 0)"
+            + ";drawer=\(drawerOpen ? 1 : 0);settings=\(settingsOpen ? 1 : 0);chrome=\(chrome == .hidden ? "hidden" : "shown")"
+            + ";picture=\(edgeProbeTouches);active=\(active);connected=\(client.connected ? 1 : 0)"
+            + ";fps=\(client.linkStats?.fps ?? 0);stop=\(client.hostDesktopDisplay ?? 0);stops=\(client.hostDesktopDisplays ?? 0)"
+            + ";single=\(screens.single ? 1 : 0);rows=\(screens.rows.count)"
+    }
+    #endif
 
     /// Full screen's Edge tab on the hidden picture: gone while the controls show (the caller shows it only while
     /// hidden), the swipe in's preview comes in, or the drawer, Settings, the tour, setup or the pairing overlay
@@ -1852,7 +1906,7 @@ struct StreamScreen: View {
             let layout = EdgeTab.layoutKey(pose: posture.pose(geo.size).rawValue, size: geo.size, isPad: !DuoLayout.phoneArrangement)
             let field = edgeTabField(geo: geo, room: room, insets: insets, posture: posture)
             EdgeTabLayer(field: field, layoutKey: layout, portrait: geo.size.height > geo.size.width,
-                         menuOpen: $edgeMenuOpen, panelOpen: $edgePanelOpen, screenRows: edgeScreens,
+                         menuOpen: $edgeMenuOpen, panelOpen: $edgePanelOpen, screens: edgeScreens,
                          onCommand: edgeCommand, onScreen: edgeScreen,
                          onShowControls: { showChrome(by: "the Edge tab") }, claims: edgeClaims)
                 .id(layout)

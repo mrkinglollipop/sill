@@ -560,14 +560,29 @@ enum EdgeTab {
         var isCurrent: Bool
     }
 
+    /// What the Screens panel shows: the rows to list, and whether the Mac has one display alone (so the panel
+    /// says so plainly instead of a list of one that looks like a choice). With one display the single row offers
+    /// the Desktop itself: ticked while it streams, and "Show" while a window streams, to come back to it.
+    struct Screens: Equatable {
+        var rows: [ScreenRow]
+        var single: Bool
+
+        /// The words above the one row, and what VoiceOver reads, when the Mac has one display; nil otherwise.
+        var note: String? { single ? String(localized: "This Mac has one display.") : nil }
+    }
+
     /// What the Screens panel lists, in the Mac's stop order: each display by its name (or "Desktop N"), the
-    /// Virtual Desktop as itself, and the shown one marked. With one stop or none listed, the Mac's one Desktop.
-    static func screenRows(displays: Int?, current: Int?, names: [String]?, virtual: Int?) -> [ScreenRow] {
+    /// Virtual Desktop as itself, and the shown one marked. With one stop or none listed, the Mac has one display:
+    /// `single` is true with the note saying so, and its one Desktop row is ticked only while the Desktop streams
+    /// (`desktopStreams`); tapping it brings the Desktop back from a window.
+    static func screens(displays: Int?, current: Int?, names: [String]?, virtual: Int?, desktopStreams: Bool) -> Screens {
         guard let displays, displays > 1, let current, (1...displays).contains(current) else {
-            return [ScreenRow(id: 0, title: String(localized: "Desktop"), symbol: "desktopcomputer", isVirtual: false, isCurrent: true)]
+            return Screens(rows: [ScreenRow(id: 0, title: String(localized: "Desktop"), symbol: "desktopcomputer",
+                                            isVirtual: false, isCurrent: desktopStreams)],
+                           single: true)
         }
         let named = names?.count == displays ? names : nil
-        return (1...displays).map { i in
+        let rows = (1...displays).map { i -> ScreenRow in
             let isVirtual = i == virtual
             let given = named?[i - 1].trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let title: String
@@ -577,6 +592,22 @@ enum EdgeTab {
             return ScreenRow(id: i, title: title, symbol: isVirtual ? "rectangle.dashed" : "desktopcomputer",
                              isVirtual: isVirtual, isCurrent: i == current)
         }
+        return Screens(rows: rows, single: false)
+    }
+
+    /// The rows alone, with the Desktop counted as streaming (the older callers and the check).
+    static func screenRows(displays: Int?, current: Int?, names: [String]?, virtual: Int?) -> [ScreenRow] {
+        screens(displays: displays, current: current, names: names, virtual: virtual, desktopStreams: true).rows
+    }
+
+    /// The stop to head for after the Mac's list of stops changed under a switch (a display came or went): the same
+    /// display by its name in the new list, its new number; nil when it is gone (or had no name to know it by),
+    /// so the switch stops and the Mac's own fallback is the picture. `names` and `count` are the new list's.
+    static func retarget(name: String?, names: [String]?, count: Int?) -> Int? {
+        guard let name, !name.isEmpty, let names, let count, count >= 1, names.count == count else { return nil }
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let index = names.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == wanted }) else { return nil }
+        return index + 1
     }
 
     /// One step of switching the Desktop to the stop tapped (kind 47): bring the Desktop itself up, step to the
