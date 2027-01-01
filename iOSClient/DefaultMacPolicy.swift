@@ -121,7 +121,9 @@ enum DefaultMacPolicy {
                      failedRoutes: Set<Route>) -> Step {
         let home = rows.firstIndex { $0.macID == macID && !$0.remote && $0.pinned }
         let remoteRow = rows.firstIndex { $0.macID == macID && $0.remote }
-        let remote: Choice? = remoteRow.map(Choice.row) ?? (canRemote ? .remoteSaved : nil)
+        // Before any try, wait for the browser's rows (home, or the Remote row after the network's first
+        // seconds); once a route has failed, its saved Remote Access addresses are the other way in at once.
+        let remote: Choice? = remoteRow.map(Choice.row) ?? (canRemote && !failedRoutes.isEmpty ? .remoteSaved : nil)
         if let home, !failedRoutes.contains(.home) { return .dial(.row(home), .home) }
         if let remote, !failedRoutes.contains(.remote) { return .dial(remote, .remote) }
         if home != nil || remote != nil { return .bothFailed }

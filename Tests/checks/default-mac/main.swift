@@ -104,6 +104,7 @@ check("order: not due before the wait", !D.due(round, now: 18.9))
 check("order: due at the wait", D.due(round, now: 19))
 
 // After the wait, home first again, then Remote at once; the waits grow and never stop.
+round = D.begin(macID: "A", name: "Studio", now: 0)
 var waits: [Double] = []
 var cycles = 0
 for _ in 1...20 {
