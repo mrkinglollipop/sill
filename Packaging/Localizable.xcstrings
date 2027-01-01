@@ -55842,54 +55842,54 @@
         }
       }
     },
-    "Turn this on to pair while you use this Mac through Screen Sharing or another remote desktop app, as you would a Mac without a display. While it’s on, anyone who can see this Mac’s screen remotely can read the code. Devices streaming this Mac never show the window." : {
+    "Turn this on to pair while you use this Mac through Screen Sharing or another remote desktop app, as you would a Mac without a display. While it’s on, anyone who can see this Mac’s screen remotely can read the code. Devices streaming this Mac show the window too." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Schalte dies ein, um zu koppeln, während du diesen Mac über die Bildschirmfreigabe oder eine andere Remote-Desktop-App nutzt, wie bei einem Mac ohne Display. Solange es an ist, kann jeder den Code lesen, der den Bildschirm dieses Mac aus der Ferne sieht. Geräte, die diesen Mac streamen, zeigen das Fenster nie."
+            "value" : "Schalte dies ein, um zu koppeln, während du diesen Mac über die Bildschirmfreigabe oder eine andere Remote-Desktop-App nutzt, wie bei einem Mac ohne Display. Solange es an ist, kann jeder den Code lesen, der den Bildschirm dieses Mac aus der Ferne sieht. Geräte, die diesen Mac streamen, zeigen das Fenster ebenfalls."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Activa esto para enlazar mientras usas este Mac mediante Compartir Pantalla u otra app de escritorio remoto, como harías con un Mac sin pantalla. Mientras esté activado, cualquiera que vea la pantalla de este Mac a distancia puede leer el código. Los dispositivos que transmiten este Mac nunca muestran la ventana."
+            "value" : "Activa esto para enlazar mientras usas este Mac mediante Compartir Pantalla u otra app de escritorio remoto, como harías con un Mac sin pantalla. Mientras esté activado, cualquiera que vea la pantalla de este Mac a distancia puede leer el código. Los dispositivos que transmiten este Mac también muestran la ventana."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Activez cette option pour jumeler pendant que vous utilisez ce Mac via Partage d’écran ou une autre app de bureau à distance, comme pour un Mac sans écran. Tant qu’elle est activée, quiconque voit l’écran de ce Mac à distance peut lire le code. Les appareils qui diffusent ce Mac n’affichent jamais la fenêtre."
+            "value" : "Activez cette option pour jumeler pendant que vous utilisez ce Mac via Partage d’écran ou une autre app de bureau à distance, comme pour un Mac sans écran. Tant qu’elle est activée, quiconque voit l’écran de ce Mac à distance peut lire le code. Les appareils qui diffusent ce Mac affichent aussi la fenêtre."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "画面共有やほかのリモートデスクトップAppでこのMacを使いながらペアリングするときは、これをオンにしてください（ディスプレイのないMacと同じ使い方です）。オンのあいだは、このMacの画面をリモートで見られる人なら誰でもコードを読めます。このMacをストリーミングしているデバイスには、このウインドウは表示されません。"
+            "value" : "画面共有やほかのリモートデスクトップAppでこのMacを使いながらペアリングするときは、これをオンにしてください（ディスプレイのないMacと同じ使い方です）。オンのあいだは、このMacの画面をリモートで見られる人なら誰でもコードを読めます。このMacをストリーミングしているデバイスにも、このウインドウは表示されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "화면 공유나 다른 원격 데스크탑 앱으로 이 Mac을 사용하면서 페어링하려면 이 옵션을 켜십시오(디스플레이가 없는 Mac의 경우처럼). 켜져 있는 동안에는 이 Mac의 화면을 원격으로 볼 수 있는 사람은 누구나 코드를 읽을 수 있습니다. 이 Mac을 스트리밍하는 기기에는 이 윈도우가 표시되지 않습니다."
+            "value" : "화면 공유나 다른 원격 데스크탑 앱으로 이 Mac을 사용하면서 페어링하려면 이 옵션을 켜십시오(디스플레이가 없는 Mac의 경우처럼). 켜져 있는 동안에는 이 Mac의 화면을 원격으로 볼 수 있는 사람은 누구나 코드를 읽을 수 있습니다. 이 Mac을 스트리밍하는 기기에도 이 윈도우가 표시됩니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "Ative isto para emparelhar enquanto usa este Mac pelo Compartilhamento de Tela ou por outro app de mesa remota, como faria com um Mac sem tela. Enquanto estiver ativado, qualquer pessoa que veja a tela deste Mac remotamente pode ler o código. Os dispositivos que transmitem este Mac nunca mostram a janela."
+            "value" : "Ative isto para emparelhar enquanto usa este Mac pelo Compartilhamento de Tela ou por outro app de mesa remota, como faria com um Mac sem tela. Enquanto estiver ativado, qualquer pessoa que veja a tela deste Mac remotamente pode ler o código. Os dispositivos que transmitem este Mac também mostram a janela."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果你通过屏幕共享或其他远程桌面 App 使用这台 Mac（比如没有接显示器的 Mac），打开此项即可配对。打开期间，任何能远程看到这台 Mac 屏幕的人都能读到配对码。正在串流这台 Mac 的设备永远不会显示该窗口。"
+            "value" : "如果你通过屏幕共享或其他远程桌面 App 使用这台 Mac（比如没有接显示器的 Mac），打开此项即可配对。打开期间，任何能远程看到这台 Mac 屏幕的人都能读到配对码。正在串流这台 Mac 的设备也会显示该窗口。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "如果你透過「螢幕共享」或其他遠端桌面 App 使用這部 Mac（例如沒有接螢幕的 Mac），開啟這個選項才能配對。開啟期間，任何能從遠端看到這部 Mac 螢幕的人都看得到配對碼。正在串流這部 Mac 的裝置一律看不到這個視窗。"
+            "value" : "如果你透過「螢幕共享」或其他遠端桌面 App 使用這部 Mac（例如沒有接螢幕的 Mac），開啟這個選項才能配對。開啟期間，任何能從遠端看到這部 Mac 螢幕的人都看得到配對碼。正在串流這部 Mac 的裝置也會顯示這個視窗。"
           }
         }
       }
