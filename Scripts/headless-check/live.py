@@ -789,6 +789,25 @@ def run_fitorder(out):
             f"unlocking resumes the Desktop once at the listed size: {h.all(STREAMING, unlock_at)}")
     verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
 
+    print("  lock-never: locking must not spend the catalog wait for a mode that is still unlisted on return", flush=True)
+    h, l, lp = setup("fitorder-lock-never")
+    c1 = client(h, out, "fitorder-lock-never-c1", 34, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-lock-never-c2", 29, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 0.3)
+    lock_at = h.now(); write(l, "1")
+    locked = h.wait_for(r"^Locked: this Mac's screen is locked", lock_at, lock_at + 3)
+    h.at((locked or lock_at) + 1.0)
+    unlock_at = h.now(); write(l, "0")
+    rollback = h.wait_for(SCK_ROLLBACK, unlock_at, unlock_at + 21)
+    c1.join(); c2.join(); h.stop()
+    verdict(follow is not None and locked is not None and rollback is not None,
+            f"after a lock with the new mode unlisted, unlocking still permits rollback: follow {follow}, lock {locked}, rollback {rollback}")
+    verdict(not h.all(SCK_ROLLBACK, 0, unlock_at) and not h.all(DESKTOP_FOLLOW, lock_at),
+            f"no rollback while locked and no restart to the unlisted mode: {h.all(SCK_ROLLBACK)}, {h.all(DESKTOP_FOLLOW)}")
+
     # WindowServer can take Sill's display away altogether (for example, this session goes off
     # console). Interrupt a slow mode operation with that lifecycle, then try another size on return.
     print("  role: the display goes while a mode operation is pending, then the replacement can still resize", flush=True)
