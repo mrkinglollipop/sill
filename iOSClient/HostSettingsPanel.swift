@@ -142,8 +142,9 @@ struct HostSettingsPanel: View {
     /// This device's Rotate on ‹Mac› (PinchRouting): off unless turned on, read as each stroke begins and as a
     /// trackpad's turn begins, never sent.
     @AppStorage(PinchRouting.rotateKey) private var rotateOnMac = PinchRouting.rotateDefault
-    /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
-    /// on (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent.
+    /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): on unless turned
+    /// off (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent. A choice already
+    /// stored keeps its value.
     @AppStorage(StreamClient.pictureInPictureKey) private var pictureInPicture = PictureInPicturePolicy.defaultOn
     /// This device's switch for Stay Connected in the Background (BackgroundStay): on unless turned off, read by
     /// StreamClient as Sill goes to the background (`keepInBackgroundOn`), never sent.

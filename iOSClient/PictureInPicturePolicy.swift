@@ -27,10 +27,22 @@ import Foundation
 ///
 /// Pure: Foundation only, checked with swiftc (Tests/checks/picture-in-picture). Times are systemUptime.
 enum PictureInPicturePolicy {
-    /// The switch's default, Settings › This iPad (This iPhone) › Picture in Picture: off until Noah has
-    /// tried it (the plan's open question 1), since it keeps the radio, the decoder and the Mac's stream
-    /// running while Sill is in the background. The one place the default is written.
-    static let defaultOn = false
+    /// The switch's default, Settings › This iPad (This iPhone) › Picture in Picture: on where the person
+    /// never chose (2026-12-31, Matthew: "Our version should have it on by default where the person never
+    /// chose"). A choice already stored, on or off, is what the switch reads and writes, so updates keep
+    /// it (`switchOn`). The one place the default is written.
+    static let defaultOn = true
+
+    /// The switch as this device stores it (`Sill.pictureInPicture`, `object(forKey:)`): a stored Bool, or
+    /// a launch argument's string read as UserDefaults reads one; never set, `defaultOn`. Keeping the
+    /// stored choice first is why a person who turned it off before this default keeps it off.
+    static func switchOn(stored: Any?) -> Bool {
+        switch stored {
+        case let flag as Bool: return flag
+        case let text as String: return NSString(string: text).boolValue
+        default: return defaultOn
+        }
+    }
 
     /// Paused this long, Picture in Picture stops: nobody is watching, and a paused window must not keep a
     /// Mac streaming all night (DeviceIdlePolicy.idleLimit's ten minutes, the same thought).
@@ -274,13 +286,14 @@ enum PictureInPicturePolicy {
         static var title: String { String(localized: "Picture in Picture") }
 
         /// Under the switch: what it does, what the window shows, how to come back, and iOS's own switch,
-        /// without which iOS never starts it (the plan's open question 2). Named, not where it is: an iPhone
-        /// keeps it in Settings › General › Picture in Picture, and iPadOS 26 moved the iPad's (a person's
-        /// report puts it under Multitasking & Gestures), so a path could be wrong on one of them. `device`: "iPhone" or
-        /// "iPad", whose system is iPadOS.
+        /// without which iOS never starts it, with where to find it: an iPhone keeps it in Settings › General ›
+        /// Picture in Picture › Start PiP Automatically, and iPadOS 26 moved the iPad's to Settings ›
+        /// Multitasking & Gestures › Picture in Picture. `device`: "iPhone" or "iPad", whose system is iPadOS.
         static func footnote(mac: String, device: String) -> String {
             let system = device == "iPad" ? "iPadOS" : "iOS"
-            return String(localized: "Leave Sill while \(mac)’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. That window only shows the picture: tap it to come back to Sill. \(system) starts it only while its own Start PiP Automatically setting is on.")
+            let path = device == "iPad" ? String(localized: "Settings › Multitasking & Gestures › Picture in Picture")
+                                        : String(localized: "Settings › General › Picture in Picture")
+            return String(localized: "Leave Sill while \(mac)’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. That window only shows the picture: tap it to come back to Sill. If \(system) doesn’t start it by itself, turn on Start PiP Automatically in \(path).")
         }
     }
 }
