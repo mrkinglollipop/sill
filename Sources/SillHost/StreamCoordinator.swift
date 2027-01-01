@@ -542,9 +542,12 @@ package final class StreamCoordinator {
     private var pickArrivedWhileSwitching: StreamSource?
     /// The window whose start is tried again (`startWindowAgain`): a pick of something else meanwhile is kept, and ends it.
     private var startingAgain: StreamSource?
-    /// A pick waiting for a confirmed Screen Recording permission (a device's automatic Desktop ask included).
+    private let recordingAccess: ScreenRecordingAccess?
+    /// A working picture kept at its old rate while the permission service is unsettled.
+    private var pendingPermissionRate: StreamSource?
+    /// A pick held by a confirmed refusal (never by an unanswered preflight).
     private var pendingPermissionPick: (source: StreamSource, why: SourceChange.Why?)?
-    /// Polls the light Screen Recording check while such a pick waits; resumes the pick when it says yes.
+    /// Reconsiders picks and optional rate changes held by the permission service.
     private var permissionWatch: Task<Void, Never>?
     /// True around the select of a CaptureRestart try, which reports its own failed start to the rule.
     private var inCaptureRestartTry = false
@@ -990,6 +993,20 @@ package final class StreamCoordinator {
         let inputLog = InputInjector.testInputLog(synthetic: synthetic, environment: env)
         let noScreen = PointerTestHooks.noScreen(synthetic: synthetic, environment: env)
         WindowCatalog.screenless = noScreen.on
+        // TEST ONLY: a synthetic screenless loopback host substitutes a file for the macOS service.
+        if synthetic, testHooks, noScreen.on, env["SILL_TEST_LOOPBACK"] == "1", let path = env["SILL_TEST_SCREEN_RECORDING"] {
+            recordingAccess = ScreenRecordingAccess(probe: {
+                let words = (try? String(contentsOfFile: path, encoding: .utf8))?.split(whereSeparator: \.isWhitespace) ?? []
+                print("TEST ONLY: Screen Recording probe started (\(words.joined(separator: " "))).")
+                if words.first == "hang" { DispatchSemaphore(value: 0).wait() }
+                if let delay = words.first.flatMap({ Double($0) }), delay > 0 { Thread.sleep(forTimeInterval: delay) }
+                let yes = words.last != "no"
+                print("TEST ONLY: Screen Recording probe answered \(yes ? "yes" : "no").")
+                return yes
+            })
+        } else {
+            recordingAccess = synthetic ? nil : .shared
+        }
         let keyframeIgnore = Self.keyframeIgnoreHook(synthetic: synthetic, environment: env)
         let desktopFail = Self.desktopFailHook(synthetic: synthetic, environment: env)
         let displaysHook = DesktopDisplaysHook.read(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
@@ -1199,6 +1216,10 @@ package final class StreamCoordinator {
         darken.sillDisplayGoes = { [weak self] within in self?.sillDisplayGoes(within: within) ?? false }
         // Lock this Mac when the last device leaves, rule 10: what a device needs to get in again on a Mac with no screen.
         privacy.wayBack = { [weak self] in self?.wayBackIn() ?? PrivacyPolicy.WayBack() }
+        privacy.freshScreenRecording = { [weak self] since in
+            guard let self else { return .no }
+            return self.recordingAccess?.freshPermission(since: since) ?? .yes
+        }
         privacy.testRoles = { [weak self] in self?.testHeadlessRoles }
         catalog.isLocked = { !gate.allowed.windows }    // the off-console view lists windows and takes thumbnails
         // TEST ONLY: a test host's stops in place of this Mac's displays (SILL_TEST_DISPLAYS).
@@ -1493,6 +1514,14 @@ package final class StreamCoordinator {
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
                 SessionLock.shared.devices(count)
                 self.catalog.clientCount = count          // the catalog idles itself at 0
+                if count == 0 {
+                    self.captureRestart.devicesLeft()
+                    self.showCaptureNote()
+                    self.pendingPermissionPick = nil
+                    self.pendingPermissionRate = nil
+                    self.pickArrivedWhileSwitching = nil
+                    self.pickArrivedWhy = nil
+                }
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
                 // The fallback display stays between devices while no real screen works, and goes once one has
                 // worked two seconds (HeadlessDesktopPolicy.Watch), devices or not; when the last leaves, after
@@ -1648,7 +1677,7 @@ package final class StreamCoordinator {
             self?.server.broadcast(StreamMessage(kind: .thumbnail, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeThumbnail(windowID: id, jpeg: jpeg)))
         }
-        ScreenRecordingAccess.shared.onRefusal = { [weak self] confirmed, activity in
+        recordingAccess?.onRefusal = { [weak self] confirmed, activity in
             Task { @MainActor in self?.catalog.noteScreenRecordingAnswer(confirmed: confirmed, activity: activity) }
         }
         catalog.onNewIcon = { [weak self] id, png in
@@ -2126,7 +2155,8 @@ package final class StreamCoordinator {
         if config.sendAudio { audio.prepare() }       // the codec, loaded before the first chunk needs it
         server.start()
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
-        if promptForPermissions || ScreenRecordingAccess.shared.permission(activity: "starting up") == .yes { await catalog.refreshWindows() }
+        let recording = recordingAccess?.permission(activity: "starting up")
+        if promptForPermissions || recording == .yes { await catalog.refreshWindows() }
         if let match = preselect?.lowercased(),
            let w = catalog.infos.first(where: { $0.appName.lowercased().contains(match) || $0.title.lowercased().contains(match) }) {
             await select(.window(w.id), bringForward: true, why: .commandLine)   // a pick, made on the command line
@@ -2744,7 +2774,7 @@ package final class StreamCoordinator {
             appKitLoop: appKitLoop || scripted,
             synthetic: synthetic && !scripted,
             apiAvailable: scripted || VirtualDisplay.checkPrivateAPI().isEmpty,
-            screenRecording: scripted || ScreenRecordingAccess.shared.freshPermission(activity: "checking whether a headless display can be made") == .yes,  // a fresh yes, never a display without it
+            screenRecording: recordingAccess?.permission(activity: "checking whether a headless display can be made") != .no,
             onConsole: LockPolicy.makesDesktopDisplay(lockReading),         // locked too (#298); never off console
             guardHolds: guardHolds ?? (displayGuard?.holds ?? false),       // two runs in a row ended making one (#380)
             switchOn: switchOn ?? config.headlessDisplay                    // the person's switch, on by default
@@ -2758,7 +2788,7 @@ package final class StreamCoordinator {
         let scripted = testHeadlessFile != nil
         return PrivacyPolicy.WayBack(canMake: scripted || (appKitLoop && !synthetic && virtualDesktopAPIProblem == nil),
                                      switchOn: config.headlessDisplay, held: displayGuard?.holds ?? false,
-                                     screenRecording: scripted || ScreenRecordingAccess.shared.freshPermission(activity: "deciding whether to make a display at the lock screen") == .yes,  // a fresh yes; wait while a no is being confirmed
+                                     screenRecording: recordingAccess?.snapshot != .no,
                                      accessibility: scripted || AXIsProcessTrusted(),
                                      paired: status.snapshot.remote?.paired.isEmpty == false)
     }
@@ -4468,17 +4498,20 @@ package final class StreamCoordinator {
             print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
         }
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
-        // Real captures only on a confirmed yes. While a no is checking or confirmed, keep the pick and keep whatever
-        // streams (the main picture is untouched); a light check watches, and the pick runs by itself when it is yes.
-        if !synthetic, ScreenRecordingAccess.shared.permission(activity: "handling a device's pick") != .yes {
+        // A confirmed refusal holds the pick, not a slow or unanswered preflight.
+        if source != .none, recordingAccess?.permission(activity: "handling a device's pick") == .no {
             if captureRestart.phase == .trying, captureRestart.wanted == Self.restartWanted(source) { return }
             pendingPermissionPick = (source, why)
-            watchPermissionForPick()
+            watchPermission()
             return
         }
         pendingPermissionPick = nil
+        if source != active { pendingPermissionRate = nil }
         if switching {
-            if let r = restartOf ?? startingAgain, source != r || stageHold?.blocksStaging == true {
+            // A reconnect can arrive during a try begun for the old visit. Keep its pick, even for
+            // the same source: that try may fail, and its invalidated plan won't retry on its behalf.
+            let oldTry = inCaptureRestartTry && captureRestart.phase != .trying
+            if oldTry || (restartOf ?? startingAgain).map({ source != $0 || stageHold?.blocksStaging == true }) == true {
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
             }
             return
@@ -4529,6 +4562,17 @@ package final class StreamCoordinator {
         case .desktop: source = .desktop; why = .locked
         case .stay: return
         }
+        // Keep a working picture at its old rate during an unsettled check. An optional rate change
+        // is not a pick, a lock transition, or recovery of a capture already lost.
+        let changingRate = streamRate(for: source) != fps || (pendingConfig.map { $0.maxFPS != maxFPS } ?? false)
+            || (source == .desktop && headlessRaise(wanted: effectiveFPS) != nil)
+        if !inCaptureRestartTry, !bringForward, source == active, source != .none, !placeholderStreams,
+           !lockReading.locked, encoder != nil, changingRate, let recordingAccess, recordingAccess.settled != .yes {
+            pendingPermissionRate = source
+            watchPermission()
+            return
+        }
+        pendingPermissionRate = nil
         MainWork.began("a switch of what streams")
         switching = true
         // A window in the Desktop's place while a pick's panel is in it: no picture shows the panel any more, so the pick ends.
@@ -4560,7 +4604,15 @@ package final class StreamCoordinator {
                     }
                 }
             }
-            if catalog.clientCount == 0 { pick = nil }
+            if catalog.clientCount == 0 {
+                pick = nil
+            } else if pick == nil, active == .none, source != .none, !shuttingDown, lockAllowed.display,
+                      !inCaptureRestartTry, captureRestart.phase != .trying, recordingAccess?.snapshot == .no {
+                // A refusal confirmed in the middle of a fresh pick can prevent its first census or display
+                // from appearing, without producing a capture-start error. Keep the pick in that case too.
+                pendingPermissionPick = (source, why)
+                watchPermission()
+            }
             if let pick, pick != active || stageHold?.blocksStaging == true {
                 // The pick's own select fits the latest viewport. Run after it has started, the
                 // viewport tail would resize the old window, which `active` still names mid-switch.
@@ -4927,7 +4979,15 @@ package final class StreamCoordinator {
                 // screens are awake (Watch).
                 await ensureHeadlessDisplayIfNeeded()
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                guard let plan = await desktopCapture() else { active = .none; broadcastList(); return }
+                if catalog.display == nil { await catalog.refreshWindows() }
+                guard let plan = await desktopCapture() else {
+                    if !inCaptureRestartTry, let failure = catalog.captureLookRefusal {
+                        await beginPermissionRetry(for: source, error: failure)
+                    }
+                    active = .none
+                    broadcastList()
+                    return
+                }
                 if let line = CatalogLook.desktopLine(was: lookBefore.display, now: plan.displayID, age: lookBefore.age) { print(line) }
                 filter = plan.filter
                 displayScale = plan.displayScale
@@ -4968,7 +5028,7 @@ package final class StreamCoordinator {
             if cause == .permission {
                 catalog.noteCaptureRefused("starting a capture", error: error)
                 // The same limited retry as a stopped capture (CaptureRestart's 0.25, 1, 2, 4, 8 and 15 s), waiting
-                // for the shared permission rule to say yes before trying ScreenCaptureKit again. A try already
+                // only on a confirmed denial before trying ScreenCaptureKit again. A try already
                 // inside CaptureRestart reports its own failure there.
                 if !inCaptureRestartTry { await beginPermissionRetry(for: source, error: error) }
                 active = .none
@@ -5349,9 +5409,8 @@ package final class StreamCoordinator {
         }
     }
 
-    /// Plans CaptureRestart's limited retry after a capture start was refused for permission. The rule's tries wait for
-    /// the permission rule to say yes (makeCaptureTry), so a confirmed no makes no ScreenCaptureKit call meanwhile and
-    /// a short refusal comes back by itself.
+    /// Plans CaptureRestart's limited retry after a capture start was refused for permission. A confirmed denial
+    /// holds the try (makeCaptureTry); an unanswered preflight does not stop recovery.
     private func beginPermissionRetry(for source: StreamSource, error: Error) async {
         guard let wanted = Self.restartWanted(source), catalog.clientCount > 0 else { return }
         let ns = error as NSError
@@ -5362,26 +5421,29 @@ package final class StreamCoordinator {
         await applyCaptureDecision(decision)
     }
 
-    /// Polls the light Screen Recording check while a pick waits; runs the newest waiting pick once it says yes. No
-    /// ScreenCaptureKit call is made here, so a confirmed no cannot raise the permission window meanwhile.
-    private func watchPermissionForPick() {
-        guard permissionWatch == nil else { return }
+    /// Reconsider the current pick or optional rate change; a disconnect forgets both.
+    private func watchPermission() {
+        guard permissionWatch == nil, let recordingAccess else { return }
         permissionWatch = Task { @MainActor [weak self] in
-            defer { self?.permissionWatch = nil }
-            while let self, !self.shuttingDown {
-                if ScreenRecordingAccess.shared.permission(activity: "waiting for Screen Recording permission") == .yes {
-                    if let pending = self.pendingPermissionPick {
-                        self.pendingPermissionPick = nil
-                        await self.handlePick(pending.source, why: pending.why)
-                    }
-                    return
-                }
-                if self.catalog.clientCount == 0 {
+            while let self, !self.shuttingDown, self.catalog.clientCount > 0,
+                  self.pendingPermissionPick != nil || self.pendingPermissionRate != nil {
+                if let pending = self.pendingPermissionPick, recordingAccess.snapshot != .no {
                     self.pendingPermissionPick = nil
+                    self.permissionWatch = nil
+                    await self.handlePick(pending.source, why: pending.why)
                     return
                 }
+                if self.pendingPermissionPick == nil, let source = self.pendingPermissionRate,
+                   !self.switching, recordingAccess.settled == .yes {
+                    self.pendingPermissionRate = nil
+                    self.permissionWatch = nil
+                    if self.active == source { await self.select(source) }
+                    return
+                }
+                _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
                 try? await Task.sleep(for: .milliseconds(250))
             }
+            self?.permissionWatch = nil
         }
     }
 
@@ -6062,13 +6124,14 @@ package final class StreamCoordinator {
     /// What the rule decided: its line, the menu's words, nothing selected (after a switch under way), a try due, and
     /// the displays looked at while it waits for a change of them.
     private func applyCaptureDecision(_ decision: CaptureRestart.Decision) async {
+        let plan = captureRestart.plan
         if let line = decision.line { print(line) }
         showCaptureNote()
-        if decision.deselect, active != .none, await waitForSwitch(), active != .none, !shuttingDown {
+        if decision.deselect, active != .none, await waitForSwitch(),
+           captureRestart.plan == plan, active != .none, !shuttingDown {
             await select(.none, why: .captureStopped)
         }
-        if let delay = decision.tryIn {
-            let plan = captureRestart.plan
+        if let delay = decision.tryIn, captureRestart.plan == plan {
             Task { @MainActor [weak self] in
                 if delay > 0 { try? await Task.sleep(for: .milliseconds(Int(delay * 1000))) }
                 await self?.makeCaptureTry(plan: plan)
@@ -6088,13 +6151,17 @@ package final class StreamCoordinator {
     /// display woken, then what streamed started again through the same `select` a pick goes through (a restart in
     /// place while `active` still names it).
     private func makeCaptureTry(plan: Int) async {
-        // While the permission rule is checking or says no, wait for its light check without spending a try or making
-        // a ScreenCaptureKit call; the try then runs by itself when it says yes.
-        if !synthetic, !(await waitForCapturePermission(plan: plan)) { return }
+        // Only a confirmed no holds this plan. An unanswered check cannot keep a stopped stream down.
+        while captureRestart.plan == plan, captureRestart.phase == .trying,
+              !shuttingDown, catalog.clientCount > 0,
+              recordingAccess?.permission(activity: "waiting to retry a capture") == .no {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         let free = await waitForSwitch()
         let (number, early) = captureRestart.due(plan: plan, context: captureContext, at: restartClock)
         guard number != nil, let wanted = captureRestart.wanted else { await applyCaptureDecision(early); return }
         func outcome(_ o: CaptureRestart.Outcome) async {
+            guard captureRestart.plan == plan else { return }
             if case .failed(let cause, let code) = o, cause == .permission {
                 catalog.noteCaptureRefused("starting a capture again" + (code.map { " (\($0))" } ?? ""))
             }
@@ -6106,6 +6173,10 @@ package final class StreamCoordinator {
         // an earlier one is unanswered); a test host's test pattern needs none.
         if !synthetic {
             await catalog.refreshWindows(evenUnanswered: true)
+            if let failure = catalog.captureLookRefusal {
+                await outcome(.failed(.permission, code: CaptureRestart.codeWords(domain: failure.domain, code: failure.code)))
+                return
+            }
             guard catalog.lookAnswered else { await outcome(.failed(.noAnswer, code: nil)); return }
         }
         let source: StreamSource
@@ -6115,7 +6186,7 @@ package final class StreamCoordinator {
             source = .window(id)
         case .desktop:
             // A closing with no real screen: the select makes Sill's display at once (LidLock.Closing), so it is tried.
-            if !synthetic, catalog.display == nil, !lidClosing.atOnce(realScreens: displayWatch.real) {
+            if !synthetic, catalog.display == nil, !headlessGateAllows(), !lidClosing.atOnce(realScreens: displayWatch.real) {
                 wakeDisplayForCapture(wanted, noDisplay: true)
                 await outcome(.noDisplay)
                 return
@@ -6125,6 +6196,7 @@ package final class StreamCoordinator {
         wakeDisplayForCapture(wanted, noDisplay: false)
         // The select at once after any switch's end, on this turn of the main actor: never refused.
         guard await waitForSwitch() else { await outcome(.failed(.noAnswer, code: nil)); return }
+        guard captureRestart.plan == plan else { return }
         if let stop = captureRestart.recheck(context: captureContext) { await applyCaptureDecision(stop); return }
         capture.forgetStartFailure()
         testStartFailure = nil
@@ -6135,16 +6207,6 @@ package final class StreamCoordinator {
         let failure = (synthetic ? testStartFailure : capture.lastStartFailure).map { $0 as NSError }
         await outcome(.failed(failure.map { CaptureRestart.cause(domain: $0.domain, code: $0.code) } ?? .other("Sill", 0),
                               code: failure.flatMap { CaptureRestart.codeWords(domain: $0.domain, code: $0.code) }))
-    }
-
-    /// Waits while a CaptureRestart try cannot call ScreenCaptureKit yet (the permission rule is checking or says no),
-    /// polling only the light check. False when the plan ended meanwhile (another pick, no device, quitting).
-    private func waitForCapturePermission(plan: Int) async -> Bool {
-        while !shuttingDown, catalog.clientCount > 0, captureRestart.phase == .trying, captureRestart.plan == plan {
-            if ScreenRecordingAccess.shared.permission(activity: "waiting to retry a capture") == .yes { return true }
-            try? await Task.sleep(for: .milliseconds(250))
-        }
-        return false
     }
 
     /// Before a try: a display that reads asleep (the Desktop's, else the main display), or none on at all, is woken as
@@ -7211,7 +7273,7 @@ package final class StreamCoordinator {
         let real = appKitLoop && !synthetic
         return VirtualDesktopWords.note(testHost: synthetic && !testVirtualDesktop, appKitLoop: appKitLoop || testVirtualDesktop,
                                         apiProblem: real ? virtualDesktopAPIProblem : nil,
-                                        screenRecording: testVirtualDesktop || ScreenRecordingAccess.shared.permission(activity: "checking the Virtual Desktop") == .yes,
+                                        screenRecording: testVirtualDesktop || recordingAccess?.permission(activity: "checking the Virtual Desktop") != .no,
                                         failure: virtualDesktopFailure, guardHolds: !ownRules && displayGuard?.holds == true,
                                         offConsole: !ownRules && lockReading == .offConsole)
     }

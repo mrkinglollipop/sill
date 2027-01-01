@@ -1,13 +1,9 @@
 # `screen-recording-access`
 
-**Checks:** the one three-state Screen Recording rule (`ScreenRecordingAccess`: `yes`, `checking`, `no`) that every place asks:
-- one `CGPreflightScreenCaptureAccess` answer is shared, asked no sooner than every five seconds, and callers arriving together share one in-flight check;
-- a strict action (`freshPermission`) asks now for a fresh yes, and while a first no is being confirmed it waits as `checking` without another probe;
-- a first caller and every waiter are limited (half a second) while the probe runs off the calling thread, and a stuck check expires so its late answer is ignored and a later check runs;
-- a false answer after a yes is `checking` for a second and only a second false at least a second later makes it `no`; captures pause on `checking`/`no` and the running stream stays; the light check resumes captures by itself when it says yes again;
-- refusal events carry the caller's activity, and the two log-line starts the install's automatic way back reads are held word for word;
-- a permission refusal at the start goes through `CaptureRestart`'s limited retry (0.25, 1, 2, 4, 8, 15 s), and only a still-allowed permission refusal is retried.
+**Checks:** the shared, nonblocking Screen Recording preflight with a controlled system call and clock. Callers get the last confirmed answer, two false answers at least a second apart are needed to confirm denial, and ordinary reads are at least five seconds apart after an answer. Delays of 0.6, 3 and 30 seconds do not expire a probe; an unanswered probe never queues a replacement. A headless lock attempts a fresh check and can use its late answer. The two refusal log prefixes are pinned.
 
-Also checks the catalog's thumbnail rule (`CatalogLook`): 15 s static cadence, a new or changed window urgent and taken at the very next pass, cached pictures only sent when their `PictureIdentity` still matches the window (a changed title, shape or app drops the old picture and takes it first), urgent first then longest-waiting then front-to-back ordering (every one of 65 windows gets its turn, where front-only starves the back ones), and the first 15 seconds of a connection (cached pictures sent at once, 34 fresh screenshots spread 8/8/8/8/2 over passes, 8 looks).
+Also checks `CaptureRestart`'s permission retry and the catalog's 15-second static thumbnail cadence, per-pass cap, picture identity, and longest-waiting order. The initial connection's cached pictures reuse a successful current census; fresh screenshots still take turns.
 
-**Compiles:** `Sources/SillHost/ScreenRecordingAccess.swift`, `Sources/SillHost/CatalogLook.swift`, `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift` (`-package-name sill`)
+Run `Tests/checks/screen-recording-access/run.sh` for the focused check, or `--mutants` for its one-place mutants. The real coordinator's synthetic loopback scenarios are in `Scripts/capture-check/permission.py` (requires a release host build; no real permissions or displays are touched).
+
+**Compiles:** `ScreenRecordingAccess.swift`, `CatalogLook.swift`, `CaptureRestart.swift` and `AnswerWithin.swift` from `Sources/SillHost`.

@@ -43,12 +43,18 @@ final class PermissionsModel {
     let canRelaunch = Bundle.main.bundleURL.pathExtension == "app"
 
     @ObservationIgnored private let settings: HostSettings
-    /// When `refreshStatus` last looked, so a status snapshot that changes every second does not read Accessibility from
-    /// macOS every second (the shared Screen Recording check already has its own five-second floor).
+    /// Lets the launch check decide about onboarding after the first confirmed answer.
+    @ObservationIgnored var whenScreenRecordingKnown: (() -> Void)?
+    private(set) var screenRecordingKnown = false
+    /// When `refreshStatus` last looked, so changes to the snapshot don't read Accessibility from macOS every second.
     @ObservationIgnored private var lastStatusRead: TimeInterval = -.infinity
 
     init(settings: HostSettings) {
         self.settings = settings
+        ScreenRecordingAccess.shared.onAnswer = { [weak self] _ in
+            Task { @MainActor in self?.applyScreenRecording(ScreenRecordingAccess.shared.snapshot) }
+        }
+        applyScreenRecording(ScreenRecordingAccess.shared.snapshot)
     }
 
     /// The two permissions the status itself shows (the menu's card and its glyph), after a change of the host's status: once
@@ -59,28 +65,30 @@ final class PermissionsModel {
         guard now - lastStatusRead >= ScreenRecordingAccess.minimumInterval else { return }
         lastStatusRead = now
         MainWork.began("a look at Sill's two permissions")
-        readStatus(fresh: false)
+        readStatus()
     }
 
-    private func readStatus(fresh: Bool) {
-        let state = fresh ? ScreenRecordingAccess.shared.freshPermission(activity: "refreshing Sill's permissions")
-            : ScreenRecordingAccess.shared.permission(activity: "refreshing Sill's permissions")
-        let sr: Bool
-        switch state {
-        case .yes: sr = true
-        case .no: sr = false
-        case .checking: sr = screenRecording       // a no being confirmed, or a check not back yet: keep the last row
-        }
+    private func readStatus() {
         let ax = AXIsProcessTrusted()
-        if sr != screenRecording { screenRecording = sr }
         if ax != accessibility { accessibility = ax }
-        if sr && ax && settings.permissionsOnboardingDismissed { settings.permissionsOnboardingDismissed = false }
+        applyScreenRecording(ScreenRecordingAccess.shared.permission(activity: "refreshing Sill's permissions"))
+    }
+
+    private func applyScreenRecording(_ state: ScreenRecordingPermission) {
+        guard state != .checking else { return }
+        if !screenRecordingKnown { screenRecordingKnown = true }
+        if (state == .yes) != screenRecording { screenRecording = state == .yes }
+        if allGranted && settings.permissionsOnboardingDismissed { settings.permissionsOnboardingDismissed = false }
+        if let ready = whenScreenRecordingKnown {
+            whenScreenRecordingKnown = nil
+            ready()
+        }
     }
 
     func refresh() {
         lastStatusRead = ProcessInfo.processInfo.systemUptime
         MainWork.began("a look at Sill's permissions")
-        readStatus(fresh: true)
+        readStatus()
         let volumes = RemovableVolumesAccess.read()
         if volumes != removableVolumes { removableVolumes = volumes }
         let clipboard = MacClipboard.access()

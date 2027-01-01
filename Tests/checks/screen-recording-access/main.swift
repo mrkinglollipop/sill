@@ -8,221 +8,117 @@ func eq<T: Equatable>(_ got: T, _ want: T, _ what: String) {
     if got == want { passes += 1 } else { failures += 1; print("FAIL: \(what): got \(got), want \(want)") }
 }
 
-// A fake permission service and clock; the probe counts how many times macOS would really be asked.
-final class Fake {
-    var now: Double = 0
-    var outcome = true
-    var probes = 0
-    var delay: TimeInterval = 0
-    func access(waitLimit: TimeInterval = 0.5) -> ScreenRecordingAccess {
-        ScreenRecordingAccess(probe: { [self] in
-            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            probes += 1
-            return outcome
-        }, clock: { [self] in now }, waitLimit: waitLimit)
-    }
-}
-
-// A probe that can hang on a chosen call, with a thread-safe clock and counter.
-final class HangingProbe {
+// Hold a probe at the system-call boundary, including past the old 0.5 s deadline. The
+// injected uptime time advances independently of wall time for the confirmation/cache tests.
+final class Service: @unchecked Sendable {
     private let lock = NSLock()
+    private var time: Double = 0
     private var calls = 0
-    private var now: Double = 0
-    var hangCall: Int?
-    var normal = true
-    var hungOutcome = false
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
-    func advance(_ seconds: Double) { lock.lock(); now += seconds; lock.unlock() }
-    func setHang(call: Int?, outcome: Bool = false) {
-        lock.lock(); hangCall = call; hungOutcome = outcome; lock.unlock()
-    }
-    var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls }
-    func access(waitLimit: TimeInterval = 0.05) -> ScreenRecordingAccess {
+    let results: [Bool]
+    init(_ results: [Bool]) { self.results = results }
+    func now() -> Double { lock.lock(); defer { lock.unlock() }; return time }
+    func advance(to time: Double) { lock.lock(); self.time = time; lock.unlock() }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return calls }
+    func access() -> ScreenRecordingAccess {
         ScreenRecordingAccess(probe: { [self] in
-            lock.lock(); calls += 1; let call = calls; let hang = hangCall == call; lock.unlock()
-            if hang {
-                entered.signal()
-                release.wait()
-                return hungOutcome
-            }
-            return normal
-        }, clock: { [self] in lock.lock(); defer { lock.unlock() }; return now }, waitLimit: waitLimit)
+            lock.lock()
+            calls += 1
+            let result = results[min(calls - 1, results.count - 1)]
+            lock.unlock()
+            entered.signal()
+            release.wait()
+            return result
+        }, clock: now)
     }
+    func started() { check(entered.wait(timeout: .now() + 2) == .success, "the probe started") }
 }
 
-// MARK: One rule, three states; caching, sharing, lowest interval
-do {
-    let f = Fake(), a = f.access()
-    eq(a.permission(), .yes, "the first call asks and answers yes")
-    eq(f.probes, 1, "one probe")
-    for _ in 0..<100 { eq(a.permission(), .yes, "cached yes") }
-    eq(f.probes, 1, "100 more callers inside the interval ask nothing")
-    f.now = ScreenRecordingAccess.minimumInterval - 0.01
-    _ = a.permission()
-    eq(f.probes, 1, "just before the interval: still cached")
-    f.now = ScreenRecordingAccess.minimumInterval
-    _ = a.permission()
-    eq(f.probes, 2, "at the interval: probes once more")
-    f.now = ScreenRecordingAccess.minimumInterval + 0.01
-    eq(a.freshPermission(), .yes, "an explicit refresh asks at once")
-    eq(f.probes, 3, "the forced probe happened")
-    eq(ScreenRecordingAccess.minimumInterval, 5, "the lowest interval is five seconds")
-    eq(ScreenRecordingAccess.refusalConfirmation, 1, "a refusal waits one second to be confirmed")
-    eq(ScreenRecordingAccess.defaultWaitLimit, 0.5, "every caller waits at most half a second")
+func eventually(_ want: ScreenRecordingPermission, _ read: () -> ScreenRecordingPermission, _ message: String) {
+    let deadline = Date().addingTimeInterval(2)
+    while read() != want, Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+    eq(read(), want, message)
 }
 
-// MARK: Taken away during a stream, then back again
 do {
-    let f = Fake(), a = f.access()
-    _ = a.permission()
-    eq(f.probes, 1, "starts yes")
-    var streamRunning = true, thumbnailsRun = 0, looksRun = 0
-    func poll() {
-        let state = a.permission(activity: "polling")
-        if state.isYes { looksRun += 1; thumbnailsRun += 1 }     // a pass would capture only on yes
-        // The running stream is never touched by the permission state.
-    }
-    poll(); eq(looksRun, 1, "a yes pass looks and captures")
-    f.now = 5; f.outcome = false
-    eq(a.permission(), .checking, "the first no after a yes is checking, not the earlier yes")
-    eq(a.snapshot, .checking, "the snapshot says checking")
-    check(streamRunning, "the stream already running stays")
-    eq(f.probes, 2, "the first no was one probe")
-    f.now = 5.5; poll()
-    eq(a.permission(), .checking, "inside the confirmation second: still checking, no extra probe")
-    eq(a.freshPermission(), .checking, "a strict action sees checking during the confirmation, not the earlier yes")
-    eq(f.probes, 2, "a strict action inside the confirmation second waits without another probe")
-    eq(looksRun, 1, "real captures pause while checking")
-    f.outcome = true; f.now = 6
-    eq(a.permission(), .yes, "the check a second later says yes again")
-    eq(f.probes, 3, "one confirming probe")
-    poll(); eq(looksRun, 2, "captures resume by themselves when it is yes again")
-    check(streamRunning, "the stream stayed throughout")
-
-    // A refusal that persists becomes no, pauses captures, and recovers by itself.
-    f.now = 11; f.outcome = false
-    eq(a.permission(), .checking, "a first no while streaming is checking")
-    eq(f.probes, 4, "probe 4")
-    f.now = 12
-    eq(a.permission(), .no, "a second no one second later is believed: no")
-    eq(f.probes, 5, "probe 5")
-    poll(); eq(looksRun, 2, "nothing is captured while no")
-    f.now = 16
-    eq(a.permission(), .no, "no is kept without asking again inside the interval")
-    eq(f.probes, 5, "no extra probe at 16")
-    f.outcome = true; f.now = 17
-    eq(a.permission(), .yes, "the light check says yes again at the interval")
-    eq(f.probes, 6, "probe 6")
-    poll(); eq(looksRun, 3, "looks and captures resume by themselves when permission is back")
-}
-
-// MARK: Strict actions need a fresh yes
-do {
-    let f = Fake(), a = f.access()
-    eq(a.permission(), .yes, "starts yes")
-    f.now = 1; f.outcome = false
-    eq(a.freshPermission(), .checking, "a fresh check sees the first no while the cached answer was still yes")
-    eq(f.probes, 2, "the strict action asked now")
-    f.now = 1.5
-    eq(a.freshPermission(), .checking, "while the no is being confirmed the strict action waits")
-    eq(f.probes, 2, "no extra probe inside the confirmation second")
-    f.now = 2
-    eq(a.freshPermission(), .no, "the confirming check one second later is believed: no")
-    eq(f.probes, 3, "one confirming probe")
-}
-
-// MARK: A refusal when the first answer is false is no at once
-do {
-    let f = Fake(), a = f.access()
-    f.outcome = false
-    eq(a.permission(), .no, "a first-ever false is reported no at once")
-    eq(f.probes, 1, "one probe")
-    f.now = 5
-    f.outcome = true
-    eq(a.permission(), .yes, "allowed later")
-}
-
-// MARK: Callers arriving together share one probe
-do {
-    let f = Fake(), a = f.access()
-    f.delay = 0.05
-    let lock = NSLock()
-    var answers: [ScreenRecordingPermission] = []
-    DispatchQueue.concurrentPerform(iterations: 16) { _ in
-        let got = a.permission()
-        lock.lock(); answers.append(got); lock.unlock()
-    }
-    eq(f.probes, 1, "16 callers at once make one probe")
-    eq(answers.filter { $0 == .yes }.count, 16, "all 16 got the shared yes")
-}
-
-// MARK: A hanging check at launch: limited and expiring
-do {
-    let p = HangingProbe(), a = p.access()
-    p.setHang(call: 1, outcome: false)
+    let service = Service([true])
+    let access = service.access()
     let start = Date()
-    eq(a.permission(), .checking, "a hanging first check returns checking, not forever")
-    check(Date().timeIntervalSince(start) < 0.4, "the first caller is limited too (returned in under 0.4 s)")
-    p.entered.wait()
-    eq(p.callCount, 1, "one probe is stuck")
-    p.advance(ScreenRecordingAccess.minimumInterval)
-    eq(a.permission(), .yes, "the stuck check expires: a later check runs and answers")
-    eq(p.callCount, 2, "a second probe ran while the first was still hung")
-    p.release.signal()          // its late false arrives now
-    Thread.sleep(forTimeInterval: 0.05)
-    eq(a.snapshot, .yes, "the late answer of the expired check is ignored")
+    eq(access.permission(), .checking, "an unanswered first check is not a refusal")
+    check(Date().timeIntervalSince(start) < 0.25, "a cold caller does not wait for the probe")
+    service.started()
+    for time in [0.6, 3.0, 30.0, 60.0] {
+        service.advance(to: time)
+        for _ in 0..<10 { eq(access.permission(), .checking, "ordinary callers never wait or replace the probe") }
+        eq(service.count, 1, "still one probe \(time) s later")
+    }
+    service.release.signal()
+    eventually(.yes, { access.snapshot }, "a delayed answer is accepted, even if nobody is waiting")
+    for _ in 0..<100 { eq(access.permission(), .yes, "reads are immediate and share the cached yes") }
+    eq(service.count, 1, "interval starts on the answer, not a long call's start")
+    check(service.entered.wait(timeout: .now() + 0.05) == .timedOut, "no replacement probes queued behind the first")
 }
 
-// MARK: A hanging check during a stream
 do {
-    let p = HangingProbe(), a = p.access()
-    eq(a.permission(), .yes, "starts yes")
-    var streamRunning = true
-    p.advance(ScreenRecordingAccess.minimumInterval)
-    p.setHang(call: 2, outcome: false)
-    let start = Date()
-    eq(a.permission(), .checking, "a hanging check while streaming reads checking")
-    check(Date().timeIntervalSince(start) < 0.4, "the main actor caller returned within 0.4 s")
-    check(streamRunning, "the running stream stays while its check hangs")
-    p.entered.wait()
-    p.advance(ScreenRecordingAccess.minimumInterval)
-    p.setHang(call: nil)
-    eq(a.permission(), .yes, "after the stuck check expires a fresh check recovers yes")
-    eq(p.callCount, 3, "a third probe ran")
-    p.release.signal()
-    Thread.sleep(forTimeInterval: 0.05)
-    eq(a.snapshot, .yes, "the late hung answer does not flip it")
+    let service = Service([true, false, true, false, false, true])
+    let access = service.access()
+    let momentary = DispatchSemaphore(value: 0), confirmed = DispatchSemaphore(value: 0)
+    access.onRefusal = { isConfirmed, activity in
+        if isConfirmed && activity == "confirming the refusal" { confirmed.signal() }
+        if !isConfirmed && activity == "checking the live picture" { momentary.signal() }
+    }
+    _ = access.permission(); service.started(); service.release.signal()
+    eventually(.yes, { access.snapshot }, "initial yes")
+    service.advance(to: 4.99)
+    _ = access.permission()
+    check(service.entered.wait(timeout: .now() + 0.05) == .timedOut, "no probe before five seconds")
+    service.advance(to: 5)
+    eq(access.permission(activity: "checking the live picture"), .yes, "an in-flight check keeps the last yes")
+    service.started()
+    eq(access.settled, .checking, "a picture already running need not restart for a rate change while a check hangs")
+    service.release.signal()
+    check(momentary.wait(timeout: .now() + 2) == .success, "transient no and its activity are logged")
+    eq(access.snapshot, .yes, "one false is not a refusal")
+    eq(access.settled, .checking, "first false is not a fresh yes")
+    service.advance(to: 5.99)
+    _ = access.permission()
+    check(service.entered.wait(timeout: .now() + 0.05) == .timedOut, "a second probe cannot begin inside the confirmation second")
+    service.advance(to: 6)
+    _ = access.permission(); service.started(); service.release.signal()
+    eventually(.yes, { access.settled }, "a transient false is cleared by yes")
+
+    service.advance(to: 11)
+    _ = access.permission(activity: "checking the live picture"); service.started(); service.release.signal()
+    check(momentary.wait(timeout: .now() + 2) == .success, "another first false is logged")
+    service.advance(to: 12)
+    _ = access.permission(activity: "confirming the refusal"); service.started(); service.release.signal()
+    check(confirmed.wait(timeout: .now() + 2) == .success, "confirmed no and its activity are logged")
+    eq(access.snapshot, .no, "two false answers a second apart are a refusal")
+    service.advance(to: 17)
+    eq(access.permission(), .no, "still refused while checking for a grant")
+    service.started(); service.release.signal()
+    eventually(.yes, { access.snapshot }, "permission restored by an ordinary read")
 }
 
-// MARK: Refusal events carry the caller's activity
 do {
-    let f = Fake(), a = f.access()
-    var events: [(Bool, String)] = []
-    a.onRefusal = { events.append(($0, $1)) }
-    _ = a.permission(activity: "starting up")
-    eq(events.count, 0, "a first yes reports nothing")
-    f.now = 5; f.outcome = false
-    _ = a.permission(activity: "taking 8 thumbnail pictures")
-    eq(events.count, 1, "a first no after a yes reports one momentary no")
-    eq(events.first?.0, false, "the momentary event says not confirmed")
-    eq(events.first?.1, "taking 8 thumbnail pictures", "the event carries what the caller was doing")
-    f.now = 5.5
-    _ = a.permission(activity: "looking at the windows")
-    eq(events.count, 1, "no second line inside the confirmation second")
-    f.now = 6; f.outcome = true
-    _ = a.permission(activity: "looking at the windows")
-    eq(events.count, 1, "recovery is quiet")
-    f.now = 11; f.outcome = false
-    _ = a.permission(activity: "looking at the windows")
-    f.now = 12
-    _ = a.permission(activity: "looking at the windows")
-    eq(events.count, 3, "a persistent no adds its confirmed line")
-    eq(events.last?.0, true, "the confirmed event says confirmed")
-    eq(events.last?.1, "looking at the windows", "and its activity")
-    f.now = 12.5
-    _ = a.permission(activity: "looking at the windows")
-    eq(events.count, 3, "a confirmed no is not said again every call")
+    let service = Service([false, false, true])
+    let access = service.access()
+    let coldAnswer = DispatchSemaphore(value: 0)
+    access.onAnswer = { _ in coldAnswer.signal() }
+    _ = access.permission(); service.started(); service.release.signal()
+    check(coldAnswer.wait(timeout: .now() + 2) == .success, "the first-ever false answered")
+    eq(access.snapshot, .checking, "no confirmed answer yet")
+    service.advance(to: 1)
+    _ = access.permission(); service.started(); service.release.signal()
+    eventually(.no, { access.snapshot }, "two cold refusals confirm denial")
+    service.advance(to: 2)
+    eq(access.freshPermission(since: 2), .checking, "locking starts a fresh probe rather than reading the cached no")
+    service.started()
+    eq(access.freshPermission(since: 2), .checking, "locking defers while the fresh answer is pending")
+    service.release.signal()
+    eventually(.yes, { access.freshPermission(since: 2) }, "locking can use the eventual fresh yes")
+    eq(service.count, 3, "the same lock attempt reuses its fresh answer")
 }
 
 // MARK: Refusal at the start goes through the same limited retry

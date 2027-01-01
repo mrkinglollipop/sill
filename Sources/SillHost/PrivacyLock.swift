@@ -34,6 +34,8 @@ final class PrivacyLock {
     var wayBack: @MainActor () -> PrivacyPolicy.WayBack = { PrivacyPolicy.WayBack() }
     /// TEST ONLY: the displays of a test host whose list is a script (SILL_TEST_HEADLESS); nil: this Mac's.
     var testRoles: @MainActor () -> [DesktopDisplays.Role]? = { nil }
+    var freshScreenRecording: @MainActor (Double) -> ScreenRecordingPermission = { _ in .yes }
+    private var lockCheckBeganAt: Double?
     private var ticking: Task<Void, Never>?
     private let origin = ContinuousClock.now
 
@@ -163,6 +165,7 @@ final class PrivacyLock {
             }
         }
         publish(display: nil)
+        if state.waitingSince == nil { lockCheckBeganAt = nil }
         followPending()
     }
 
@@ -185,7 +188,7 @@ final class PrivacyLock {
 
     private func tick() {
         let mac = PrivacyPolicy.mac(gate.reading, established: gate.established)
-        run(state.tick(at: now(), mac: mac, display: typesAt()))
+        run(state.tick(at: now(), mac: mac, display: typesAt(forLock: true)))
     }
 
     // MARK: Readings
@@ -198,10 +201,24 @@ final class PrivacyLock {
 
     /// Rule 10: the displays online now by their roles (DesktopDisplays.role), with the way back in on a Mac with no
     /// screen; or a test host's count.
-    private func typesAt() -> PrivacyPolicy.Display {
+    private func typesAt(forLock: Bool = false) -> PrivacyPolicy.Display {
         if let testDisplays { return testDisplays > 0 ? .screen : .nowhere(.cannotMake) }
         let roles = testRoles() ?? WindowCatalog.onlineDisplayIDs().map { WindowCatalog.role(of: $0, madeByStage: false) }
+        if forLock, !roles.contains(.screen), roles.contains(.sillDesktop) {
+            return PrivacyPolicy.typesAt(roles, back: checkedWayBack())
+        }
         return PrivacyPolicy.typesAt(roles, back: wayBack())
+    }
+
+    private func checkedWayBack() -> PrivacyPolicy.WayBack {
+        var back = wayBack()
+        if let missing = back.missing, missing != .noScreenRecording { return back }
+        let since = lockCheckBeganAt ?? ProcessInfo.processInfo.systemUptime
+        lockCheckBeganAt = since
+        let answer = freshScreenRecording(since)
+        back.screenRecording = answer != .no
+        back.screenRecordingPending = answer == .checking
+        return back
     }
 
     /// The status Settings › Devices and Sill.app's App Nap hold read. `display`: a fresh look at the displays,

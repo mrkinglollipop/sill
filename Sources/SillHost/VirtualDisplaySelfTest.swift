@@ -34,8 +34,7 @@ package enum VirtualDisplaySelfTest {
     @MainActor
     private static func go(_ words: [String]) async -> Int32 {
         print("Virtual display self-test (macOS \(ProcessInfo.processInfo.operatingSystemVersionString))")
-        let recording = ScreenRecordingAccess.shared.freshPermission(activity: "virtual display self-test") == .yes
-        print("  Screen Recording preflight: \(recording), Accessibility trusted: \(AXIsProcessTrusted()) [informational]")
+        print("  Screen Recording preflight: \(CGPreflightScreenCaptureAccess()), Accessibility trusted: \(AXIsProcessTrusted()) [informational]")
         let problems = VirtualDisplay.checkPrivateAPI()
         guard problems.isEmpty else {
             for p in problems { print("  FAIL \(p)") }
@@ -113,8 +112,7 @@ package enum VirtualDisplaySelfTest {
         } else if answered {
             print("  SCShareableContent answered but did not list it within 3 s")
         } else {
-            let recording = ScreenRecordingAccess.shared.freshPermission(activity: "virtual display self-test") == .yes
-            print("  SCShareableContent did not answer within \(Int(Date().timeIntervalSince(t1) * 1000)) ms (Screen Recording preflight \(recording)); the stage would fall back to the real window")
+            print("  SCShareableContent did not answer within \(Int(Date().timeIntervalSince(t1) * 1000)) ms (Screen Recording preflight \(CGPreflightScreenCaptureAccess())); the stage would fall back to the real window")
         }
 
         let id = d.displayID

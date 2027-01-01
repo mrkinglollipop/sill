@@ -530,6 +530,22 @@ check(sillLocks > 800 && monitorLocks > 800 && futures > 2_400 && madeAgain > 50
       + P.NoDisplay.allCases.map { "\($0) \(unlocked[$0, default: 0])" }.joined(separator: ", "))
 check(worst <= 3.2, "a device that comes back types within \(String(format: "%.1f", worst)) s of its connection at worst")
 
+// A slow preflight at the end of the wait is not a no-display failure.
+do {
+    var state = P.State(on: true, grace: 1)
+    _ = state.sessions(1, at: 0)
+    state.departed(dropped: false, paired: true)
+    _ = state.sessions(0, at: 0)
+    check(state.tick(at: 1, mac: .unlocked, display: .checking).isEmpty && state.pending,
+          "the headless lock is still owed with a fresh preflight unresolved")
+    var returned = state
+    _ = returned.sessions(1, at: 3)
+    check(!returned.tick(at: 30, mac: .unlocked, display: .sills).contains(.lock),
+          "a late yes cannot lock after the device returns")
+    check(state.tick(at: 30, mac: .unlocked, display: .sills).contains(.lock),
+          "the same wait locks once the preflight says yes, even 30 seconds later")
+}
+
 // MARK: - The wiring, read as text
 
 // The repository (run.sh runs this in it), or the folder a mutant of the wiring gives (mutants.py).
@@ -547,12 +563,12 @@ let way = body(coord, "    private func wayBackIn() -> PrivacyPolicy.WayBack {",
 for (what, text) in [("whether a display can be made here", "appKitLoop && !synthetic && virtualDesktopAPIProblem == nil"),
                      ("the person's switch", "switchOn: config.headlessDisplay"),
                      ("the guard for #380", "held: displayGuard?.holds ?? false"),
-                     ("Screen Recording", "screenRecording: scripted || ScreenRecordingAccess.shared.freshPermission(activity: \"deciding whether to make a display at the lock screen\") == .yes"),
+                     ("last confirmed Screen Recording answer", "screenRecording: recordingAccess?.snapshot != .no"),
                      ("Accessibility", "accessibility: scripted || AXIsProcessTrusted()"),
                      ("the paired devices", "paired: status.snapshot.remote?.paired.isEmpty == false")] {
     check(way.contains(text), "the way back in reads \(what)")
 }
-check(lock.contains("return PrivacyPolicy.typesAt(roles, back: wayBack())") && lock.contains("run(state.tick(at: now(), mac: mac, display: typesAt()))"),
+check(lock.contains("return PrivacyPolicy.typesAt(roles, back: wayBack())") && lock.contains("run(state.tick(at: now(), mac: mac, display: typesAt(forLock: true)))"),
       "a wait's end reads this Mac's displays and the way back in")
 check(lock.contains("WindowCatalog.onlineDisplayIDs().map { WindowCatalog.role(of: $0, madeByStage: false) }"), "every display online now, by its role")
 let left = body(coord, "        server.onClientDisconnected = { [weak self] connection, departure in", 4_000)

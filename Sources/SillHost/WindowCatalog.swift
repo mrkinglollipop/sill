@@ -411,6 +411,7 @@ final class WindowCatalog {
     static let lookQuiet: TimeInterval = 30
     private var lookUnansweredSince: ContinuousClock.Instant?
     private(set) var lookAnswered = true
+    private(set) var captureLookRefusal: NSError?
 
     static let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -548,7 +549,7 @@ final class WindowCatalog {
     /// path's `refreshWindows` keeps the plain call it always had.
     nonisolated static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? {
         if screenless { return nil }                 // TEST ONLY: ScreenCaptureKit never asked
-        if ScreenRecordingAccess.shared.permission(activity: "looking at the windows") != .yes { return nil }
+        if ScreenRecordingAccess.shared.snapshot == .no { return nil }
         final class Once: @unchecked Sendable {
             private let lock = NSLock(); private var done = false
             func first() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
@@ -594,17 +595,14 @@ final class WindowCatalog {
     private func pollLoop() async {
         while !Task.isCancelled {
             passOwed = false
-            // One rule: only a confirmed yes starts a real ScreenCaptureKit call. While a no is checking or confirmed,
-            // only this light preflight is asked; the catalog resumes by itself when it says yes again. An STREAM
-            // already running keeps running (WindowCapture is not touched here).
-            let permission = Self.screenless ? ScreenRecordingPermission.yes
-                : ScreenRecordingAccess.shared.permission(activity: "looking at the windows")
-            if permission == .yes {
-                await refreshWindows()
-                if Task.isCancelled { break }
-                onPolled?()
+            let connection = lastConnectionAt
+            let refreshed = await refreshWindows()
+            if Task.isCancelled { break }
+            if refreshed || Self.screenless { onPolled?() }
+            // A reconnect or a failed look must not send pixels from a list left over from a prior pass.
+            if refreshed, connection == lastConnectionAt, thumbnailsWanted, !withholding {
+                await refreshThumbnails()
             }
-            if thumbnailsWanted && !withholding { await refreshThumbnails() }
             if Task.isCancelled { break }
             if passOwed { continue }
             // The watched window is on its way out of the Mac's full screen: looked for sooner (FullScreenExit).
@@ -628,15 +626,14 @@ final class WindowCatalog {
 
     /// `evenUnanswered`: ask even while a look is unanswered (`lookQuiet`): CaptureRestart's tries, a few and spaced,
     /// each look afresh, so a capture service that answers again is found at the next try.
-    func refreshWindows(evenUnanswered: Bool = false) async {
+    @discardableResult
+    func refreshWindows(evenUnanswered: Bool = false) async -> Bool {
         refreshSeq += 1
         let seq = refreshSeq
         let startedAt = ContinuousClock.now
-        guard !Self.screenless else { return }      // TEST ONLY: ScreenCaptureKit never asked
-        // One rule: no real ScreenCaptureKit look unless the shared permission rule says a confirmed yes. A caller
-        // reaching here while a no is checking or confirmed (a pick, a restart, a notification) waits for it instead.
-        guard ScreenRecordingAccess.shared.permission(activity: "looking at the windows") == .yes else { return }
-        guard let content = await lookAtWindows(evenUnanswered: evenUnanswered) else { return }
+        guard !Self.screenless else { return false }      // TEST ONLY: ScreenCaptureKit never asked
+        guard ScreenRecordingAccess.shared.permission(activity: "looking at the windows") != .no else { return false }
+        guard let content = await lookAtWindows(evenUnanswered: evenUnanswered) else { return false }
         // An app's own windows only (CatalogWindows): no widgets, wallpaper or backstop, nothing of
         // Sill's, and no helper's window (LayerProbeParent, macOS's own interface, a tool's overlay).
         let plain = content.windows.map(Self.plain)
@@ -699,7 +696,7 @@ final class WindowCatalog {
                 every = windows.filter { away.contains($0.windowID) || fullScreen[$0.windowID] != nil }
             }
         }
-        guard seq > appliedSeq else { return }      // a newer refresh already landed; don't go backwards
+        guard !Task.isCancelled, seq > appliedSeq else { return false }      // a newer refresh already landed; don't go backwards
         appliedSeq = seq
         let look = CatalogWindows.look(onScreen: shown, all: every.map(Self.placed), spaces: spaces, displays: displays,
                                        covered: covered, streaming: activeWindowID)
@@ -784,6 +781,7 @@ final class WindowCatalog {
             infos = newListed.filter { $0.minimized != true }
             onWindowsChanged?(infos)
         }
+        return true
     }
 
     /// `refreshWindows`' one ScreenCaptureKit call, waited for at most `lookAnswer`, and not made while an unanswered
@@ -795,6 +793,7 @@ final class WindowCatalog {
             return nil
         }
         lookUnansweredSince = nil
+        captureLookRefusal = nil
         do {
             let content: SCShareableContent = try await AnswerWithin.wait(seconds: Self.lookAnswer, what: "a look at the windows") { answer in
                 SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
@@ -815,6 +814,8 @@ final class WindowCatalog {
             return nil
         } catch {
             lookAnswered = true      // it answered, with an error (as the plain call's `try?` took it)
+            let ns = error as NSError
+            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission { captureLookRefusal = ns }
             if !Task.isCancelled { noteCaptureRefused("looking at the windows", error: error) }
             return nil
         }
@@ -894,10 +895,11 @@ final class WindowCatalog {
     /// (a short permission refusal, 2026-12-31) is tried once more at the next pass before backing off, so one
     /// Disallow does not leave a thumbnail stale for the whole interval.
     private func refreshThumbnails() async {
-        guard !Self.screenless else { return }      // TEST ONLY: no captures either
+        guard !Self.screenless, ScreenRecordingAccess.shared.snapshot != .no else { return }
         // 2× the 104×66 pt tile in the client's bar. Fit each window's aspect inside that box.
         let box = CGSize(width: 208, height: 132)
         let now = ContinuousClock.now
+        let census = appliedSeq, connection = lastConnectionAt
         let infoByID = WindowsByID.first(listed, id: \.id)
         thumbStamps = thumbStamps.filter { infoByID[$0.key] != nil }      // forget closed windows
         thumbRetries = thumbRetries.filter { infoByID[$0] != nil }
@@ -940,9 +942,8 @@ final class WindowCatalog {
                   CatalogLook.sendsCachedPicture(pictureInfo[id], matches: Self.pictureIdentity(info)) else { continue }
             sendThumbnail(id, cached)
         }
-        // Real captures pause unless the single permission rule says a confirmed yes; a light check still runs. When
-        // the permission comes back the catalog resumes on the next pass by itself.
-        guard ScreenRecordingAccess.shared.permission(activity: "taking thumbnail pictures") == .yes else { return }
+        // A confirmed refusal pauses the optional screenshots; an unanswered preflight is not a refusal.
+        guard ScreenRecordingAccess.shared.permission(activity: "taking thumbnail pictures") != .no else { return }
         // Urgent: a new window (no matching picture yet), a changed one, the streamed one or a retry; the rest take turns
         // with the longest waiting first, so windows behind are not starved when there are more than a pass can hold.
         var urgent: Set<UInt32> = []
@@ -969,7 +970,7 @@ final class WindowCatalog {
         let order = CatalogLook.orderedForThumbnails(windows.map(\.windowID), frontToBack: front, urgent: urgent, waiting: waiting)
         for id in order {
             guard let w = windowByID[id] else { continue }
-            if Task.isCancelled || withholding || ScreenRecordingAccess.shared.snapshot != .yes { return }
+            if Task.isCancelled || withholding || ScreenRecordingAccess.shared.snapshot == .no { return }
             guard let info = infoByID[w.windowID] else { continue }
             // On no screen: the one it had there last, once to whoever asks (a device that came since), never a new one of
             // a window that draws nothing now; one never seen on a screen is taken as it is, once.
@@ -1004,16 +1005,18 @@ final class WindowCatalog {
             do {
                 image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             } catch {
+                if Task.isCancelled || connection != lastConnectionAt { return }
                 refused += 1
                 if firstRefusal == nil { firstRefusal = error }
                 // One more try at the next pass; if that also fails, the stamp just set backs off to the interval.
                 if thumbRetries.insert(w.windowID).inserted { thumbStamps.removeValue(forKey: w.windowID) }
                 continue
             }
+            // An old or cancelled pass must not publish pixels after a newer census replaced its list.
+            guard !Task.isCancelled, connection == lastConnectionAt, census == appliedSeq, !withholding,
+                  ScreenRecordingAccess.shared.snapshot != .no else { return }
             guard let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
             thumbRetries.remove(w.windowID)
-            // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
-            if withholding { return }
             let last = pictures.updateValue(jpeg, forKey: w.windowID)
             pictureInfo[w.windowID] = Self.pictureIdentity(info)
             guard CatalogLook.sendsThumbnail(jpeg, last: last, first: !thumbsSent.contains(w.windowID)) else { Stats.shared.bump("thumb.same"); continue }
