@@ -30,5 +30,5 @@ print(fixture
                                                or line.strip() == "rememberOwnApplication(in: content)"))
       .replace("// OWN PRODUCTION", "\n".join(functions(own, "desktopFilter")))
       .replace("// COORDINATOR PRODUCTION", "\n".join(functions(coordinator, "desktopFilterNow", "desktopCapture",
-          "curtainWindowsChanged", "updateDesktopFilterForCurtain", "retryDesktopAfterCurtainLookup", "desktopStreamForCurtain",
+          "curtainWindowsChanged", "updateDesktopFilterForCurtain", "retryDesktopAfterCurtainLookup", "retryDesktopWhenAvailable", "desktopStreamForCurtain",
           "showFilesPick", "settleSwitch", "waitForSwitch"))))

@@ -5279,12 +5279,12 @@ package final class StreamCoordinator {
         }
     }
 
-    /// A cold start may have neither the curtain's windows nor a reference to Sill itself. Recheck
-    /// without holding a source switch or lifting the local privacy curtain. One retry loop belongs
-    /// to this selection only; newer choices and a session ending supersede it.
-    private func retryDesktopAfterCurtainLookup() {
-        let revision = selectionRevision, pick = picks
-        print("Desktop: waiting for macOS to list the privacy curtain or Sill. The local screen stays dark.")
+    /// A cold start may have no display, or neither the curtain's windows nor a reference to Sill.
+    /// Recheck without holding a source switch or lifting the local privacy curtain. Another
+    /// selection supersedes this retry; an unsuccessful attempt to unminimize a window does not.
+    private func retryDesktopWhenAvailable() {
+        let revision = selectionRevision
+        print("Desktop: waiting for macOS to provide a display and a usable capture filter.")
         Task { @MainActor [weak self] in
             var delay = 0.25
             while !Task.isCancelled {
@@ -5292,14 +5292,18 @@ package final class StreamCoordinator {
                 guard let self, !Task.isCancelled else { return }
                 @MainActor func stillWanted() -> Bool {
                     !self.shuttingDown && !self.switching && self.active == .none
-                        && self.selectionRevision == revision && self.picks == pick
+                        && self.selectionRevision == revision
                         && self.catalog.clientCount > 0 && self.lockAllowed.display
                 }
                 guard stillWanted() else { return }
                 let ready = await self.desktopFilterNow(stillWanted: stillWanted) != nil
                 guard stillWanted() else { return }
                 if ready {
-                    await self.select(.desktop, why: .other(caller: "privacy curtain available"))
+                    // A pick that lands during this automatic restart must not be dropped as
+                    // it would be during an ordinary switch to a different source.
+                    self.startingAgain = .desktop
+                    defer { if self.startingAgain == .desktop { self.startingAgain = nil } }
+                    await self.select(.desktop, why: .other(caller: "Desktop available again"))
                     return
                 }
                 delay = min(5, delay * 2)
@@ -5308,12 +5312,10 @@ package final class StreamCoordinator {
     }
 
     /// The Desktop's capture as the catalog's newest look has it. Do not start a stream of the
-    /// curtain itself; retry the cold look separately if macOS has not listed anything to exclude.
+    /// curtain itself; retry the cold look separately if the display or the exclusion is missing.
     private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
         guard let built = await desktopFilterNow(), !shuttingDown else {
-            if !shuttingDown, lockAllowed.display, catalog.display != nil, !darken.curtainWindowNumbers.isEmpty {
-                retryDesktopAfterCurtainLookup()
-            }
+            if !shuttingDown, lockAllowed.display { retryDesktopWhenAvailable() }
             return nil
         }
         let displayFilter = built.filter

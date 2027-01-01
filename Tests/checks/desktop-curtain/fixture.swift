@@ -116,6 +116,8 @@ final class Fixture {
     var desktopStreamDisplay: UInt32? = 7
     var desktopStreamPoints: CGSize? = CGSize(width: 1000, height: 800)
     var picks = 0, selectionRevision = 0
+    var startingAgain: Source?
+    var interruptibleRestarts = 0
     var desktopFilterCurtain: Set<UInt32>? = []
     weak var failedDesktopFilterStream: SCStream?
     var updatingDesktopFilter = false, desktopFilterUpdateAgain = false
@@ -155,6 +157,7 @@ final class Fixture {
         guard !switching else { return }
         selectionRevision += 1
         selected.append(source)
+        if startingAgain == .desktop { interruptibleRestarts += 1 }
         if source == .desktop {
             switching = true
             active = await desktopCapture() == nil ? .none : .desktop
@@ -282,6 +285,38 @@ struct Check {
         Catalog.content = SCShareableContent(applications: [app])
         check(await eventually({ cold.active == .desktop }, within: 3), "cold Desktop starts itself when either lookup comes back")
 
+        for vanishesDuringLook in [true, false] {
+            let f = raised()
+            f.active = .none
+            Catalog.content = nil
+            if vanishesDuringLook { f.catalog.duringLook = { f.catalog.display = nil } }
+            else { f.catalog.display = nil }
+            await f.select(.desktop, why: .other(caller: "fixture"))
+            check(f.active == .none, "a missing display is not announced as streaming")
+            f.catalog.duringLook = nil
+            f.catalog.display = SCDisplay(displayID: 7)
+            check(await eventually({ f.active == .desktop }, within: 1),
+                  "Desktop resumes when a display \(vanishesDuringLook ? "lost during the lookup" : "absent at the first look") returns")
+        }
+
+        let dock = raised()
+        dock.active = .none
+        dock.catalog.windows = []
+        Catalog.content = nil
+        await dock.select(.desktop, why: .other(caller: "fixture"))
+        dock.picks += 1        // bringOutOfDock failed, so handlePick never called select
+        dock.catalog.windows = [SCWindow(windowID: 42)]
+        check(await eventually({ dock.active == .desktop }, within: 1), "a failed attempt to unminimize a window does not cancel Desktop recovery")
+        check(dock.interruptibleRestarts == 1, "the automatic Desktop retry is interruptible by a different source pick")
+
+        let chose = raised()
+        chose.active = .none
+        chose.catalog.windows = []
+        await chose.select(.desktop, why: .other(caller: "fixture"))
+        await chose.select(.window(11), why: .other(caller: "fixture"))
+        chose.catalog.windows = [SCWindow(windowID: 42)]
+        try? await Task.sleep(for: .milliseconds(400))
+        check(chose.selected == [.desktop, .window(11)], "a new selection cancels the older Desktop retry")
         let stalled = Fixture()
         stalled.switching = true
         // The baseline waits its real five seconds; the fixed waitForSwitch also accepts an injected monotonic clock.
