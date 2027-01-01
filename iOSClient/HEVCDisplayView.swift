@@ -706,13 +706,17 @@ final class HEVCDisplayView: UIView {
         // that ends a wait, or the client would go on asking the Mac for one.
         // Never an HDR picture, which it would draw in 8 bits with its light wrong: the client gives those to the system's
         // layer alone (`onHDR`), a moment after their format came.
-        var back = resuming
+        // Whose acceptance ends the wait is the route that draws the picture a person sees (`PictureRecovery`): with
+        // Picture in Picture offered the system's layer is fed too, hidden under Picture Smoothing, and its accepting
+        // must not end the wait while the visible renderer refuses.
+        let route = PictureRecovery.Route(feedsSystem: feedsSystem, ownRenderer: ownRenderer != nil, hdr: hdr.isOn)
+        var own = PictureFrameOutcome.notFed
         if let ownRenderer, !hdr.isOn {
             clock.came(at: arrived, own: true, stamp: stamp, turn: turn)
             switch ownRenderer.decode(sample, isKeyframe: isKeyframe, arrived: arrived, at: turn?.at) {
-            case .wait: if !feedsSystem { waitedCount += 1 }
-            case .restart: back = true
-            case .decode: break
+            case .wait: own = .refused
+            case .restart: own = .restarted
+            case .decode: own = .accepted
             }
         } else {
             if decodeTimer == nil, isKeyframe, clock.timesDecoding(at: arrived) {
@@ -721,11 +725,17 @@ final class HEVCDisplayView: UIView {
             if let timer = decodeTimer, !timer.decode(sample, arrived: arrived) { decodeTimer = nil }
         }
         guard feedsSystem else {
-            if resuming { decoder.keyframeEnqueued() }
-            if back { onPictureBack?() }
+            let decision = PictureRecovery.decide(route: route, resuming: resuming, own: own, systemAccepted: false)
+            if decision.waited { waitedCount += 1 }
+            if decision.keyframeReached { decoder.keyframeEnqueued() }
+            if decision.pictureBack { onPictureBack?() }
             return
         }
-        if back, !resuming { onPictureBack?() }
+        // A restart while the stream was not waiting is the renderer's own recovery: tell it back before the
+        // system layer is checked, as before.
+        if !resuming, PictureRecovery.decide(route: route, resuming: false, own: own, systemAccepted: false).pictureBack {
+            onPictureBack?()
+        }
         var lost: Error?
         #if DEBUG
         if resuming, interruptedAt != nil, keyframesToLose > 0 {     // -SillKeyframeLost
@@ -734,21 +744,27 @@ final class HEVCDisplayView: UIView {
             lost = NSError(domain: "SillKeyframeLost", code: 0)
         }
         #endif
-        if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming) { return }
-        if resuming {
+        // The keyframe the system layer's flush throws away says back and lost again. When Sill's renderer draws
+        // and refused this keyframe, the hidden layer's flush is not the visible picture back.
+        let visibleTook = route.painter == .system || own == .accepted || own == .restarted
+        if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming && visibleTook) { return }
+        let decision = PictureRecovery.decide(route: route, resuming: resuming, own: own, systemAccepted: true)
+        if decision.keyframeReached {
             decoder.keyframeEnqueued()
             resumedAt = CACurrentMediaTime()
         }
         if ownRenderer == nil || hdr.isOn { clock.came(at: arrived, own: false, stamp: stamp, turn: turn) }
-        displayLayer.enqueue(sample)
-        if resuming {
+        if decision.feedSystem { displayLayer.enqueue(sample) }
+        if decision.keyframeReached {
             systemShowed()      // a renderer it took over from goes once this frame shows
-            let generation = systemDrawGeneration
-            renderQueue?.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-                self?.confirmSystemDrew(gen: generation)
+            if route.painter == .system {
+                let generation = systemDrawGeneration
+                renderQueue?.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                    self?.confirmSystemDrew(gen: generation)
+                }
             }
         }
-        if resuming {
+        if resuming, decision.pictureBack {
             #if DEBUG
             if let at = interruptedAt {
                 print("display: the picture is back, \(Int(((CACurrentMediaTime() - at) * 1000).rounded())) ms after it was interrupted")
