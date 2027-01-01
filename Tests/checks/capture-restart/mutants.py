@@ -173,6 +173,9 @@ WIRING = [
      "if Self.acceptsAutomaticDesktop(request,"),
     ("W15 drops a pick while deselecting", "StreamCoordinator", "selecting?.target == StreamSource.none || interrupted", "interrupted"),
 
+    ("W16 an owned sound timeout still disables retries", "AudioPipeline",
+     "error is AnswerWithin.NoAnswer, s.ownsUnansweredStart", "error is AnswerWithin.NoAnswer, false"),
+
 ]
 if sys.argv[1:]:
     MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]

@@ -51,6 +51,8 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     }
 
     @MainActor
+    var ownsUnansweredStart: Bool { true }
+
     func start() async throws {
         let config = SCStreamConfiguration()
         config.capturesAudio = true

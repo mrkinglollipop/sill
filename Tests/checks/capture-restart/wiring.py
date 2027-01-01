@@ -38,6 +38,10 @@ checks = [
      and "await self.select(source" in body(coordinator, "retryPictureWhenReady")),
     ("Sound waits for a free slot instead of entering the failure retry interval",
      "catch is CaptureLeftoverOwner.Book.Deferred" in audio and "Task.sleep(for: .milliseconds(250))" in audio),
+    ("An owned sound timeout keeps the pipeline retry armed",
+     "var ownsUnansweredStart: Bool { true }" in audio
+     and "error is AnswerWithin.NoAnswer, s.ownsUnansweredStart" in read("AudioPipeline")
+     and "failed(key, Self.describe(error), answered: !(error is AnswerWithin.NoAnswer))" in read("AudioPipeline")),
     ("A pick during recovery keeps the user's pick semantics",
      "pictureRecovery?.pick = (why, caller, device)" in coordinator
      and "await self.handlePick(source, why: pick.why, caller: pick.caller, device: pick.device)" in coordinator),

@@ -12,6 +12,8 @@ protocol AudioSource: AnyObject {
     /// macOS answered its start after all, this many seconds after Sill gave up on it (`AudioStart`). Any thread.
     var onAnsweredLate: ((TimeInterval) -> Void)? { get set }
     func start() async throws
+    /// A bounded owner can retain and clean up the stream when the start has no answer.
+    var ownsUnansweredStart: Bool { get }
     /// Returns once no chunk is in flight.
     func stop() async
     /// Sill is quitting: hand the running stream to the leftover owner to stop before the process ends.
@@ -24,6 +26,7 @@ protocol AudioSource: AnyObject {
 protocol AudioSourceFailure: Error, CustomStringConvertible {}
 
 extension AudioSource {
+    var ownsUnansweredStart: Bool { false }
     /// Sill is quitting: a real capture hands its running stream to the leftover owner to stop before the process ends.
     func stopAtQuit() {}
     func cancelStart() {}
@@ -73,9 +76,9 @@ enum HostClock {
 /// server (`onFormat`, `onPackets`) the moment they exist. Nothing of the sound touches the picture's
 /// queues or counters, and a failure of the sound never stops, restarts or delays the picture: it
 /// sets `status.problem`, prints one line and waits for the next `follow`, or for its own retry
-/// (`onRetry`, issue #365) if none comes first. One failure can reach the picture, inside macOS: a start
-/// that never answers (#706). After one of those nothing is asked for until the next connection, or until Send
-/// Audio is turned off and on (`AudioNoAnswer`, `connected`, `turnedOn`), unless the answer comes soon after.
+/// (`onRetry`, issue #365) if none comes first. A real sound capture retains an unanswered start and can
+/// probe again on its own schedule. A source without that owner still leaves sound off after a missing answer
+/// (`AudioNoAnswer`, `connected`, `turnedOn`), unless the answer comes soon after.
 ///
 /// Epochs: a new encoder is a new epoch (0 to 65535, wrapping): another source, a source started
 /// again, a new PCM format. Its format message goes to the server before the epoch's first packet, and
@@ -348,7 +351,13 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
                 await stopSource()
                 return
             }
-            failed(key, Self.describe(error), answered: !(error is AnswerWithin.NoAnswer))
+            if error is AnswerWithin.NoAnswer, s.ownsUnansweredStart {
+                // The leftover owner already holds this endpoint. Keep the ordinary retry
+                // armed; admission on the sound lane adds its probe spacing independently.
+                failed(key, "macOS did not answer the sound start; trying again when ready")
+            } else {
+                failed(key, Self.describe(error), answered: !(error is AnswerWithin.NoAnswer))
+            }
             await stopSource()   // a new generation: what the source still delivers is inert
             return
         }
@@ -360,8 +369,8 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
 
     /// A source that could not start: one line, the problem shown, and the key kept (`.ended`), so the
     /// same source is tried again only after `AudioSourceRule.retryInterval`, by itself once `run` has
-    /// nothing left to do (`scheduleRetry`). Not `answered`: no start of any source until the next connection
-    /// (`AudioNoAnswer`).
+    /// nothing left to do (`scheduleRetry`). An unowned, unanswered start instead leaves sound off until
+    /// the next connection (`AudioNoAnswer`).
     @MainActor
     private func failed(_ key: AudioKey, _ why: String, answered: Bool = true) {
         phase = .ended
