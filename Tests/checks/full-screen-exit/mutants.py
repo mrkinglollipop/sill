@@ -91,7 +91,7 @@ M = [
     ("H9 made again though it is in full screen", H, "!catalog.away.contains(id), catalog.fullScreen[id] == nil else { return }", "!catalog.away.contains(id) else { return }"),
     ("H10 a failed start given up at once", H, "                await startWindowAgain(id, after: error, describe: describe, title: title)\n", "                active = .none\n"),
     ("H11 the lock not asked after the wait", H, "            if !lockAllowed.windows { await lockedMidSwitch(.window(id)); return }\n            guard let w = await", "            guard let w = await"),
-    ("H12 a pick meanwhile dropped", H, "if let r = restartOf ?? startingAgain, source != r", "if let r = restartOf, source != r"),
+    ("H12 a pick meanwhile dropped", H, "if oldTry || (restartOf ?? startingAgain).map({ source != $0", "if oldTry || (restartOf).map({ source != $0"),
     ("H13 a touch raises it in the middle of the slide", H, "while self.catalog.fullScreenExit.leaving?.window == w.windowID, self.active", "while false, self.active"),
 ]
 

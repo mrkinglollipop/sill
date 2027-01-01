@@ -390,6 +390,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   look or the catalog looks again first: its display no longer active, none, no
   look, or older than two polls; the Desktop's lines and its one more try's;
   pure, `Tests/checks/catalog-look`; the black screen of 2026-10-28),
+  `ScreenRecordingAccess` (the one Screen Recording preflight answer shared by the host and Sill.app: one probe in
+  flight shared by callers, five seconds between probes, a false after a true kept pending for a second, an explicit
+  refresh; pure, `Tests/checks/screen-recording-access`; 2026-12-31's repeated permission prompts),
   `CatalogWindows` (which of ScreenCaptureKit's on-screen windows it lists: an
   app's own, by owner, layer, size and process, and no helper's:
   LayerProbeParent, macOS's own interface (Stage Manager's WindowManager, the

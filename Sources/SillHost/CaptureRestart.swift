@@ -12,7 +12,9 @@ import Foundation
 ///   to the capture service interrupted or lost (−3805, −3804), what it captured gone (−3815, −3814, −3813: a window or
 ///   a display), a start, a stop or a look that did not answer in time (AnswerWithin), and any code the rule does not
 ///   know are started again. A person's stop at the Mac (−3817: macOS's menu bar control for screen sharing) and a
-///   permission refused (−3801, −3803) are not: nothing streams until a device picks again, and the Mac says why.
+///   permission refused (−3801, −3803) are not, unless the host's shared Screen Recording check still says Sill may
+///   record the screen (a transient refusal, 2026-12-31): then it starts again like the rest. A confirmed refusal is
+///   not retried: nothing streams until a device picks again, and the Mac says why.
 /// - **Not while** (`Context`): no device is connected, this Mac is locked or another user is on its screen (LockPolicy
 ///   decides what streams then: the placeholder, and what comes back after the unlock), or the host quits. At a stop the
 ///   host then selects nothing, as it always did; at a try's time it leaves what streams to the lock (its placeholder,
@@ -80,6 +82,14 @@ struct CaptureRestart {
         case .person, .permission: return false
         case .system, .interrupted, .gone, .noAnswer, .other: return true
         }
+    }
+
+    /// A refused permission is started again while the host's shared Screen Recording check still says Sill may record
+    /// the screen: a transient Disallow from macOS's permission service (2026-12-31) is not a revoked permission. Once
+    /// that check confirms a refusal, the rule stops as before.
+    static func retried(_ cause: Cause, permissionAllowed: Bool) -> Bool {
+        if cause == .permission, permissionAllowed { return true }
+        return retried(cause)
     }
 
     /// The code's words in a line, "SCStreamErrorDomain -3821" (the domain's last part); nil for AnswerWithin's own,
@@ -186,7 +196,7 @@ struct CaptureRestart {
     /// A capture that had started stopped by itself (`cause`, its code's words `code`), while `wanted` streamed (nil:
     /// nothing the rule starts again: the placeholder, nothing at all).
     mutating func stopped(_ cause: Cause, code: String?, wanted: Wanted?, what: String, context: Context,
-                          at now: TimeInterval) -> Decision {
+                          at now: TimeInterval, permissionAllowed: Bool = false) -> Decision {
         let ran = startedAt.map { max(0, now - $0) }
         startedAt = nil
         plan += 1
@@ -203,7 +213,7 @@ struct CaptureRestart {
         guard wanted != nil, !context.quitting else { phase = .idle; return Decision(deselect: !context.quitting) }
         guard context.devices > 0 else { phase = .idle; return Decision(deselect: true) }
         guard !context.locked else { phase = .idle; return Decision(deselect: true, line: Self.lockedLine) }
-        guard Self.retried(cause) else {
+        guard Self.retried(cause, permissionAllowed: permissionAllowed) else {
             phase = .stoppedHere(cause)
             return Decision(deselect: true, line: Self.notRetriedLine(cause, code: code))
         }
@@ -265,7 +275,7 @@ struct CaptureRestart {
     }
 
     /// The outcome of the try `due` let the host make (nothing when that plan has ended meanwhile).
-    mutating func tried(_ outcome: Outcome, context: Context, at now: TimeInterval) -> Decision {
+    mutating func tried(_ outcome: Outcome, context: Context, at now: TimeInterval, permissionAllowed: Bool = false) -> Decision {
         guard phase == .trying else { return Decision() }
         switch outcome {
         case .started:
@@ -274,7 +284,7 @@ struct CaptureRestart {
             lastCause = cause
             lastTryStarted = false
             plan += 1
-            guard Self.retried(cause) else {
+            guard Self.retried(cause, permissionAllowed: permissionAllowed) else {
                 phase = .stoppedHere(cause)
                 return Decision(deselect: true, line: Self.notRetriedLine(cause, code: code))
             }

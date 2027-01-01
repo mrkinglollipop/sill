@@ -16,16 +16,18 @@ COORD = "Sources/SillHost/StreamCoordinator.swift"
 GLUE = "Sources/SillHost/PrivacyLock.swift"
 RULES = [
     # When Sill locks it.
-    ("a Mac with no screen never locked (as before 2026-12-21)", PRIVACY, "return roles.contains(.sillDesktop) ? .sills : .nowhere(.notThere)", "return .nowhere(.notThere)"),
-    ("locked though Sill's display isn't there", PRIVACY, "return roles.contains(.sillDesktop) ? .sills : .nowhere(.notThere)", "return .sills"),
-    ("locked whatever a device lacks", PRIVACY, "        if let missing = back().missing { return .nowhere(missing) }\n", ""),
+    ("a Mac with no screen never locked (as before 2026-12-21)", PRIVACY, "guard roles.contains(.sillDesktop) else { return .nowhere(.notThere) }\n        return way.screenRecordingPending ? .checking : .sills", "return .nowhere(.notThere)"),
+    ("locked though Sill's display isn't there", PRIVACY, "guard roles.contains(.sillDesktop) else { return .nowhere(.notThere) }\n        return way.screenRecordingPending ? .checking : .sills", "return .sills"),
+    ("locked whatever a device lacks", PRIVACY, "        if let missing = way.missing { return .nowhere(missing) }\n", ""),
     ("locked with Sill's display turned off", PRIVACY, "            if !switchOn { return .switchedOff }\n", ""),
     ("locked while the guard for #380 holds", PRIVACY, "            if held { return .held }\n", ""),
     ("locked with no Screen Recording", PRIVACY, "            if !screenRecording { return .noScreenRecording }\n", ""),
     ("locked with no Accessibility", PRIVACY, "            if !accessibility { return .noAccessibility }\n", ""),
     ("locked with no device paired any more", PRIVACY, "            return paired ? nil : .unpaired\n", "            return nil\n"),
-    ("locked after a visit of a device that isn't paired", PRIVACY, "shows == .sills && !pairedSeen ? NoDisplay.unpaired : shows.why", "shows.why"),
-    ("a Mac with a monitor asked for a paired device too", PRIVACY, "shows == .sills && !pairedSeen ?", "shows.why == nil && !pairedSeen ?"),
+    ("locked after a visit of a device that isn't paired", PRIVACY, "(shows == .sills || shows == .checking) && !pairedSeen ? NoDisplay.unpaired : shows.why", "shows.why"),
+    ("a Mac with a monitor asked for a paired device too", PRIVACY, "(shows == .sills || shows == .checking) && !pairedSeen ?", "shows.why == nil && !pairedSeen ?"),
+    ("an unanswered preflight is mistaken for a fresh yes", PRIVACY,
+     "if shows == .checking, pairedSeen { return out }", "if false { return out }"),
     # Sill's display stays, and is made again.
     ("Sill's display goes with the last device", DISPLAY, "            guard real > 0 else { return .keep }\n", "            guard real > 0 else { return .release }\n"),
     ("never made again at a locked screen", LOCK, "static func makesDesktopDisplay(_ r: Reading) -> Bool { r != .offConsole }", "static func makesDesktopDisplay(_ r: Reading) -> Bool { r == .unlocked }"),
