@@ -62,8 +62,8 @@ checks = [
     ("A queued reconnect is checked against its live connection, not only a delayed count",
      "pickArrivedFrom.flatMap" in body(coordinator, "select") and "self.pickArrivedFrom.flatMap" in coordinator),
     ("A pick waiting for a start slot is never inherited by a different device",
-     "canServePicturePick" in body(coordinator, "retryPictureWhenReady")
-     and "device: selecting?.device" in body(coordinator, "settledPictureWait")
+     "guard self.canServePicturePick(source, device: pick?.device) else { break }" in body(coordinator, "retryPictureWhenReady")
+     and "retryPictureWhenReady(source, device: selecting?.device" in body(coordinator, "settledPictureWait")
      and "canServePicturePick(source, device: selecting?.device)" in coordinator
      and "connections[id] === device" in body(coordinator, "canServePicturePick")
      and "!revoked.contains(id)" in body(coordinator, "canServePicturePick")),
