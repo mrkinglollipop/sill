@@ -59,6 +59,126 @@ struct EdgeTabReset: ViewModifier {
     }
 }
 
+/// The tab's 44 pt touch target as a real UIView over the picture: UIKit's hit test gives it the touch at its
+/// landing (never the stream's input view), so a touch on the tab belongs to the tab from its first moment. Its
+/// taps, drags and pointer hover go straight to EdgeTabLayer; it is the accessible button too ("Sill controls",
+/// its value the edge or "Menu open", activation toggles the menu, and actions to show all controls and move to
+/// each edge for VoiceOver and Switch Control; Voice Control finds it by that name).
+struct EdgeTabTouchArea: UIViewRepresentable {
+    var origin: CGPoint
+    var edge: EdgeTab.Edge
+    var open: Bool
+    var onBegan: (CGPoint) -> Void
+    var onMoved: (CGPoint) -> Void
+    var onEnded: () -> Void
+    var onCancelled: () -> Void
+    var onHover: (Bool) -> Void
+    var onActivate: () -> Void
+    var onShowControls: () -> Void
+    var onMove: (EdgeTab.Edge) -> Void
+
+    func makeUIView(context: Context) -> TouchView {
+        let view = TouchView()
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isMultipleTouchEnabled = false
+        view.isAccessibilityElement = true
+        view.accessibilityTraits = .button
+        return view
+    }
+
+    func updateUIView(_ view: TouchView, context: Context) {
+        view.origin = origin
+        view.onBegan = onBegan
+        view.onMoved = onMoved
+        view.onEnded = onEnded
+        view.onCancelled = onCancelled
+        view.onHover = onHover
+        view.onActivate = onActivate
+        view.onShowControls = onShowControls
+        view.onMove = onMove
+        view.accessibilityLabel = String(localized: "Sill controls")
+        view.accessibilityValue = open ? String(localized: "Menu open") : String(localized: "At the \(edge.rawValue) edge")
+        view.accessibilityHint = String(localized: "Opens Keyboard, Apps, Screens and Settings.")
+        view.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: String(localized: "Show All Controls")) { [weak view] _ in
+                view?.onShowControls()
+                return true
+            },
+            UIAccessibilityCustomAction(name: String(localized: "Move to Left Edge")) { [weak view] _ in
+                view?.onMove(.left)
+                return true
+            },
+            UIAccessibilityCustomAction(name: String(localized: "Move to Right Edge")) { [weak view] _ in
+                view?.onMove(.right)
+                return true
+            },
+            UIAccessibilityCustomAction(name: String(localized: "Move to Top Edge")) { [weak view] _ in
+                view?.onMove(.top)
+                return true
+            },
+            UIAccessibilityCustomAction(name: String(localized: "Move to Bottom Edge")) { [weak view] _ in
+                view?.onMove(.bottom)
+                return true
+            },
+        ]
+    }
+
+    final class TouchView: UIView {
+        var origin = CGPoint.zero
+        var onBegan: (CGPoint) -> Void = { _ in }
+        var onMoved: (CGPoint) -> Void = { _ in }
+        var onEnded: () -> Void = {}
+        var onCancelled: () -> Void = {}
+        var onHover: (Bool) -> Void = { _ in }
+        var onActivate: () -> Void = {}
+        var onShowControls: () -> Void = {}
+        var onMove: (EdgeTab.Edge) -> Void = { _ in }
+
+        private func local(_ touch: UITouch) -> CGPoint {
+            let p = touch.location(in: nil)
+            return CGPoint(x: p.x - origin.x, y: p.y - origin.y)
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = touches.first else { return }
+            onBegan(local(touch))
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            guard let touch = touches.first else { return }
+            onMoved(local(touch))
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            onEnded()
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            onCancelled()
+        }
+
+        override func accessibilityActivate() -> Bool {
+            onActivate()
+            return true
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard gestureRecognizers?.contains(where: { $0 is UIHoverGestureRecognizer }) != true else { return }
+            addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        }
+
+        @objc private func hovered(_ gesture: UIHoverGestureRecognizer) {
+            switch gesture.state {
+            case .began, .changed: onHover(true)
+            case .ended, .cancelled, .failed: onHover(false)
+            default: break
+            }
+        }
+    }
+}
+
 /// The places on the window that belong to the Edge tab, its menu or its Screens panel: the swipe in from the
 /// left edge (RevealEdgePan) lets a touch landing inside one of them go at once, so a tab resting on the left
 /// edge never holds a touch that is the tab's, and the left-edge swipe still works beside it. Main thread.
@@ -147,7 +267,7 @@ struct EdgeTabLayer: View {
                         .onTapGesture { dismiss() }
                         .accessibilityHidden(true)
                 }
-                trigger(center: center, edge: edge, bounds: bounds, keepOuts: f.keepOuts)
+                trigger(center: center, edge: edge, bounds: bounds, keepOuts: f.keepOuts, origin: origin)
                 if let menu {
                     EdgeTabMenu(variant: menu.variant, reduceTransparency: reduceTransparency, onPick: pick)
                         .frame(width: menu.frame.width, height: menu.frame.height)
@@ -208,7 +328,10 @@ struct EdgeTabLayer: View {
 
     // MARK: The tab and its gesture
 
-    private func trigger(center: CGPoint, edge: EdgeTab.Edge, bounds: EdgeTab.Bounds, keepOuts: [CGRect]) -> some View {
+    /// The tab's 44 pt target: its cap drawn in SwiftUI, and over it a real UIKit view (EdgeTabTouchArea) that owns
+    /// the touch from its landing, so a touch on the tab never reaches the stream's input view, and its tap, drag
+    /// and hover follow EdgeTab.Drag's rules.
+    private func trigger(center: CGPoint, edge: EdgeTab.Edge, bounds: EdgeTab.Bounds, keepOuts: [CGRect], origin: CGPoint) -> some View {
         let pressing = drag != nil && !(drag?.dragging ?? false)
         let alignment: Alignment = switch edge {
         case .left: .leading
@@ -216,53 +339,67 @@ struct EdgeTabLayer: View {
         case .top: .top
         case .bottom: .bottom
         }
-        return ZStack(alignment: alignment) {
-            EdgeTabCap(edge: edge, open: overlayOpen, idle: idle, hovering: hovering || pressing,
-                       reduceTransparency: reduceTransparency, reduceMotion: reduceMotion)
+        return ZStack {
+            ZStack(alignment: alignment) {
+                EdgeTabCap(edge: edge, open: overlayOpen, idle: idle, hovering: hovering,
+                           reduceTransparency: reduceTransparency, reduceMotion: reduceMotion)
+                    .scaleEffect(pressing ? 0.94 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: EdgeTab.pressSeconds), value: pressing)
+            }
+            .frame(width: EdgeTab.target, height: EdgeTab.target)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            EdgeTabTouchArea(origin: origin, edge: edge, open: overlayOpen,
+                             onBegan: { p in beginTouch(at: p, center: center, bounds: bounds) },
+                             onMoved: { p in moveTouch(to: p, center: center, bounds: bounds, keepOuts: keepOuts) },
+                             onEnded: { endTouch(bounds: bounds) },
+                             onCancelled: { cancelTouch() },
+                             onHover: { hovering = $0 },
+                             onActivate: { toggleMenu() },
+                             onShowControls: { onShowControls() },
+                             onMove: { move(to: $0) })
+                .frame(width: EdgeTab.target, height: EdgeTab.target)
         }
         .frame(width: EdgeTab.target, height: EdgeTab.target)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
-                .onChanged { value in
-                    if drag == nil {
-                        drag = EdgeTab.Drag(start: value.startLocation, startCenter: center, bounds: bounds)
-                        wake()
-                    }
-                    guard var d = drag else { return }
-                    let moved = d.move(to: value.location, bounds: bounds, avoiding: keepOuts)
-                    if d.dragging {
-                        dragCenter = moved
-                        if overlayOpen { withAnimation(animation) { menuOpen = false; panelOpen = false } }
-                    }
-                    drag = d
-                }
-                .onEnded { _ in
-                    let finished = drag
-                    drag = nil
-                    dragCenter = nil
-                    wake()
-                    if let finished, finished.dragging {
-                        if let place = finished.snapped(in: bounds) { save(place) }
-                    } else {
-                        toggleMenu()
-                    }
-                }
-        )
-        .accessibilityElement()
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(Text("Sill controls"))
-        .accessibilityValue(Text(overlayOpen ? String(localized: "Menu open") : String(localized: "At the \(edge.rawValue) edge")))
-        .accessibilityHint(Text("Opens Keyboard, Apps, Screens and Settings."))
-        .accessibilityInputLabels([String(localized: "Sill controls"), String(localized: "Edge tab")])
-        .accessibilityAction { toggleMenu() }
-        .accessibilityAction(named: Text("Show All Controls")) { onShowControls() }
-        .accessibilityAction(named: Text("Move to Left Edge")) { move(to: .left) }
-        .accessibilityAction(named: Text("Move to Right Edge")) { move(to: .right) }
-        .accessibilityAction(named: Text("Move to Top Edge")) { move(to: .top) }
-        .accessibilityAction(named: Text("Move to Bottom Edge")) { move(to: .bottom) }
         .position(x: center.x, y: center.y)
+    }
+
+    // The tab's touch, from the UIKit view: the same EdgeTab.Drag as a SwiftUI gesture would feed (tap under 8 pt,
+    // drag past it, snap to the nearest safe edge at the lift).
+
+    private func beginTouch(at point: CGPoint, center: CGPoint, bounds: EdgeTab.Bounds) {
+        guard drag == nil else { return }
+        drag = EdgeTab.Drag(start: point, startCenter: center, bounds: bounds)
+        wake()
+    }
+
+    private func moveTouch(to point: CGPoint, center: CGPoint, bounds: EdgeTab.Bounds, keepOuts: [CGRect]) {
+        if drag == nil { beginTouch(at: point, center: center, bounds: bounds) }
+        guard var d = drag else { return }
+        let moved = d.move(to: point, bounds: bounds, avoiding: keepOuts)
+        if d.dragging {
+            dragCenter = moved
+            if overlayOpen { withAnimation(animation) { menuOpen = false; panelOpen = false } }
+        }
+        drag = d
+    }
+
+    private func endTouch(bounds: EdgeTab.Bounds) {
+        let finished = drag
+        drag = nil
+        dragCenter = nil
+        wake()
+        if let finished, finished.dragging {
+            if let place = finished.snapped(in: bounds) { save(place) }
+        } else {
+            toggleMenu()
+        }
+    }
+
+    private func cancelTouch() {
+        drag = nil
+        dragCenter = nil
+        wake()
     }
 
     private func toggleMenu() {
@@ -352,7 +489,6 @@ struct EdgeTabLayer: View {
         func width(_ text: String, _ size: CGFloat) -> CGFloat {
             (text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: .semibold)]).width
         }
-        let dims = EdgeTab.MenuVariant.self
         let pad = EdgeTab.menuPadding * 2
         let listRow = EdgeTabCommand.allCases.map { max(EdgeTab.rowHeight, 20 + EdgeTab.rowGap + width($0.title, 13) + EdgeTab.rowPadding * 2) }.max() ?? 100
         let list = CGSize(width: ceil(listRow) + pad, height: CGFloat(EdgeTabCommand.allCases.count) * EdgeTab.rowHeight + pad)
@@ -380,7 +516,11 @@ struct EdgeTabCap: View {
 
     private var fill: Color {
         if hovering { return Color(hex: 0x1B324F).opacity(reduceTransparency ? 1 : 0.9) }
-        return (idle ? Color(hex: 0x0F1828) : Color(hex: 0x111929)).opacity(reduceTransparency ? 1 : 0.88)
+        // The mockup's fills: rgba(17,25,41,.88) at rest, rgba(15,24,40,.61) idle. A plain fill over the picture
+        // (no material under it) so the idle state really fades towards the picture's own colour, as the mockup's
+        // backdrop blur over the black bar does.
+        return idle ? Color(hex: 0x0F1828).opacity(reduceTransparency ? 1 : 0.61)
+                    : Color(hex: 0x111929).opacity(reduceTransparency ? 1 : 0.88)
     }
     private var solidFill: Color {
         if hovering { return Color(hex: 0x1B324F) }
@@ -395,12 +535,7 @@ struct EdgeTabCap: View {
         let size = edge.isVertical ? EdgeTab.sideCap : EdgeTab.cap
         let shape = EdgeTabCapShape(edge: edge)
         ZStack {
-            if reduceTransparency {
-                shape.fill(solidFill)
-            } else {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(fill)
-            }
+            shape.fill(reduceTransparency ? solidFill : fill)
             shape.stroke(border, lineWidth: 0.8)
             EdgeTabGlyph(open: open)
         }
