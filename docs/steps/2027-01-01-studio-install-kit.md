@@ -151,3 +151,36 @@ uploaded to Apple.
   sharing is off until a matching profile exists; no macOS permission dialog
   was seen or granted. The live Studio load was high at test time (load average
   about 600-880), so install-day timing should be remeasured if load is similar.
+
+## M1 Max trial plan (added 2027-01-01)
+
+- Wrote `docs/m1max-trial-plan.md` for the proposed Jan 2, 7:00–9:30 PM ET trial
+  on the M1 Max; nothing was installed or changed there. Read-only checks were
+  repeated at 17:31 ET: both existing Sills running with 0 clients, only Built-in
+  display online (Main, Mirror Off), 7455/7456 and 61119/61120 in use, 7457
+  free, firewall disabled, memory 65% free/swap 6955 MB used, TCC rows for both
+  existing IDs still `auth_value=2`, no trial defaults/keychain/TCC rows.
+- Added `Scripts/m1max-trial.py` to stage/build/check a Mac-only trial variant
+  from any finished joined commit tomorrow (no build run now; stage patch and
+  dry-run tested against local `our-sill` `17b59099`). It gives the trial its
+  own bundle ID `com.mrkinglollipop.sill.trial.mac`, name `Sill Trial`, log
+  and Application Support folders, default `(Trial)` name, and its own login
+  keychain service `com.mrkinglollipop.sill.trial.mac.remote` / tag / label
+  (upstream hard-codes `me.saffer.sill.remote`, which would otherwise share
+  Sill Studio's login-keychain pairings/recognition key). It also adds the
+  trial-only default `trialTreatBuiltInAsNoScreen` (false by default) for the
+  headless path and disables update checks by default.
+- Key finding for the plan: by the joined code the headless display does **not**
+  come up on the M1 Max by default: lid closed + `SleepDisabled 1` makes
+  `HeadlessDesktopPolicy.countsAsScreen` true, so the online built-in display
+  counts as a real screen. The trial can show built-in display streaming/window
+  fit and, with `virtualDesktop=true` in its own defaults, Virtual Desktop
+  creation/resize for the three iPad Desktop Size choices and the phone; the
+  trial-only `trialTreatBuiltInAsNoScreen` switch exercises the actual headless
+  role without changing/switching off/mirroring the built-in display, with the
+  caveat that Sill's display may become main.
+- Risks to the existing Sills are documented in the plan: shared Sill Desktop
+  display identity/macOS display numbers (Dec 31's removed/init-nil logs), TCC
+  rows, keychain, Bonjour name/port, audio/login items, memory/swap and desktop
+  window handling; lock/password/unlock moved to the Studio part. No real trial
+  build or live test was run in this preparation.
