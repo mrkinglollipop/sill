@@ -4,6 +4,13 @@ import UIKit.UIGestureRecognizerSubclass
 import GameController
 import StreamProtocol
 
+#if DEBUG
+extension Notification.Name {
+    /// DEBUG (full screen's Edge tab UI tests, `-SillEdgeProbe 1`): a touch landed on the stream's input view (the picture).
+    static let sillPictureTouched = Notification.Name("SillPictureTouched")
+}
+#endif
+
 /// What the stream's surfaces need of the client for an Apple Pencil (`StreamClient.penLink`).
 struct PenLink {
     /// Whether a stroke that begins now goes to the Mac as a pen's (kind 45): the switch, and the Mac.
@@ -1223,6 +1230,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var pointerButtonIsSecondary = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        #if DEBUG
+        // UI tests (full screen's Edge tab, `-SillEdgeProbe 1`): a touch landed on the picture.
+        NotificationCenter.default.post(name: .sillPictureTouched, object: self)
+        #endif
         // Any new touch stops a coasting flick, the way touching a moving list does on iOS (and
         // before the Pencil clicks on content that is still sliding).
         momentum.stop()

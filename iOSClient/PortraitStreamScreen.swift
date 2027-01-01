@@ -357,8 +357,11 @@ struct PortraitStreamScreen: View {
                     // Hangs from just under the window bar, so the button that opened it stays visible. From the strip in the
                     // crease it opens over the bend, where iOS's keyboard, asked for at its search box, covers none of it; and so it
                     // does wherever Laptop Keyboard's keys are up or its search box has the cursor, which would lie under them.
-                    .padding(.top, overBend ? 2 * DuoPosture.paneInset : split.controls + metrics.padTop + metrics.barHeight + 8)
-                    .padding(.bottom, overBend ? size.height - split.picture + 2 * DuoPosture.paneInset : metrics.padBottom)
+                    // Full screen has no window bar or controls to hang from (Edge tab's Apps): the drawer takes the whole height.
+                    .padding(.top, hidden ? metrics.padTop
+                                          : overBend ? 2 * DuoPosture.paneInset : split.controls + metrics.padTop + metrics.barHeight + 8)
+                    .padding(.bottom, hidden ? metrics.padBottom
+                                             : overBend ? size.height - split.picture + 2 * DuoPosture.paneInset : metrics.padBottom)
                     .transition(.opacity.lettingGo)
             }
         }
@@ -815,15 +818,29 @@ struct PortraitStreamScreen: View {
                 }
             }
 
-            // The drawer and its dim follow row 1 when the keyboard lifts it (Apps leaves the keyboard up).
+            // The drawer and its dim follow row 1 when the keyboard lifts it (Apps leaves the keyboard up). Full
+            // screen has no row 1 or controls (Edge tab's Apps): the dim covers the screen and the drawer takes the
+            // whole height, from the top edge, as it does on its side.
             if drawerOpen, !preview {
-                ForEach(lift.dim.indices, id: \.self) { index in
-                    dim.placed(lift.dim[index], in: layout.size)
+                if hidden {
+                    dim
+                    drawer
+                        .frame(width: min(380, layout.size.width - 44))
+                        .frame(maxHeight: .infinity)
+                        .padding(.leading, 22)
+                        .padding(.top, 8)
+                        .padding(.bottom, 14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .transition(.opacity.lettingGo)
+                } else {
+                    ForEach(lift.dim.indices, id: \.self) { index in
+                        dim.placed(lift.dim[index], in: layout.size)
+                    }
+                    drawer
+                        .modifier(AfterRow1(active: larger))
+                        .placed(lift.drawer, in: layout.size)
+                        .transition(.opacity.lettingGo)
                 }
-                drawer
-                    .modifier(AfterRow1(active: larger))
-                    .placed(lift.drawer, in: layout.size)
-                    .transition(.opacity.lettingGo)
             }
         }
     }
