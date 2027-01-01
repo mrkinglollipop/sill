@@ -1347,5 +1347,32 @@ do {
     }
 }
 
+do {
+    func opening(firstACK: Double = 0.12) -> Backlog.OpeningACK {
+        var proof = Backlog.OpeningACK()
+        proof.sent(begin: 0, end: 2_600, at: 0, firstPicture: true)
+        proof.observe(reached: 2_600, rtt: 0.12, at: firstACK)
+        // The other 97.4 KiB in the cumulative count is not an eligible startup message.
+        proof.sent(begin: 100_000, end: 200_000, at: 1)
+        return proof
+    }
+    var strong = opening()
+    strong.observe(reached: 200_000, rtt: 0.12, at: 1.16)
+    check(strong.proven(at: 1.2), "4 Mbps of existing startup ACKs proves room for the opening step")
+    check(!strong.proven(at: 2.7), "startup room expires instead of authorizing a later rise")
+
+    var weak = opening()
+    weak.observe(reached: 200_000, rtt: 0.12, at: 1.35)
+    check(!weak.proven(at: 1.4), "the cumulative ACK gap cannot make a 3 Mbps opening look strong")
+
+    var relay = opening(firstACK: 0.04)
+    relay.observe(reached: 200_000, rtt: 0.12, at: 1.16)
+    check(!relay.proven(at: 1.2), "an ACK before half the receiver RTT proves no opening room")
+
+    var unknown = opening()
+    unknown.observe(reached: 200_000, rtt: nil, at: 1.16)
+    check(!unknown.proven(at: 1.2), "without receiver round-trip evidence the opening stays protected")
+}
+
 print("\nhome-pacing: \(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

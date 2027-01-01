@@ -42,6 +42,8 @@ struct AutoBitrate: Equatable {
         /// Video bytes (frame payloads and parameter sets) the connection acknowledged this second,
         /// without audio, files or control traffic. Nil when the caller does not report them.
         var videoBytes: Int? = nil
+        /// Existing startup picture and catalog traffic proved room on this receiver's route.
+        var openingHasRoom = false
     }
 
     /// How old the usual picture was, from the device's report. That age is by two clocks, and one of them may be wrong by a second. The round trip
@@ -232,6 +234,15 @@ struct AutoBitrate: Equatable {
         recent = []; good = 0; dragged = 0
         if case .trying = why {} else { before = nil }
         return Move(from: from, to: new, why: why)
+    }
+
+    /// The startup probe measures headroom without adding traffic; all later changes still
+    /// depend on the usual receiver feedback and down-step rule.
+    mutating func openWithRoom(upTo limit: Int) -> Bool {
+        let next = min(top, limit)
+        guard next > bits else { return false }
+        _ = step(to: next, .room)
+        return true
     }
 
     /// The stream started again for something else (a window picked, a turn): what it knows stays, and the next seconds do not count.

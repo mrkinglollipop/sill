@@ -2974,7 +2974,14 @@ package final class StreamCoordinator {
         let before = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: fps)
         let retained = awayAuto.flatMap { $0.limits == limits ? $0 : nil }
         var next = retained ?? AutoAwayQuality(limits: limits, keeping: awayAuto)
-        let move = next.close(sample, keyframe: keyframe)
+        // A strong viewer cannot spend headroom for another viewer that has not proven it.
+        // An away viewer absent from this sweep (a clipboard image, for example) is not proof.
+        let watchingAway = routes.values.filter(\.isAway).count - unwatched.filter { routes[$0]?.isAway == true }.count
+        let openingHasRoom = viewers.count == watchingAway && viewers.allSatisfy { _, reading, _ in
+            reading.openingHasRoom && reading.link.heard && reading.crossed && !LinkJudge.isShort(reading.link)
+                && reading.ageMs.map { $0 <= AutoBitrate.bestMost } == true
+        }
+        let move = next.close(sample, keyframe: keyframe, openingHasRoom: openingHasRoom)
         // Do not interrupt a fresh touch for a structural trial. The source gate keeps the
         // queue in check while it waits, and a bitrate-only step needs no such pause.
         if move?.to.scale != move?.from.scale || move?.to.fps != move?.from.fps {

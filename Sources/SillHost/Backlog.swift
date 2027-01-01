@@ -120,8 +120,12 @@ package enum Backlog {
             reportedRTT.append((now, Double(rttMs) / 1000))
         }
 
+        func measuredRoundTrip(now: TimeInterval) -> TimeInterval? {
+            reportedRTT.filter { now - $0.at <= 10 }.map(\.seconds).min()
+        }
+
         package func roundTrip(now: TimeInterval) -> TimeInterval {
-            min(0.35, reportedRTT.filter { now - $0.at <= 10 }.map(\.seconds).min() ?? 0.15)
+            min(0.35, measuredRoundTrip(now: now) ?? 0.15)
         }
 
         package mutating func sentDelta(bytes: Int) {
@@ -157,6 +161,64 @@ package enum Backlog {
                 || (videoDrained && readyForKeyframe(waiting: waiting, rtt: rtt))
         }
     }
+    /// An opening lower bound from the picture and catalog bytes we already send. Count only
+    /// eligible bytes the device acknowledged, over the *whole* time since handing them over.
+    /// Do not subtract the RTT or infer capacity from idle time, local completions or other bytes.
+    struct OpeningACK {
+        private struct Span {
+            var sent: TimeInterval
+            var begin: Int
+            var end: Int
+        }
+
+        private static let window: TimeInterval = 8
+        private static let youngest: TimeInterval = 0.10
+        private static let oldest: TimeInterval = 1.5
+        private var began: TimeInterval?
+        private var firstEnd = 0
+        private var firstAckAfter: TimeInterval?
+        private var spans: [Span] = []
+        private var sampledAt: TimeInterval = -.infinity
+        private var provedAt: TimeInterval = -.infinity
+
+        mutating func sent(begin: Int, end: Int, at now: TimeInterval, firstPicture: Bool = false) {
+            if firstPicture {
+                guard began == nil else { return }
+                began = now
+                firstEnd = end
+            }
+            guard let began, now - began <= Self.window, begin < end else { return }
+            spans.removeAll { now - $0.sent > Self.oldest }
+            spans.append(Span(sent: now, begin: begin, end: end))
+            if spans.count > 128 { spans.removeFirst(spans.count - 128) }
+        }
+
+        mutating func observe(reached: Int?, rtt: TimeInterval?, at now: TimeInterval) {
+            guard let began, now - began <= Self.window, let reached, reached >= 0 else { return }
+            if firstAckAfter == nil, reached >= firstEnd { firstAckAfter = now - began }
+            guard let firstAckAfter, let rtt, rtt > 0, firstAckAfter >= rtt / 2,
+                  now - sampledAt >= 0.04 else { return }
+            sampledAt = now
+            spans.removeAll { now - $0.sent > Self.oldest }
+            var arrived = 0
+            for span in spans.reversed() {
+                let received = max(0, min(span.end, reached) - span.begin)
+                arrived += received
+                let elapsed = now - span.sent
+                if elapsed >= max(Self.youngest, rtt / 2), arrived >= 65_536,
+                   Double(arrived) * 8 >= 4_000_000 * elapsed {
+                    provedAt = now
+                    return
+                }
+            }
+        }
+
+        func proven(at now: TimeInterval) -> Bool {
+            guard let began, now - began <= Self.window else { return false }
+            return now - provedAt <= Self.oldest
+        }
+    }
+
     // MARK: The frames a connection has not taken
 
     /// When each frame a connection has not taken yet was handed to it, oldest first, by a clock that never steps

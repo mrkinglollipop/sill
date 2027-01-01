@@ -143,4 +143,28 @@ check(restoredBits.choice.bits == heldBits && restoredBits.choice.fps == 120,
 let tighter = AutoAwayQuality(limits: .init(bitsPer60: 2_000_000, scale: 1, rates: [120, 60]), keeping: restoredBits)
 check(tighter.choice.bits == 4_000_000 && tighter.limits.bitsPer60 == 2_000_000,
       "a lower explicit bitrate ceiling still caps the preserved hold")
+
+// Only acknowledged opening traffic may buy the larger first bitrate step.
+let startupLimits = AutoAwayQuality.Limits(bitsPer60: 8_000_000, scale: 1, rates: [60])
+let startupMotion = AutoBitrate.Second(link: .init(sent: 60, withheld: 0, taken: 200_000, waiting: 0, heard: true),
+                                      ageMs: 80, carriedKbps: nil, cameKbps: nil,
+                                      capturedFrames: 60, videoBytes: 180_000)
+var startupFast = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+var startupPlain = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+var startupWeak = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+for _ in 0..<3 {
+    _ = startupFast.close(startupMotion, keyframe: 2_600, openingHasRoom: true)
+    _ = startupPlain.close(startupMotion, keyframe: 2_600)
+    _ = startupWeak.close(startupMotion, keyframe: 2_600, openingHasRoom: false)
+}
+check(startupFast.choice == .init(bits: 3_500_000, scale: 1, fps: 60),
+      "a proven 4 Mbps opening takes a 3.5 Mbps step without changing cadence or size")
+check(startupWeak.choice == startupPlain.choice && startupPlain.choice.bits == 1_600_000,
+      "a weak or unmeasured opening stays on the ordinary ladder")
+var startupStill = startupMotion
+startupStill.capturedFrames = 0
+var startupStillRule = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+for _ in 0..<3 { _ = startupStillRule.close(startupStill, keyframe: 2_600, openingHasRoom: true) }
+check(startupStillRule.choice.bits == 1_600_000, "early startup ACKs alone cannot raise a still picture")
+
 exit(failures == 0 ? 0 : 1)

@@ -41,11 +41,13 @@ struct AutoAwayQuality {
     private var trial: (before: Choice, seconds: Int, bad: [Bool])?
     private var settle = 0
     private var ages: [Int] = []
+    private var openingMayRise: Bool
     /// The frame-rate ceiling congestion chose, independent of a temporarily lower requested rate.
     private var fpsCeiling: Int?
 
     init(limits: Limits, keeping old: AutoAwayQuality? = nil, protectOpening: Bool = false) {
         self.limits = limits
+        openingMayRise = old?.openingMayRise ?? protectOpening
         let rate = limits.rates.first ?? 60
         let small = min(limits.scale, 0.67)
         var spatial = [limits.scale]
@@ -118,7 +120,7 @@ struct AutoAwayQuality {
     }
 
     /// Called once per second in motion with the most constrained watching device's link.
-    mutating func close(_ second: AutoBitrate.Second, keyframe: Int) -> Move? {
+    mutating func close(_ second: AutoBitrate.Second, keyframe: Int, openingHasRoom: Bool = false) -> Move? {
         if settle > 0 { settle -= 1; return nil }
         guard second.link.heard, second.crossed, AutoBitrate.hasActivity(second, fps: choice.fps) else {
             good = 0
@@ -130,6 +132,17 @@ struct AutoAwayQuality {
         let bad = late || LinkJudge.isShort(second.link)
         let used = Double(AutoBitrate.pictureBytes(second)) * 8 >= AutoBitrate.used * Double(before.bits)
         good = !bad && used ? good + 1 : 0
+
+        // This one larger step spends only room established by startup traffic already sent.
+        // With no qualified measurement the usual ladder still sees exactly the same second.
+        if openingMayRise, bad { openingMayRise = false }
+        if openingMayRise, used, let age = second.ageMs, age <= AutoBitrate.bestMost,
+           openingHasRoom, before.bits == 1_600_000,
+           bits.openWithRoom(upTo: 3_500_000) {
+            openingMayRise = false
+            good = 0
+            return Move(from: before, to: choice, why: "startup traffic showed room")
+        }
 
         if var probe = trial {
             probe.bad = (probe.bad + [bad]).suffix(AutoBitrate.down.of)
@@ -146,6 +159,7 @@ struct AutoAwayQuality {
         if let move = bits.close(second, load: .init(fps: before.fps, keyframe: keyframe, running: before.bits), allowRise: level == 0) {
             good = 0
             if move.from != move.to {
+                openingMayRise = false
                 return Move(from: before, to: choice, why: AutoBitrate.reason(move.why))
             }
             if case .least = move.why, level + 1 < shapes.count {
@@ -161,6 +175,7 @@ struct AutoAwayQuality {
 
     private mutating func step(to newLevel: Int, bits start: Int, reason: String) -> Move {
         let old = choice
+        openingMayRise = false
         let oldLevel = level
         level = newLevel
         let shape = shapes[level]

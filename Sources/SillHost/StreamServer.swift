@@ -136,6 +136,7 @@ final class StreamServer {
         var keyframeBytesInFlight = 0
         var keyframeSeq = 0
         var remoteQueue = Backlog.RemoteQueue()
+        var openingACK = Backlog.OpeningACK()
         var lastRemoteKeyframe = (end: 0, bytes: 0)
         var lastRemoteFrameEnd = 0
         var backlogFloor = 0         // pre-existing remote-door pacing on the LAN
@@ -1883,7 +1884,8 @@ final class StreamServer {
                 // A relay can ACK for the device. Its TCP reading cannot tell us what that device carries.
                 let carried = client.route.origin == .relay ? nil : client.remoteQueue.carriedBits.map { $0 / 1000 }
                 let sample = AutoBitrate.Second(link: second, ageMs: usual, carriedKbps: carried, cameKbps: nil,
-                                                queued: remoteWaiting(client, reached: ack), crossed: crossed, videoBytes: videoTaken)
+                                                queued: remoteWaiting(client, reached: ack), crossed: crossed, videoBytes: videoTaken,
+                                                openingHasRoom: client.route.origin != .relay && client.openingACK.proven(at: uptime))
                 awaySeconds.append((client.connection, sample, client.lastRemoteKeyframe.bytes))
             }
             // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
@@ -2396,6 +2398,9 @@ final class StreamServer {
             for _ in 0..<n {
                 guard let data = client.catalog.next() else { break }
                 send(data, to: client)
+                if client.route.isAway, client.route.origin != .relay {
+                    client.openingACK.sent(begin: client.handed - Self.wireBytes(data.count), end: client.handed, at: now)
+                }
                 client.catalog.went(end: client.handed, now: now)
             }
             if !client.catalog.iconsWait, !client.catalogSaid, client.catalog.iconsGone > 0 {
@@ -3144,6 +3149,9 @@ final class StreamServer {
     private func remoteHead(_ client: Client, now: TimeInterval) -> (waiting: Int, keyframe: Int, age: TimeInterval, videoDrained: Bool) {
         let ack = reached(client)
         client.remoteQueue.observe(handed: client.handed, reached: ack, now: now)
+        if client.route.origin != .relay {
+            client.openingACK.observe(reached: ack, rtt: client.remoteQueue.measuredRoundTrip(now: now), at: now)
+        }
         let key = ack.map { max(0, min(client.lastRemoteKeyframe.bytes, client.lastRemoteKeyframe.end - $0)) }
             ?? client.keyframeBytesInFlight
         let drained = client.inflightFrames == 0 && (ack.map { $0 >= client.lastRemoteFrameEnd } ?? true)
@@ -3515,6 +3523,10 @@ final class StreamServer {
         if remote {
             if isKeyframe {
                 client.lastRemoteKeyframe = (client.handed, Self.wireBytes(data.count))
+                if client.route.isAway, client.route.origin != .relay {
+                    client.openingACK.sent(begin: client.handed - Self.wireBytes(data.count), end: client.handed,
+                                           at: ProcessInfo.processInfo.systemUptime, firstPicture: true)
+                }
                 client.keyframeSeq += 1
                 keyframeSeq = client.keyframeSeq
                 client.keyframesInFlight.append((client.keyframeSeq, data.count))
