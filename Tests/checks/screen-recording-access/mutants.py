@@ -21,14 +21,20 @@ MUTANTS = [
      "            if answer == nil { return true }\n"),
     (GATE, "G6 a waiter asks again instead of sharing", "        if probing {\n            let deadline",
      "        if false && probing {\n            let deadline"),
-    (GATE, "G7 the first false is not kept for a second", "                guard let pending = pendingRefusalAt else {\n                    pendingRefusalAt = now          // first false after a true: keep saying true for now\n                    return true\n                }\n",
-     "                guard let pending = pendingRefusalAt else {\n                    answer = false\n                    return false\n                }\n"),
+    (GATE, "G7 the first false is not kept for a second", "                guard let pending = pendingRefusalAt else {\n                    pendingRefusalAt = now          // first false after a true: keep saying true for now\n                    return (true, .momentaryNo)\n                }\n",
+     "                guard let pending = pendingRefusalAt else {\n                    answer = false\n                    return (false, .confirmedNo)\n                }\n"),
+    (GATE, "G8 a momentary no not said", "                    return (true, .momentaryNo)\n", "                    return (true, nil)\n"),
+    (GATE, "G9 a confirmed no not said", "                return (false, .confirmedNo)\n", "                return (false, nil)\n"),
     (LOOK, "T1 static thumbnails back to 6 s", "    static let thumbnailInterval: TimeInterval = 15\n",
      "    static let thumbnailInterval: TimeInterval = 6\n"),
     (LOOK, "T2 a new window waits", "        guard let age, !changed else { return true }\n",
      "        guard let age else { return false }\n        if changed { return true }\n"),
     (LOOK, "T3 a new window held back by the static cap", "        !unchangedStatic || used < limit\n",
      "        used < limit\n"),
+    (LOOK, "T4 a cached picture's refresh taken at once", "        return hasStamp ? sameInfo : hasCachedPicture\n",
+     "        return hasStamp ? sameInfo : false\n"),
+    (LOOK, "T5 back windows before front windows", "            if ra != rb { return ra < rb }\n",
+     "            if ra != rb { return ra > rb }\n"),
 ]
 caught = 0
 for path, name, old, new in MUTANTS:

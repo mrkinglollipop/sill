@@ -158,6 +158,7 @@ final class WindowCatalog {
     var clientCount = 0 {
         didSet {
             guard clientCount != oldValue else { return }
+            if clientCount > oldValue { lastConnectionAt = .now }
             Stats.shared.activeClients = clientCount
             if oldValue == 0 && clientCount > 0 {
                 devicesArrived()
@@ -174,6 +175,14 @@ final class WindowCatalog {
     /// The window being streamed, if the coordinator tells us. Its thumbnail refreshes every pass
     /// because its contents are the ones changing. Nil is fine: it is then treated like any other.
     var activeWindowID: UInt32?
+
+    /// When the newest device connected: the capture-refusal lines say how long after the connection they came.
+    private var lastConnectionAt: ContinuousClock.Instant?
+    /// Seconds since the newest connection; nil with no device connected.
+    var connectionAge: TimeInterval? {
+        guard clientCount > 0, let start = lastConnectionAt else { return nil }
+        return CatalogLook.seconds(ContinuousClock.now - start)
+    }
 
     /// The Desktop's stop a device stepped to (kind 47, DesktopDisplays), by its UUID: kept across sleeps,
     /// where a display's ID can change, while a device is connected and for DesktopDisplays.choiceGrace
@@ -793,6 +802,7 @@ final class WindowCatalog {
             return nil
         } catch {
             lookAnswered = true      // it answered, with an error (as the plain call's `try?` took it)
+            if !Task.isCancelled { noteCaptureRefused("looking at the windows", error: error) }
             return nil
         }
     }
@@ -880,14 +890,43 @@ final class WindowCatalog {
         thumbRetries = thumbRetries.filter { infoByID[$0] != nil }
         pictures = pictures.filter { infoByID[$0.key] != nil }
         var staticThisPass = 0
+        var refused = 0
+        var firstRefusal: Error?
+        defer {
+            if refused > 0 {
+                noteCaptureRefused("taking \(refused) thumbnail picture\(refused == 1 ? "" : "s")", error: firstRefusal)
+            }
+        }
         // In the Dock a window draws nothing: its last picture, to whoever has not had it; one never seen on a screen has none,
         // and a device shows its app's icon.
         for id in minimized.keys where thumbStamps[id] == nil {
             guard let info = infoByID[id], let last = pictures[id] else { continue }
             thumbStamps[id] = (info, now, CACurrentMediaTime())
-            sendThumbnail(id, last)
+            if !thumbsSent.contains(id) { sendThumbnail(id, last) }
         }
+        let front = Self.frontToBackIDs()
+        let windowByID = WindowsByID.first(windows, id: \.windowID)
+        // A device that just joined gets every picture already in memory at once, front windows first, so its tiles are
+        // not empty while fresh captures of those windows are spread over the following passes.
+        for id in CatalogLook.orderedForThumbnails(windows.map(\.windowID), frontToBack: front) {
+            guard let cached = pictures[id], !thumbsSent.contains(id) else { continue }
+            sendThumbnail(id, cached)
+        }
+        // Urgent: a new window (no picture yet), a changed one, the streamed one or a retry; the rest take turns.
+        var urgent: Set<UInt32> = []
         for w in windows {
+            guard let info = infoByID[w.windowID] else { continue }
+            let stamp = thumbStamps[w.windowID]
+            let staticLike = CatalogLook.isTurnTakingThumbnail(hasStamp: stamp != nil,
+                                                               sameInfo: stamp.map { $0.info == info } ?? false,
+                                                               hasCachedPicture: pictures[w.windowID] != nil,
+                                                               streamed: w.windowID == activeWindowID,
+                                                               retrying: thumbRetries.contains(w.windowID))
+            if !staticLike { urgent.insert(w.windowID) }
+        }
+        let order = CatalogLook.orderedForThumbnails(windows.map(\.windowID), frontToBack: front, urgent: urgent)
+        for id in order {
+            guard let w = windowByID[id] else { continue }
             if Task.isCancelled || withholding { return }   // locked meanwhile: no more captures
             guard let info = infoByID[w.windowID] else { continue }
             // On no screen: the one it had there last, once to whoever asks (a device that came since), never a new one of
@@ -896,7 +935,7 @@ final class WindowCatalog {
                 if thumbStamps[w.windowID] != nil { continue }
                 if let last = pictures[w.windowID] {
                     thumbStamps[w.windowID] = (info, now, CACurrentMediaTime())
-                    sendThumbnail(w.windowID, last)
+                    if !thumbsSent.contains(w.windowID) { sendThumbnail(w.windowID, last) }
                     continue
                 }
             }
@@ -904,8 +943,11 @@ final class WindowCatalog {
             guard CatalogLook.takesThumbnail(age: stamp.map { CatalogLook.seconds(now - $0.at) }, changed: stamp.map { $0.info != info } ?? true,
                                              interval: CatalogLook.thumbnailInterval, streamed: streamed,
                                              repaintedAt: streamed ? streamRepaintedAt?() : nil, takenAt: stamp?.media ?? 0) else { continue }
-            // New, changed and streamed windows are taken at once; unchanged static ones take turns across passes.
-            let unchangedStatic = (stamp.map { $0.info == info } ?? false) && !streamed && !thumbRetries.contains(w.windowID)
+            let unchangedStatic = CatalogLook.isTurnTakingThumbnail(hasStamp: stamp != nil,
+                                                                    sameInfo: stamp.map { $0.info == info } ?? false,
+                                                                    hasCachedPicture: pictures[w.windowID] != nil,
+                                                                    streamed: streamed,
+                                                                    retrying: thumbRetries.contains(w.windowID))
             guard CatalogLook.takesThumbnailSlot(unchangedStatic: unchangedStatic, used: staticThisPass,
                                                  limit: Self.staticThumbnailsPerPass) else { continue }
             if unchangedStatic { staticThisPass += 1 }
@@ -916,18 +958,51 @@ final class WindowCatalog {
             config.height = max(2, Int(w.frame.height * sf))
             config.showsCursor = false
             let filter = SCContentFilter(desktopIndependentWindow: w)
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                  let jpeg = Self.jpeg(image, quality: 0.6) else {
+            let image: CGImage
+            do {
+                image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            } catch {
+                refused += 1
+                if firstRefusal == nil { firstRefusal = error }
                 // One more try at the next pass; if that also fails, the stamp just set backs off to the interval.
                 if thumbRetries.insert(w.windowID).inserted { thumbStamps.removeValue(forKey: w.windowID) }
                 continue
             }
+            guard let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
             thumbRetries.remove(w.windowID)
             // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
             if withholding { return }
             let last = pictures.updateValue(jpeg, forKey: w.windowID)
             guard CatalogLook.sendsThumbnail(jpeg, last: last, first: !thumbsSent.contains(w.windowID)) else { Stats.shared.bump("thumb.same"); continue }
             sendThumbnail(w.windowID, jpeg)
+        }
+    }
+
+    /// The on-screen windows as the window server lists them, front to back (no screen capture, no permission check).
+    private static func frontToBackIDs() -> [UInt32] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return list.compactMap { $0[kCGWindowNumber as String] as? UInt32 }
+    }
+
+    /// One line in Sill.log when macOS refuses a capture or a permission check turns to no: what Sill was doing, the
+    /// error's domain and code, and how long after the connection; never a window title.
+    func noteCaptureRefused(_ activity: String, error: Error? = nil) {
+        var detail = ""
+        if let e = error as NSError? {
+            let domain = e.domain.split(separator: ".").last.map(String.init) ?? e.domain
+            detail = " (\(domain) \(e.code))"
+        }
+        let when = connectionAge.map { "\(CatalogLook.ageWords($0)) after the connection" } ?? "with no device connected"
+        print("Capture refused: \(activity)\(detail), \(when).")
+    }
+
+    /// One line when the shared Screen Recording check turns from yes to a momentary or confirmed no.
+    func noteScreenRecordingAnswer(confirmed: Bool, activity: String) {
+        let when = connectionAge.map { "\(CatalogLook.ageWords($0)) after the connection" } ?? "with no device connected"
+        if confirmed {
+            print("Capture: macOS now answers the Screen Recording check no while \(activity), \(when).")
+        } else {
+            print("Capture: macOS answered the Screen Recording check no for a moment while \(activity), \(when).")
         }
     }
 

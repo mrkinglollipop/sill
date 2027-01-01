@@ -22,6 +22,8 @@ import Foundation
 ///   (1 s). Callers keep getting true meanwhile, and the refusal is only believed once a fresh check at least that
 ///   long after the first false also says false. One transient Disallow from macOS's permission service cannot
 ///   flip the menu, stop a display from being made or refuse a window.
+/// - **Said in the log**: `onRefusal` is told when the answer turns from yes to a momentary no or a confirmed no,
+///   with the activity of the caller that asked, so the host can print one line with the connection's age.
 ///
 /// Pure apart from the default probe and clock, so Tests/checks/screen-recording-access checks it with a fake
 /// probe and counts the calls per minute.
@@ -36,6 +38,14 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
     /// service cannot hold callers forever.
     static let waitLimit: TimeInterval = 1
 
+    /// A probe's answer turning from yes to no: `momentaryNo` on the first false (the last answer is kept while it
+    /// is confirmed), `confirmedNo` when a second false at least `refusalConfirmation` later makes it the answer.
+    enum RefusalEvent: Equatable { case momentaryNo, confirmedNo }
+
+    /// Set by the host to print the one line: `confirmed` is true for a confirmed no, false for a momentary one;
+    /// `activity` is what the caller said it was doing. Never includes a window title.
+    package var onRefusal: ((_ confirmed: Bool, _ activity: String) -> Void)?
+
     private struct Policy {
         private(set) var answer: Bool?
         private var lastProbe: Double = -.infinity
@@ -48,24 +58,27 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
             return now - lastProbe >= ScreenRecordingAccess.minimumInterval
         }
 
-        /// Take a probe's answer and return what callers are told.
-        mutating func record(_ probe: Bool, at now: Double) -> Bool {
+        /// Take a probe's answer and return what callers are told and any refusal event worth a log line.
+        mutating func record(_ probe: Bool, at now: Double) -> (answer: Bool, event: RefusalEvent?) {
             lastProbe = now
             if probe {
                 answer = true
                 pendingRefusalAt = nil
-                return true
+                return (true, nil)
             }
             if answer == true {
                 guard let pending = pendingRefusalAt else {
                     pendingRefusalAt = now          // first false after a true: keep saying true for now
-                    return true
+                    return (true, .momentaryNo)
                 }
-                guard now - pending >= ScreenRecordingAccess.refusalConfirmation else { return true }
+                guard now - pending >= ScreenRecordingAccess.refusalConfirmation else { return (true, nil) }
+                answer = false
+                pendingRefusalAt = nil
+                return (false, .confirmedNo)
             }
             answer = false
             pendingRefusalAt = nil
-            return false
+            return (false, nil)
         }
     }
 
@@ -81,14 +94,19 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
         self.clock = clock
     }
 
-    /// The shared answer, asking macOS only when the cached one is due. Never prompts.
-    package func allowed() -> Bool { ask(force: false) }
+    /// The shared answer, asking macOS only when the cached one is due. Never prompts. `activity` is what the
+    /// caller is doing, for the refusal line.
+    package func allowed(activity: String = "checking Screen Recording permission") -> Bool {
+        ask(force: false, activity: activity)
+    }
 
     /// Ask macOS now, for a change that bears on the permission or an explicit look. Shares an in-flight check
     /// with every other caller; a false after a true still waits for confirmation.
-    package func refresh() -> Bool { ask(force: true) }
+    package func refresh(activity: String = "refreshing Sill's permissions") -> Bool {
+        ask(force: true, activity: activity)
+    }
 
-    private func ask(force: Bool) -> Bool {
+    private func ask(force: Bool, activity: String) -> Bool {
         condition.lock()
         if probing {
             let deadline = Date().addingTimeInterval(Self.waitLimit)
@@ -110,9 +128,10 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
         let at = clock()
         condition.lock()
         probing = false
-        let told = policy.record(got, at: at)
+        let result = policy.record(got, at: at)
         condition.broadcast()
         condition.unlock()
-        return told
+        if let event = result.event { onRefusal?(event == .confirmedNo, activity) }
+        return result.answer
     }
 }

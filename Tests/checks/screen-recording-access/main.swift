@@ -156,5 +156,100 @@ do {
     check(!CatalogLook.takesThumbnailSlot(unchangedStatic: true, used: 8, limit: 8), "an unchanged static window waits once the pass is full")
 }
 
+// MARK: Refusal events carry the caller's activity
+do {
+    let f = Fake(), a = f.access()
+    var events: [(Bool, String)] = []
+    a.onRefusal = { events.append(($0, $1)) }
+    _ = a.allowed(activity: "starting up")
+    eq(events.count, 0, "a first yes reports nothing")
+    f.now = 5; f.outcome = false
+    _ = a.allowed(activity: "taking 8 thumbnail pictures")
+    eq(events.count, 1, "a first no after a yes reports one momentary no")
+    eq(events.first?.0, false, "the momentary event says not confirmed")
+    eq(events.first?.1, "taking 8 thumbnail pictures", "the event carries what the caller was doing")
+    f.now = 5.5
+    _ = a.allowed(activity: "looking at the windows")
+    eq(events.count, 1, "no second line inside the confirmation second")
+    f.now = 6; f.outcome = true
+    _ = a.allowed(activity: "looking at the windows")
+    eq(events.count, 1, "recovery is quiet")
+    f.now = 11; f.outcome = false
+    _ = a.allowed(activity: "looking at the windows")
+    f.now = 12
+    _ = a.allowed(activity: "looking at the windows")
+    eq(events.count, 3, "a persistent no adds its confirmed line")
+    eq(events.last?.0, true, "the confirmed event says confirmed")
+    eq(events.last?.1, "looking at the windows", "and its activity")
+    f.now = 12.5
+    _ = a.allowed(activity: "looking at the windows")
+    eq(events.count, 3, "a confirmed no is not said again every call")
+}
+
+// MARK: Ordering, the cap and the first 15 seconds of a connection
+do {
+    eq(CatalogLook.orderedForThumbnails([3, 1, 2], frontToBack: [2, 3, 1]), [2, 3, 1], "front windows first")
+    eq(CatalogLook.orderedForThumbnails([3, 1, 2], frontToBack: [2, 3, 1], urgent: [1]), [1, 2, 3], "urgent windows first, then front to back")
+    eq(CatalogLook.orderedForThumbnails([5, 4], frontToBack: [2, 1]), [5, 4], "windows the window server did not list keep the catalog order")
+    check(CatalogLook.isTurnTakingThumbnail(hasStamp: true, sameInfo: true, hasCachedPicture: true, streamed: false, retrying: false), "an unchanged window takes turns")
+    check(CatalogLook.isTurnTakingThumbnail(hasStamp: false, sameInfo: false, hasCachedPicture: true, streamed: false, retrying: false), "a picture already in memory being refreshed takes turns")
+    check(!CatalogLook.isTurnTakingThumbnail(hasStamp: false, sameInfo: false, hasCachedPicture: false, streamed: false, retrying: false), "a new window is urgent")
+    check(!CatalogLook.isTurnTakingThumbnail(hasStamp: true, sameInfo: false, hasCachedPicture: true, streamed: false, retrying: false), "a changed window is urgent")
+    check(!CatalogLook.isTurnTakingThumbnail(hasStamp: true, sameInfo: true, hasCachedPicture: true, streamed: true, retrying: false), "the streamed window is urgent")
+    check(!CatalogLook.isTurnTakingThumbnail(hasStamp: false, sameInfo: false, hasCachedPicture: true, streamed: false, retrying: true), "a retry is urgent")
+
+    // 34 windows, a picture for each already in memory from the last session, a connection at t=0, passes every 2 s.
+    func first15(cachedPictures: Bool, spreadCachedPictures: Bool) -> (sentAtOnce: Int, screenshots: Int, firstSecond: Int, mostInOnePass: Int, looks: Int) {
+        let ids = Array(0..<34)
+        let front = ids.reversed().map { UInt32($0) }
+        var stamps: [Int: Double] = [:]
+        var sentAtOnce = 0, screenshots = 0, firstSecond = 0, most = 0, looks = 0
+        if cachedPictures && spreadCachedPictures { sentAtOnce = ids.count }
+        var now = 0.0
+        while now < 15 {
+            looks += 1
+            var staticThisPass = 0, inPass = 0
+            let order = CatalogLook.orderedForThumbnails(ids.map { UInt32($0) }, frontToBack: front)
+            for u in order {
+                let id = Int(u)
+                let age = stamps[id].map { now - $0 }
+                guard CatalogLook.takesThumbnail(age: age, changed: age == nil, interval: CatalogLook.thumbnailInterval, streamed: false,
+                                                 repaintedAt: nil, takenAt: 0) else { continue }
+                let staticLike: Bool
+                if spreadCachedPictures {
+                    staticLike = CatalogLook.isTurnTakingThumbnail(hasStamp: age != nil, sameInfo: age != nil,
+                                                                   hasCachedPicture: cachedPictures, streamed: false, retrying: false)
+                } else {
+                    staticLike = false          // before this fix: no cache considered, every window urgent
+                }
+                guard CatalogLook.takesThumbnailSlot(unchangedStatic: staticLike, used: staticThisPass, limit: 8) else { continue }
+                if staticLike { staticThisPass += 1 }
+                stamps[id] = now
+                screenshots += 1; inPass += 1
+                if now < 1 { firstSecond += 1 }
+            }
+            most = max(most, inPass)
+            now += 2
+        }
+        return (sentAtOnce, screenshots, firstSecond, most, looks)
+    }
+    let before = first15(cachedPictures: true, spreadCachedPictures: false)
+    let after = first15(cachedPictures: true, spreadCachedPictures: true)
+    let cold = first15(cachedPictures: false, spreadCachedPictures: true)
+    eq(before.screenshots, 34, "before: 34 screenshots in the first 15 s")
+    eq(before.firstSecond, 34, "before: all 34 in the first second")
+    eq(before.mostInOnePass, 34, "before: all 34 in one pass")
+    eq(before.looks, 8, "before: 8 shareable-content looks in 15 s")
+    eq(after.sentAtOnce, 34, "after: 34 pictures already in memory sent at once")
+    eq(after.screenshots, 34, "after: the 34 fresh screenshots still happen over the 15 s")
+    eq(after.firstSecond, 8, "after: only 8 screenshots in the first second")
+    eq(after.mostInOnePass, 8, "after: at most 8 fresh screenshots in one pass")
+    eq(after.looks, 8, "after: the same 8 shareable-content looks")
+    eq(after.sentAtOnce + after.screenshots + after.looks, 34 + 34 + 8, "after: 34 cached sends, 34 screenshots, 8 looks")
+    eq(before.screenshots + before.looks, after.screenshots + after.looks, "the same total capture access checks, spread out")
+    eq(cold.firstSecond, 34, "a host with no cached pictures still takes its 34 at once (cold start)")
+    print("First 15 s of a connection (34 windows): before 34 screenshots all in the first pass (34 by 1 s), 8 looks, 42 capture access checks; after 34 cached pictures sent at once, 34 fresh screenshots (8/8/8/8/2 over passes 0-8 s, max 8 a pass), 8 looks, 42 capture access checks; Screen Recording preflight <=3 in 15 s either way.")
+}
+
 print("\(passes) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

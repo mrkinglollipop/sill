@@ -18,7 +18,7 @@ import StreamProtocol
 /// ask macOS with one answer and no more often than its floor.
 @MainActor @Observable
 final class PermissionsModel {
-    private(set) var screenRecording = ScreenRecordingAccess.shared.allowed()
+    private(set) var screenRecording = ScreenRecordingAccess.shared.allowed(activity: "starting Sill's permission check")
     private(set) var accessibility = AXIsProcessTrusted()
     /// A Screen Recording request was made. A grant reaches ScreenCaptureKit only in a new
     /// process, so the pane offers Relaunch Sill (macOS itself offers Quit & Reopen).
@@ -63,7 +63,7 @@ final class PermissionsModel {
     }
 
     private func readStatus(fresh: Bool) {
-        let sr = fresh ? ScreenRecordingAccess.shared.refresh() : ScreenRecordingAccess.shared.allowed()
+        let sr = fresh ? ScreenRecordingAccess.shared.refresh(activity: "refreshing Sill's permissions") : ScreenRecordingAccess.shared.allowed(activity: "refreshing Sill's permissions")
         let ax = AXIsProcessTrusted()
         if sr != screenRecording { screenRecording = sr }
         if ax != accessibility { accessibility = ax }

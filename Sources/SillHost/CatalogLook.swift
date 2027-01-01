@@ -108,11 +108,36 @@ enum CatalogLook {
         return age >= stillThumbnailInterval
     }
 
-    /// Whether a thumbnail may be taken in this pass: at most `limit` unchanged static ones, so a pass does not make a
-    /// screenshot of every listed window at once; a new, changed or streamed one (`unchangedStatic: false`) is never held
-    /// back, so it still appears at the very next pass.
+    /// Whether a due thumbnail takes turns under the per-pass cap rather than being taken at once: an unchanged
+    /// window already stamped, or (after a connection) a window whose picture is already in memory and is being
+    /// refreshed. A new window (no picture yet), a changed one, the streamed one or a retry is urgent and never held
+    /// back, so a new window still appears at the very next pass.
+    static func isTurnTakingThumbnail(hasStamp: Bool, sameInfo: Bool, hasCachedPicture: Bool, streamed: Bool,
+                                      retrying: Bool) -> Bool {
+        guard !streamed, !retrying else { return false }
+        return hasStamp ? sameInfo : hasCachedPicture
+    }
+
+    /// Whether a thumbnail may be taken in this pass: at most `limit` turn-taking ones, so a pass does not make a
+    /// screenshot of every listed window at once; an urgent one (`unchangedStatic: false`) is never held back.
     static func takesThumbnailSlot(unchangedStatic: Bool, used: Int, limit: Int) -> Bool {
         !unchangedStatic || used < limit
+    }
+
+    /// The order thumbnails are considered in: urgent windows first (a new or changed one appears at once), then front
+    /// windows before windows behind, with the catalog's own order for ties or windows the window server did not list.
+    static func orderedForThumbnails(_ ids: [UInt32], frontToBack: [UInt32], urgent: Set<UInt32> = []) -> [UInt32] {
+        var rank: [UInt32: Int] = [:]
+        for (i, id) in frontToBack.enumerated() where rank[id] == nil { rank[id] = i }
+        var order: [UInt32: Int] = [:]
+        for (i, id) in ids.enumerated() where order[id] == nil { order[id] = i }
+        return ids.sorted { a, b in
+            let ua = urgent.contains(a), ub = urgent.contains(b)
+            if ua != ub { return ua }
+            let ra = rank[a] ?? Int.max, rb = rank[b] ?? Int.max
+            if ra != rb { return ra < rb }
+            return (order[a] ?? Int.max) < (order[b] ?? Int.max)
+        }
     }
 
     /// Whether a thumbnail just taken goes to the devices: not when it is byte for byte the last one, which they have,

@@ -547,7 +547,7 @@ let way = body(coord, "    private func wayBackIn() -> PrivacyPolicy.WayBack {",
 for (what, text) in [("whether a display can be made here", "appKitLoop && !synthetic && virtualDesktopAPIProblem == nil"),
                      ("the person's switch", "switchOn: config.headlessDisplay"),
                      ("the guard for #380", "held: displayGuard?.holds ?? false"),
-                     ("Screen Recording", "screenRecording: scripted || ScreenRecordingAccess.shared.allowed()"),
+                     ("Screen Recording", "screenRecording: scripted || ScreenRecordingAccess.shared.allowed(activity: \"deciding whether to make a display at the lock screen\")"),
                      ("Accessibility", "accessibility: scripted || AXIsProcessTrusted()"),
                      ("the paired devices", "paired: status.snapshot.remote?.paired.isEmpty == false")] {
     check(way.contains(text), "the way back in reads \(what)")
