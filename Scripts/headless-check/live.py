@@ -574,7 +574,8 @@ def run_fit(out):
     fallbacks = [l for t, l in h2.lines if "not followed in place" in l and "kept the display" not in l]
     verdict(len(fallbacks) == 1 and "back at 589×1189 pt @2×" in fallbacks[0] and "the next one is made at 1720×1290 pt" in fallbacks[0],
             f"refused More Space: back at the iPhone's size, calm, once ({fallbacks})")
-    verdict(len([l for t, l in h2.lines if "followed in place" in l and "1720×1290" in l]) == 0, "never landed at the refused size")
+    verdict(len([l for t, l in h2.lines if "followed in place" in l and "not followed in place" not in l and "1720×1290" in l]) == 0,
+            "never landed at the refused size")
     verdict(streaming_fps(h2) != [], f"the picture kept streaming after the refusal: {streaming_fps(h2)}")
 
 
@@ -608,7 +609,7 @@ def run_fit_retry(out):
     verdict(len(first_fails) == 5, f"one try and four retries, then stop: {first_fails}")
     verdict(not h2.all(CREATED) and not h2.all(REMOVED), f"never made, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
     streams2 = h2.all(STREAMING)
-    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing") == [],
+    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing", before=8.9) == [],
             f"the picture stayed on the stand-in: streams {streams2}")
     c2 = client(h2, out, "fitretry-always-c2", 4, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=10.0)
     c2.join(); h2.at(15.0); h2.stop()

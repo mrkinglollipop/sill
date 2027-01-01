@@ -170,8 +170,26 @@ multiplier applies to that pane's points, as Standard does today.
 - Localizable.xcstrings diff from 68619031: only the four new keys (Desktop Size, More Space, Most Space, footnote) in
   each catalog; nothing else changed.
 
-### Verification status
+### Verification status (Studio run 5:20–6:25 AM ET, 2027-01-01)
 
-- Pure check (virtual-desktop with HeadlessFit + DesktopWindowLedger.refit tests), Mac release build, loopback `fit` and
-  `fit-refused`, plus fitretry, and the same loopback test against the parent commit 60b703d7 (to show it fails before the change) are
-  queued for the 5:05 AM ET Studio turn after the reservation; repo-rules 25/25 passes here now.
+- `swift build -c release`: **Build complete** (SillHostCore/SillMenuBar/PenProbe), twice (final source).
+- `Tests/checks/virtual-desktop/run.sh` with HeadlessFit, HeadlessMakeRetry and DesktopWindowLedger.refit tests:
+  **160345 checks, 0 failed** (seed 346787595); 2 of its own new test expectations were fixed after the first run.
+- Loopback `Scripts/headless-check/live.py … fit fitretry` on the built SillHost: **20 of 20 verdicts passed**.
+  - fit: one display created (589×1189 pt pixel-for-pixel for the iPhone), never removed; iPad takeover at 1720×1290 pt
+    More Space followed in place (342 ms); iPad turn 1290×1720 pt upright after settle; reconnect and a merely connected
+    iPhone changed nothing; Duo takeover 1137×800 pt and fold 800×1137 pt; picture kept streaming.
+  - fit-refused (SILL_TEST_VD_STEPS=late): refused More Space back at 589×1189 pt, calm line once, never landed at the
+    refused size, picture kept streaming, one display never removed.
+  - fitretry: make-fails-2 (pauses shortened by SILL_TEST_HEADLESS_RETRY) failed twice then created once at 4.8 s,
+    picture streamed on the stand-in at 2.3 s and again at 4.8 s only after the display existed; make-refused failed five
+    times (one try + four retries; pauses shortened in test from 2/5/15/30 s), no display made or removed, picture stayed
+    on the stand-in, and a new connection tried again (failures 5 → 8).
+- Same new loopback `fit` against the parent commit 60b703d7 (built from its archived tree): **8 of 13 verdicts passed**;
+  it fails where expected — no follow on iPad takeover, turn, Duo takeover/fold, or refusal fallback (the parent never
+  resizes Sill's headless display for another device or connection).
+- repo-rules 25/25 locally; `Tests/checks/localization/run.sh`: **23 of 23 rules hold**; Localizable.xcstrings diff from
+  68619031 is only the four new keys in each catalog.
+- Not verified on real hardware: live display resize/fallback on the actual iPad, sharpness at Most Space, real
+  Accessibility window moves (DesktopWindowLedger.refit is tested over the stand-in only), and the real screenless Mac's
+  display creation/removal (only stand-in/loopback and the pure checks).

@@ -8970,11 +8970,13 @@ package final class StreamCoordinator {
               active == .desktop, catalog.clientCount > 0, !switching, !virtualDesktopChanging,
               headlessGateAllows(screens: false) else { return }
         await ensureHeadlessDisplayIfNeeded()
-        guard !shuttingDown, active == .desktop, !switching, let d = headlessDisplay,
-              d.displayID != 0, CGDisplayIsOnline(d.displayID) != 0 else { return }
+        let display = headlessDisplay
+        let said = testHeadlessFile != nil && testVirtualDisplay != nil && displays.isSaid(.desktop)
+        guard !shuttingDown, active == .desktop, !switching, display != nil || said else { return }
+        if let d = display { guard d.displayID != 0, CGDisplayIsOnline(d.displayID) != 0 else { return } }
         // The display exists and is listed: move the picture over to it.
         await catalog.refreshWindows()
-        guard active == .desktop, !switching, !shuttingDown, headlessDisplay === d else { return }
+        guard active == .desktop, !switching, !shuttingDown, headlessDisplay === display else { return }
         await select(.desktop)
     }
 

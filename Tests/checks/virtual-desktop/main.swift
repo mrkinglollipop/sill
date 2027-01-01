@@ -1157,7 +1157,7 @@ check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused, Stuck,l
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused"], on: true).line
       == "Test Virtual Desktop: its said display's steps: switch-refused (SILL_TEST_VD_STEPS), not as the probes measured them.", "its line")
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused,sideways"], on: true).knobs == VDS.TestKnobs()
-      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "sideways"], on: true).line?.contains("ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated") == true,
+      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "sideways"], on: true).line?.contains("ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, make-fails-N (1 to 20), color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated") == true,
       "an unknown word: ignored whole, said")
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "late"], on: false).knobs == VDS.TestKnobs()
       && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "late"], on: false).line?.contains("ignored: it needs a test host's Virtual Desktop") == true,
@@ -3863,7 +3863,8 @@ var customRetry = HeadlessMakeRetry()
 check(customRetry.next(pauses: [0.2, 0.3]) == 0.2 && customRetry.next(pauses: [0.2, 0.3]) == 0.3 && customRetry.next(pauses: [0.2, 0.3]) == nil,
       "a test host's own pauses in order, then none")
 let stepsFails = VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-2"], on: true)
-check(stepsFails.knobs.makeFails == 2 && stepsFails.knobs.makeRefused == false && stepsFails.line == nil,
+check(stepsFails.knobs.makeFails == 2 && stepsFails.knobs.makeRefused == false
+      && stepsFails.line?.contains("make-fails-2 (SILL_TEST_VD_STEPS)") == true,
       "SILL_TEST_VD_STEPS=make-fails-2: a said display whose first two makes fail")
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-0"], on: true).knobs.makeFails == nil
       && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-21"], on: true).knobs.makeFails == nil,
@@ -3899,7 +3900,8 @@ check(rbook.count == 3 && Set(rbook.items.keys) == [1, 2, 3], "the book keeps th
 check(DWL.refitLine(fitSmall) == "Headless display: 3 of 6 windows moved to fit the new display (1 is in full screen, 1 was closed, 1 could not be moved).",
       "the line (\(DWL.refitLine(fitSmall) ?? "nil"))")
 // The display has its big size again (another device, a turn back): the windows it fitted come back to their exact places.
-rmac.wins[1]?.own = rmac.wins[1]!.own!.offsetBy(dx: 40, dy: 30)   // the person moved window 1 meanwhile
+let movedOne = rmac.wins[1]!.own!.offsetBy(dx: 40, dy: 30)   // the person moved window 1 meanwhile
+rmac.wins[1]?.own = movedOne
 let snapSmall = [1, 2, 3].map { (id: CGWindowID($0), w: $0, frame: rmac.wins[$0]!.own!) }
 var rbookBack = rbook
 let backBig = DWL.refit(snapSmall, from: smallArea, to: bigArea, on: &rmac, into: &rbookBack)
