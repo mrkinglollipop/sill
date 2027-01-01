@@ -117,7 +117,7 @@ CODE = [
     ("the Desktop page last of the choices", P, "sound, desktop, icon, camera, find", "sound, icon, camera, desktop, find"),
     ("the Desktop page hidden", P, "static let desktopOffered = true", "static let desktopOffered = false"),
     ("no Desktop page in a run from Settings", P, "case .desktop: return desktop\n", "case .desktop: return desktop && !again\n"),
-    ("the Mac's screens at the start", P, "ownDesktop = desktop ?? true", "ownDesktop = desktop ?? false"),
+    ("a Virtual Desktop at the start", P, "ownDesktop = desktop ?? false", "ownDesktop = desktop ?? true"),
     ("Continue keeps no desktop", P, "? nil : .desktop(own: picks.ownDesktop)", "? nil : nil"),
     ("one Mac found, said as several", C, 'macs.count == 1 ? String(localized: "Sill found', 'macs.count == 0 ? String(localized: "Sill found'),
     ("the one to tap is it, of three", C, 'macs.count == 1 ? String(localized: "Tap it', 'true ? String(localized: "Tap it'),

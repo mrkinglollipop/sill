@@ -125,11 +125,11 @@ check("Continue on every page: each choice stored, once, in the pages' order",
 check("its last page starts the search, so iOS asks with the reason on screen", go.end == .search)
 let start = through(six, SetupPicks()) { let w = $0.write; return (w, $0.confirmed(in: six)) }
 var desk = SetupRun(page: .desktop, again: false, picks: SetupPicks())
-check("the Desktop page: A Virtual Desktop at the start, and Continue keeps it for the Mac", SetupPicks().ownDesktop && fresh.ownDesktop && desk.write == .desktop(own: true) && desk.confirmed(in: eight) == .page(.icon))
+check("the Desktop page: Just Your Mac’s Screens at the start, and Continue keeps it for the Mac", !SetupPicks().ownDesktop && !fresh.ownDesktop && desk.write == .desktop(own: false) && desk.confirmed(in: eight) == .page(.icon))
 desk.go(to: .desktop)
-desk.picks.ownDesktop = false
-check("Just Your Mac’s Screens is kept as well: a choice", desk.write == .desktop(own: false))
-check("Not Now there takes the pick back", desk.declined(in: eight) == .page(.icon) && desk.picks.ownDesktop && desk.kept.ownDesktop)
+desk.picks.ownDesktop = true
+check("A Virtual Desktop is kept as well: a choice", desk.write == .desktop(own: true))
+check("Not Now there takes the pick back", desk.declined(in: eight) == .page(.icon) && !desk.picks.ownDesktop && !desk.kept.ownDesktop)
 check("quit after Continue: what was picked", !SetupPicks(touch: nil, mac: nil, keyboard: nil, muted: false, desktop: false, iconName: nil, camera: nil, again: false).ownDesktop
       && SetupPicks(touch: nil, mac: nil, keyboard: nil, muted: false, desktop: true, iconName: nil, camera: nil, again: false).ownDesktop)
 check("Continue on what was there stores it too: a choice was made", start.writes == [.touch(.direct), .keyboard(true), .mute(false), .icon(.original)])
@@ -256,7 +256,7 @@ func sentences(_ d: String) -> [String] {
         var picks = SetupPicks()
         all.append(C.picture(page, picks, device: d))
         for mode in TouchMode.allCases { picks.touch = mode; all.append(C.picture(page, picks, device: d)) }
-        picks.keyboardByItself = false; picks.muted = true; picks.ownDesktop = false
+        picks.keyboardByItself = false; picks.muted = true; picks.ownDesktop = true
         all.append(C.picture(page, picks, device: d))
     }
     return all
@@ -269,7 +269,7 @@ check("each picture says what is picked", {
     var a = SetupPicks(), b = SetupPicks()
     b.touch = .native; a.touch = .trackpad
     var k = SetupPicks(); k.keyboardByItself = false; k.muted = true
-    var screens = SetupPicks(); screens.ownDesktop = false
+    var screens = SetupPicks(); screens.ownDesktop = true
     return Set([SetupPicks(), a, b].map { C.picture(.touch, $0, device: "iPad") }).count == 3 && C.picture(.keyboard, k, device: "iPad") != C.picture(.keyboard, SetupPicks(), device: "iPad")
         && C.picture(.sound, k, device: "iPad") != C.picture(.sound, SetupPicks(), device: "iPad")
         && C.picture(.desktop, screens, device: "iPad") != C.picture(.desktop, SetupPicks(), device: "iPad")

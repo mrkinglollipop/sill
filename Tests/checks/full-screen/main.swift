@@ -476,6 +476,9 @@ check(streamScreen.contains("            if !hideChrome(by: \"Settings › Full 
 check(streamScreen.contains("        if !person { client.noteForMac(FullScreenPolicy.Copy.cameBackNote(why)) }"), "the Mac's log hears of controls that came back by themselves alone")
 check(streamScreen.contains("HostSettingsPanel.FullScreenRow(offered: FullScreenPolicy.hideAllowed(s),\n")
       && streamScreen.contains("note: FullScreenPolicy.Copy.rowNote(FullScreenPolicy.mustShow(s), mac: macWords), hide: hideFromSettings)"), "the row's words go by what makes it gray")
+let panel = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../iOSClient/HostSettingsPanel.swift"), encoding: .utf8)) ?? ""
+check(streamScreen.contains("@AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn")
+      && panel.contains("@AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn"), "both switches default on from the rule, keeping an explicit off")
 
 typealias S = FullScreenPolicy.Situation
 check(FullScreenPolicy.mustShow(S()) == nil, "nothing calls the interface back while a window streams")
@@ -496,6 +499,7 @@ for (s, reason) in reasons { check(!FullScreenPolicy.hideAllowed(s), "no hide wh
 // reviews of the 0.7.1 test build (review-071-ios-ui, 3 and 10): never again in the session, and after the tour.
 let t0 = Date(timeIntervalSince1970: 1_000), t1 = Date(timeIntervalSince1970: 2_000)
 check(FullScreenPolicy.startKey == "Sill.startInFullScreen", "the switch's key")
+check(FullScreenPolicy.startDefaultOn, "Start in Full Screen is on by default when nobody chose")
 typealias Start = FullScreenPolicy.Start
 func at(_ s: S = S(), on: Bool = true, session: Date? = t0, decided: Bool = true, used: Bool = false) -> Start.Look {
     Start.Look(switchOn: on, session: session, tourDecided: decided, used: used, situation: s)
@@ -510,7 +514,7 @@ func hides(_ looks: [Start.Look]) -> [Bool] {
     }
 }
 check(hides([at()]) == [true], "on, a new session streaming: the controls hide")
-check(hides([at(on: false), at(on: false)]) == [false, false], "off (the default): they never hide by themselves")
+check(hides([at(on: false), at(on: false)]) == [false, false], "explicit off: they never hide by themselves")
 check(hides([at(), at(), at()]) == [true, false, false], "once in a session: controls brought back stay")
 check(hides([at(), at(session: nil), at(session: t1)]) == [true, false, true], "a reconnect is a new session: they hide again")
 check(hides([at(), at(session: t1)]) == [true, true], "one that begins over another whose end nobody looked at too")
