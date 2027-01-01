@@ -101,3 +101,58 @@ multiplier applies to that pane's points, as Standard does today.
   real iPad Pro 13-inch: each choice live on the Virtual Desktop (follow in place, fallback line if refused), rotation at
   Most Space, the stream staying sharp at the iPad's own pixels, and the live headless resize on a Mac with no screen
   (only the pure InPlace machine and build are verified; no loopback headless density case was run).
+
+## Follow-up (2027-01-01): the screenless Mac's only display fits the device in use
+
+### What the logs showed
+
+- **Dec 23 (the iPad's 1319 × 800 desktop):** the capture lines at 18:00–18:15 read `Capture started: 2638×1600 ...
+  filter (1319.0, 800.0) scale 2.0` — Sill's own display (Sill's Desktop, the Mac's only screen since no monitor). The log
+  shows iPhone (`iPhone19,4`) connected and asking for the Desktop before the iPad, and the display was made for it (the
+  same 1319 × 800 is logged created for iPhone on Dec 24 08:32, `Headless display: created 1319×800 pt @2× ... for iPhone
+  (iPhone19,4), its screen`). On Dec 23 the iPad connected at 18:15 while the Desktop already streamed; it merely saw the
+  iPhone-sized display. So yes: the display was the iPhone's, made once and never refitted for the iPad, and the previous
+  Desktop Size code only changed it for the connection that made it (`headlessDevice == id`), which never matched again
+  after a reconnect. The 1920 × 1080 desktop seen on Dec 28 was the Studio's own attached display, not Sill's.
+- **Dec 31, 13:29–13:48 (non-Studio Sill log, `~/Library/Logs/Sill/Sill.log`):** every iPhone connection logged `Headless
+  display: no real screen; looking again in 1.0 s before making one.` then `Headless display: could not create virtual
+  display (CGVirtualDisplay init returned nil).` The device still got a picture: macOS's stand-in desktop streamed at
+  3840 × 2160 (1920 × 1080 at 2x), 8 Mbps — enlarged and not in the device's shape. Failures stopped only when the device
+  left at 13:53:49 (after the Mac locked at 13:51:52 and the client got 0 fps); no successful `Headless display: created`
+  line appears in that log. In the separate Sill Studio log, `Headless display: macOS removed Sill's display` is logged at
+  13:52:35, and Sill Studio made its display fine at 14:04:31; the logs do not prove that was the cause. The new base
+  retries on the next make attempt (each `select(.desktop)`: a reconnect or stream restart; a thrown make clears the
+  #380 marker, so it does not trip the guard), but does not retry by itself while the same device stays on the Desktop;
+  a transient nil would leave macOS's stand-in until the next restart. Reported, not changed (no clearly right small fix
+  without hammering a persistent failure).
+
+### What changed
+
+- `HeadlessFit` (Sources/SillHost/HeadlessFit.swift): pure owner/follow rule for Sill's display on a Mac with no screen.
+  Owner is a device's lasting identity (paired key fingerprint, else its model description from hello/stats), not the
+  connection. A merely connected device does not take over; the owner keeps its size for a 30 s grace after leaving (and
+  stays as it is with nobody connected); another device takes over by asking for the Desktop; after the grace a remaining
+  connected device takes over (latest viewport); turns, folds, Desktop Size and reconnects follow by Virtual DesktopSize's
+  same `cause`/`Follow` settle and spacing; refused sizes stay at the size it had and are not asked again this run.
+- StreamCoordinator uses HeadlessFit for the screenless display: hooks on viewport, lasting identity known (hello/stats),
+  desktopAsker (takeover), connection left, and select(.desktop); makes the display with `VirtualDesktopSize.backing`
+  (4128 px square) so in-place follow can reach More/Most Space; resizes only in place (`driveInPlace`), never removes
+  it, and falls back to the old size if macOS refuses. A display that becomes the Virtual Desktop or is removed resets it.
+- Windows: `DesktopWindowLedger.refit` extends the ledger for an in-place resize: after the new size lands, windows
+  still where Sill last put them move to the same share of the new area (size kept; an oversized window keeps its title
+  bar at the new top-left), remembering their original place/area; returning to that area puts them back exactly. A
+  window the person moved or resized is left alone and forgotten; full-screen windows are left; failures are counted and
+  logged. Without Accessibility nothing moves (macOS's own behaviour). The existing book/back logic is reused.
+- Live loopback check `fit`/`fit-refused` in Scripts/headless-check/live.py: stand-in display, synthetic host with no
+  screen: iPhone first, iPad takeover at More Space, iPad turn, reconnect and merely connected iPhone changing nothing,
+  Duo takeover and fold; one display, never removed. `fit-refused` uses SILL_TEST_VD_STEPS=late: stays at the iPhone's
+  size, calm line once, still streaming.
+- Sideways screenshot rotated the right way up (`/tmp/opencode/sill-ipad-setting/desktop-size-landscape.png`).
+- Localizable.xcstrings diff from 68619031: only the four new keys (Desktop Size, More Space, Most Space, footnote) in
+  each catalog; nothing else changed.
+
+### Verification status
+
+- Pure check (virtual-desktop with HeadlessFit + DesktopWindowLedger.refit tests), Mac release build, loopback `fit` and
+  `fit-refused`, and the same loopback test against the parent commit 60b703d7 (to show it fails before the change) are
+  queued for the next Studio turn after the 3–5 AM ET speed-measurement reservation; repo-rules 25/25 passes here now.

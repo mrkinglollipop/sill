@@ -68,15 +68,16 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 - hdr (Noah, 2026-12-25: "Why can't a Mac with no screen attached get HDR on the display"): Color on HDR, a device whose screen shows HDR: the
   display is said to be an HDR one and the Desktop is sent in 10 bits from its first stream; Color to SDR: today's picture, the display an ordinary one in place.
 - hdrlate: Color on SDR as the display is made, HDR chosen after: it becomes an HDR display in place, and the picture is 10-bit.
+- fit: Sill's only display on a Mac with no screen fits the device in use by lasting identity (iPhone, then iPad taking over More Space, an iPad turn, a reconnect and a merely connected iPhone changing nothing, Duo taking over and folding; one display, never removed). fit-refused: macOS will not take the new size: back at the size it had, calm, once, still streaming.
 Each host lives under 40 s and is killed at the end.
 
     Scripts/headless-check/live.py OUT [switch|view|screenless|flicker|waiting|sleep|goneasleep|dropoff|after|nodevice|
-                                        lidclose|tapwake|ownlid|ownlidawake|size|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
+                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
                                         switchoff|lidlock|lidmonitor|lidfreeze|lidalone|hdr|hdrlate|all]
 
 Needs .build/release/SillHost (swift build -c release), or another build's in HEADLESS_CHECK_HOST. Exits 1 when a verdict
 fails."""
-import os, re, signal, subprocess, sys, threading, time
+import json, os, re, signal, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -509,6 +510,73 @@ def run_screen60(out):
     verdict(len(h.all(CREATED)) == 1 and not h.all(RAISED), "one display, its rate never changed")
 
 
+def vp9(w, h, room=None, factor=None, screen=None, fps=60):
+    d = {"width": w, "height": h, "fps": fps}
+    if room is not None: d["room"] = {"width": room[0], "height": room[1]}
+    if screen is not None: d["screen"] = screen
+    if factor is not None: d["desktopSpace"] = factor
+    return json.dumps(d, separators=(",", ":"))
+
+def run_fit(out):
+    print("== fit: no screen, Sill's only display fits the device in use by lasting identity, live, never removed", flush=True)
+    d, l = files(out, "fit", STANDIN, "0")
+    h = Host(out, "fit", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l})
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    ipad_land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+    ipad_up = vp9(1032, 1376, room=(1032, 1376), factor="more", screen=ipad_screen)
+    duo_open = vp9(951, 669, room=(951, 669))
+    duo_fold = vp9(669, 951, room=(669, 951))
+    cs = []
+    cs.append(client(h, out, "fit-c1-iphone", 3, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0))
+    cs.append(client(h, out, "fit-c2-ipad", 6, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                                 f"--raw9={ipad_land}@0.1", f"--raw9={ipad_up}@3.0"], start=5.0))
+    cs.append(client(h, out, "fit-c3-ipad-back", 2, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_up}@0.1"], start=12.0))
+    cs.append(client(h, out, "fit-c4-iphone-here", 2.5, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)",
+                                                          f"--raw9={iphone}@0.1"], start=12.5))
+    cs.append(client(h, out, "fit-c5-ipad-again", 3, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_up}@0.1"], start=16.0))
+    cs.append(client(h, out, "fit-c6-duo", 6, ["desktop", "--hello=0.8.0", "--device=iPhone Duo",
+                                                f"--raw9={duo_open}@0.1", f"--raw9={duo_fold}@3.0"], start=21.0))
+    for c in cs: c.join()
+    h.at(29.0); h.stop()
+    created = h.all(CREATED)
+    verdict(len(created) == 1, f"one display, never made again: {created}")
+    verdict(not h.all(REMOVED), f"never removed to resize: {h.all(REMOVED)}")
+    first = h.first(CREATED)[1]
+    verdict(first is not None and "created 589×1189 pt @2×" in first and "for iPhone (iPhone19,4), its screen" in first,
+            f"made for the first device, the iPhone's pixel-for-pixel size: {first!r}")
+    follows = [(t, l) for t, l in list(h.lines) if "Headless display:" in l and "followed in place" in l]
+    def followed(lo, hi, needle):
+        return [(round(t - h.start, 2), l) for t, l in follows if lo <= t - h.start < hi and needle in l]
+    took = followed(5.0, 7.0, "1720×1290 pt @2×")
+    verdict(len(took) == 1 and "iPad (iPad16,6) shows it now" in took[0][1],
+            f"the iPad took over from the iPhone: 1720×1290 pt More Space ({[(t - h.start, l) for t, l in follows]})")
+    turn = followed(8.0, 11.0, "1290×1720 pt @2×")
+    verdict(len(turn) == 1 and "iPad (iPad16,6) turned" in turn[0][1],
+            "the iPad turned: 1290×1720 pt upright after the settle")
+    verdict(not followed(11.2, 20.9, ""), f"reconnect and a merely connected iPhone change nothing: {[(t - h.start, l) for t, l in follows if 11.2 <= t - h.start < 20.9]}")
+    dtook = followed(21.0, 24.5, "1137×800 pt @2×")
+    verdict(len(dtook) == 1 and "iPhone Duo shows it now" in dtook[0][1], "the Duo took over: 1137×800 pt")
+    dfold = followed(24.0, 27.0, "800×1137 pt @2×")
+    verdict(len(dfold) == 1 and "iPhone Duo turned" in dfold[0][1], "the Duo folded: 800×1137 pt after the settle")
+    verdict(streaming_fps(h) != [], f"the picture kept streaming: {streaming_fps(h)}")
+
+    print("== fit-refused: a size macOS will not take stays at the size it had, never removed, not asked again", flush=True)
+    d2, l2 = files(out, "fitrefused", STANDIN, "0")
+    h2 = Host(out, "fitrefused", {"SILL_TEST_HEADLESS": d2, "SILL_TEST_LOCKED_FILE": l2, "SILL_TEST_VD_STEPS": "late"})
+    c1 = client(h2, out, "fitrefused-c1", 3, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    c2 = client(h2, out, "fitrefused-c2", 7, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                               f"--raw9={ipad_land}@0.1", f"--raw9={ipad_land}@3.0"], start=5.0)
+    c1.join(); c2.join(); h2.at(13.0); h2.stop()
+    verdict(len(h2.all(CREATED)) == 1 and not h2.all(REMOVED), f"one display, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
+    fallbacks = [l for t, l in h2.lines if "not followed in place" in l and "kept the display" not in l]
+    verdict(len(fallbacks) == 1 and "back at 589×1189 pt @2×" in fallbacks[0] and "the next one is made at 1720×1290 pt" in fallbacks[0],
+            f"refused More Space: back at the iPhone's size, calm, once ({fallbacks})")
+    verdict(len([l for t, l in h2.lines if "followed in place" in l and "1720×1290" in l]) == 0, "never landed at the refused size")
+    verdict(streaming_fps(h2) != [], f"the picture kept streaming after the refusal: {streaming_fps(h2)}")
+
+
 def run_nosize(out):
     print("== nosize: a screenless Mac; a client that sends no viewport", flush=True)
     d, l = files(out, "nosize", STANDIN, "0")
@@ -756,7 +824,7 @@ def main():
                       ("waiting", run_waiting), ("sleep", run_sleep), ("goneasleep", run_goneasleep), ("dropoff", run_dropoff),
                       ("after", run_after), ("nodevice", run_nodevice), ("lidclose", run_lidclose), ("tapwake", run_tapwake),
                       ("ownlid", run_ownlid), ("ownlidawake", run_ownlidawake),
-                      ("size", run_size), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
+                      ("size", run_size), ("fit", run_fit), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
                       ("raise", run_raise), ("raiseno", run_raiseno), ("guard", run_guard), ("guardok", run_guardok),
                       ("guardkill", run_guardkill), ("hang", run_hang),
                       ("offconsole", run_offconsole), ("kept", run_kept), ("switchoff", run_switchoff),

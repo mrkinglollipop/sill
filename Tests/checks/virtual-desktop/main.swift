@@ -3737,6 +3737,195 @@ for run in 0..<2_000 {
     check(DWL.bringBack(&moved, area: a, on: &m2) == DWL.BackCount(of: 1, moved: 1), "random \(run): moved on the Mac: left")
 }
 
+// MARK: Sill's display for a Mac with no screen fits the device in use (HeadlessFit, 2027-01-01)
+//
+// The owner is known by its lasting identity across connections: a merely connected device does not take over, a
+// short disconnect does not switch, a turn or fold follows after the same settle as the Virtual Desktop, a new
+// Desktop Size at once, another device's ask takes over, a refused size stays at the size it had, and with nobody
+// connected it stays as it is.
+
+let proPhone = VDS.Screen(pixelWidth: 1179, pixelHeight: 2556, scale: 3, phone: true)
+let pad13Screen = VDS.Screen(pixelWidth: 2064, pixelHeight: 2752, scale: 2, phone: false)
+let phoneSpace = CGSize(width: 393, height: 793)
+let padLand = CGSize(width: 1376, height: 1032), padUp = CGSize(width: 1032, height: 1376)
+let phoneSize = size(589, 1189), padStandard = size(1376, 1032)
+let padMore = size(1720, 1290), padMoreUp = size(1290, 1720), padMost = size(2064, 1548)
+var hf = HeadlessFit(display: padStandard, owner: nil, at: 0)
+hf.viewport("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, connected: ["iphone"], at: 0)
+check(hf.owner == "iphone" && hf.target("iphone") == phoneSize, "the first device's viewport owns it, at its pixel-for-pixel size")
+check(hf.due(now: 0.5) == .wait(until: 1) && hf.due(now: 1) == .follow(phoneSize, .device), "followed after the spacing, as a device switch")
+hf.started(phoneSize); hf.took(phoneSize, at: 1.2)
+check(hf.display == phoneSize && hf.due(now: 2) == .nothing, "taken: the display is the iPhone's size")
+// A device that merely connects (its viewport comes) does not take over from the owner.
+hf.viewport("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, connected: ["iphone", "ipad"], at: 2)
+check(hf.owner == "iphone" && hf.display == phoneSize && hf.due(now: 3) == .nothing, "the iPad merely connected: the iPhone keeps it")
+// The iPad asks for the Desktop: it takes over at once (spacing passed), More Space 1720×1290.
+hf.asked("ipad", connected: ["iphone", "ipad"], at: 4)
+check(hf.owner == "ipad" && hf.due(now: 4) == .follow(padMore, .device), "the iPad asks for the Desktop: it takes over, More Space")
+hf.started(padMore); hf.took(padMore, at: 4.3)
+check(hf.display == padMore, "taken: the iPad's size")
+// It turns: the same settle as the Virtual Desktop (1 s), upright More Space 1290×1720.
+hf.viewport("ipad", space: padUp, room: padUp, screen: pad13Screen, factor: 1.25, connected: ["iphone", "ipad"], at: 5)
+check(hf.due(now: 5.5) == .wait(until: 6) && hf.due(now: 6) == .follow(padMoreUp, .room(turned: true)),
+      "the iPad turned: followed after 1 s steady (\(String(describing: hf.due(now: 5.5))))")
+hf.started(padMoreUp); hf.took(padMoreUp, at: 6.5)
+// A new Desktop Size at once: Most Space 1548×2064 upright.
+hf.viewport("ipad", space: padUp, room: padUp, screen: pad13Screen, factor: 1.5, connected: ["iphone", "ipad"], at: 8)
+check(hf.due(now: 8) == .follow(size(1548, 2064), .density), "Desktop Size Most Space: at once (\(String(describing: hf.due(now: 8))))")
+hf.started(size(1548, 2064)); hf.took(size(1548, 2064), at: 8.2)
+// A short disconnect (inside the 30 s grace) while the iPhone is merely connected: no switch, no size change.
+hf.tick(connected: ["iphone"], now: 20)
+check(hf.owner == "ipad" && hf.ownerMissingSince == 20 && hf.display == size(1548, 2064), "the iPad left just now: still its size")
+check(hf.nextWake(connected: ["iphone"], now: 20) == 50, "a look again when the grace ends")
+hf.tick(connected: ["iphone"], now: 49.9)
+check(hf.owner == "ipad" && hf.due(now: 49.9) == .nothing, "inside the grace: still the iPad's size, nothing followed")
+// It comes back on a new connection with the same lasting identity: the same size, nothing to change.
+hf.viewport("ipad", space: padUp, room: padUp, screen: pad13Screen, factor: 1.5, connected: ["iphone", "ipad"], at: 45)
+hf.tick(connected: ["iphone", "ipad"], now: 45)
+check(hf.owner == "ipad" && hf.ownerMissingSince == nil && hf.due(now: 46) == .nothing, "the iPad reconnected: no change, no bounce")
+// A long disconnect while another device is connected: after the grace, the remaining device takes over at its size.
+hf.tick(connected: ["iphone"], now: 100)
+hf.tick(connected: ["iphone"], now: 131)
+check(hf.owner == "iphone" && hf.due(now: 131) == .follow(phoneSize, .device), "gone past the grace, the iPhone takes over")
+hf.started(phoneSize); hf.took(phoneSize, at: 131.2)
+// Nobody connected: it stays as it is, and the owner stays its own; reconnecting the same device needs no change.
+hf.tick(connected: [], now: 150)
+check(hf.owner == "iphone" && hf.display == phoneSize && hf.due(now: 200) == .nothing && hf.nextWake(connected: [], now: 200) == nil,
+      "nobody connected: stays as it is")
+hf.viewport("iphone", space: phoneSpace, room: phoneSpace, screen: proPhone, factor: 1, connected: ["iphone"], at: 240)
+check(hf.owner == "iphone" && hf.due(now: 241) == .nothing, "the same iPhone back: the same size, nothing followed")
+// The Duo: its fold (panel and room) follows by the same settle; controls hidden (panel becomes room) at once.
+var duo = HeadlessFit(display: size(1218, 800), owner: "duo", at: 0)
+let duoOpen = CGSize(width: 951, height: 669), duoFold = CGSize(width: 466, height: 678)
+duo.remember("duo", space: duoOpen, room: duoOpen, screen: nil, factor: 1, at: 0)
+duo.viewport("duo", space: duoFold, room: duoFold, screen: nil, factor: 1, connected: ["duo"], at: 1)
+let duplex = VDS.device(space: duoFold)
+check(duplex != nil && duo.due(now: 1.5) == .wait(until: 2) && duo.due(now: 2) == .follow(duplex!, .room(turned: false)),
+      "the Duo folded shut: after 1 s steady (\(String(describing: duo.due(now: 1.5))))")
+if let d = duplex { duo.started(d); duo.took(d, at: 2.2) }
+let shownSpace = CGSize(width: 466, height: 700), duoRoom = CGSize(width: 480, height: 700)
+let shownSize = VDS.device(space: shownSpace)!
+duo.viewport("duo", space: shownSpace, room: duoRoom, screen: nil, factor: 1, connected: ["duo"], at: 5)
+check(duo.due(now: 5.5) == .wait(until: 6) && duo.due(now: 6) == .follow(shownSize, .room(turned: false)),
+      "the Duo showed its controls beside the room: after 1 s steady (\(String(describing: duo.due(now: 6))))")
+duo.started(shownSize); duo.took(shownSize, at: 5.5)
+let hidden = VDS.device(space: duoRoom)!
+duo.viewport("duo", space: duoRoom, room: duoRoom, screen: nil, factor: 1, connected: ["duo"], at: 7)
+check(duo.due(now: 7) == .follow(hidden, .controls(hidden: true)), "the Duo hid its controls: at once (\(String(describing: duo.due(now: 7))))")
+// A size macOS refuses stays at the size it had and is not asked again; a new size (the turn) still is.
+var refusedFit = HeadlessFit(display: padStandard, owner: "ipad", at: 0)
+refusedFit.remember("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, at: 0)
+refusedFit.asked("ipad", connected: ["ipad"], at: 1)
+check(refusedFit.due(now: 1) == .follow(padMore, .device), "More Space asked for")
+refusedFit.started(padMore); refusedFit.failed(to: padMore, actual: padStandard, at: 1.3)
+check(refusedFit.display == padStandard && refusedFit.refused.contains(VDS.id(padMore)) && refusedFit.due(now: 3) == .nothing,
+      "refused: stays at Standard, More Space not asked again")
+refusedFit.viewport("ipad", space: padLand, room: padLand, screen: pad13Screen, factor: 1.25, connected: ["ipad"], at: 4)
+check(refusedFit.due(now: 5) == .nothing && refusedFit.target("ipad") == padStandard, "another viewport at the refused size: still Standard")
+refusedFit.viewport("ipad", space: padUp, room: padUp, screen: pad13Screen, factor: 1.25, connected: ["ipad"], at: 7)
+check(refusedFit.due(now: 8) == .follow(padMoreUp, .room(turned: true)), "a turned size is new: asked for after its settle")
+// 2,000 random runs: a merely connected device never changes the owner, while the owner is connected its size is its
+// own, and with nobody connected nothing changes.
+var headlessFitWrong = 0
+for _ in 0..<2000 {
+    var m = HeadlessFit(display: padStandard, owner: nil, at: 0)
+    var owner: String?
+    var connected: Set<String> = []
+    var t = 0.0
+    for step in 0..<8 {
+        t += Double.random(in: 0.2...5, using: &rng)
+        let key = ["a", "b", "c"][Int.random(in: 0..<3, using: &rng)]
+        switch Int.random(in: 0..<4, using: &rng) {
+        case 0: connected.insert(key)
+        case 1: connected.remove(key)
+        case 2:
+            let s = key == "a" ? phoneSpace : padLand
+            m.viewport(key, space: s, room: s, screen: key == "a" ? proPhone : pad13Screen, factor: 1, connected: connected, at: t)
+        default:
+            if connected.contains(key) { m.asked(key, connected: connected, at: t); owner = key }
+        }
+        let before = m.owner
+        if step % 2 == 0 { m.tick(connected: connected, now: t) }
+        // Once an owner exists and is connected, no other device's viewport or connect changes it.
+        if let o = owner, connected.contains(o), m.owner != o { headlessFitWrong += 1 }
+        _ = before
+    }
+}
+check(headlessFitWrong == 0, "2,000 random runs: a connected owner keeps the display (\(headlessFitWrong) not)")
+
+// MARK: DesktopWindowLedger.refit: the only display resized in place keeps every window on it and its place
+let bigArea = r(0, 0, 1720, 1290), smallArea = r(0, 0, 589, 1189)
+var rmac = StandIn()
+let bigFrames: [Int: CGRect] = [
+    1: r(600, 400, 600, 400),        // fits the small display
+    2: r(1100, 850, 600, 400),       // flush right and bottom of the large one
+    3: r(100, 100, 1000, 800),       // larger than the small display
+    4: r(200, 200, 500, 400),        // in full screen: left
+    5: r(300, 300, 500, 400),        // refuses to move
+    6: r(400, 400, 500, 400),        // closed
+]
+for (id, frame) in bigFrames { rmac.wins[id] = StandIn.Win(own: frame) }
+rmac.wins[4]?.fullScreen = true
+rmac.wins[5]?.refuses = true
+rmac.wins[6]?.own = nil
+var rbook = DWL.Book<Int>()
+let snapBig = [1, 2, 3, 4, 5, 6].map { (id: CGWindowID($0), w: $0, frame: bigFrames[$0]!) }
+let fitSmall = DWL.refit(snapBig, from: bigArea, to: smallArea, on: &rmac, into: &rbook)
+check(fitSmall == DWL.RefitCount(of: 6, moved: 3, kept: 0, left: 0, fullScreen: 1, gone: 1, failed: 1),
+      "refit to the iPhone's small display: three moved, one full screen, one closed, one refused (\(fitSmall))")
+for id in [1, 2, 3] {
+    let want = DWL.place(bigFrames[id]!, from: bigArea, to: smallArea)
+    check(rmac.wins[id]?.own == want, "window \(id) fitted the small display: \(String(describing: rmac.wins[id]?.own)) want \(want)")
+    check(rmac.wins[id]!.own!.minX >= smallArea.minX && rmac.wins[id]!.own!.minY >= smallArea.minY,
+          "window \(id)'s top-left stays on it (its title bar reachable)")
+}
+check(rbook.count == 3 && Set(rbook.items.keys) == [1, 2, 3], "the book keeps the three it fitted, with where they were")
+check(DWL.refitLine(fitSmall) == "Headless display: 3 of 6 windows moved to fit the new display (1 is in full screen, 1 was closed, 1 could not be moved).",
+      "the line (\(DWL.refitLine(fitSmall) ?? "nil"))")
+// The display has its big size again (another device, a turn back): the windows it fitted come back to their exact places.
+rmac.wins[1]?.own = rmac.wins[1]!.own!.offsetBy(dx: 40, dy: 30)   // the person moved window 1 meanwhile
+let snapSmall = [1, 2, 3].map { (id: CGWindowID($0), w: $0, frame: rmac.wins[$0]!.own!) }
+var rbookBack = rbook
+let backBig = DWL.refit(snapSmall, from: smallArea, to: bigArea, on: &rmac, into: &rbookBack)
+check(rmac.wins[2]?.own == bigFrames[2] && rmac.wins[3]?.own == bigFrames[3],
+      "windows 2 and 3 back exactly where they were on the large display")
+check(rmac.wins[1]?.own == DWL.place(bigFrames[1]!, from: bigArea, to: smallArea).offsetBy(dx: 40, dy: 30),
+      "window 1, moved by the person: left where it is")
+check(backBig.moved == 2 && backBig.left == 1 && backBig.kept == 0 && rbookBack.count == 2,
+      "two moved back, one the person's, forgotten (\(backBig))")
+// A window opened while the display was small is fitted too, and comes back to its place on the small display later.
+rmac.wins[7] = StandIn.Win(own: r(300, 700, 400, 300))
+var smallBook = DWL.Book<Int>()
+_ = DWL.refit([(id: 7, w: 7, frame: r(300, 700, 400, 300))], from: smallArea, to: smallArea, on: &rmac, into: &smallBook)
+let outBig = DWL.refit([(id: 7, w: 7, frame: r(300, 700, 400, 300))], from: smallArea, to: bigArea, on: &rmac, into: &smallBook)
+let wantBig = DWL.place(r(300, 700, 400, 300), from: smallArea, to: bigArea)
+check(outBig.moved == 1 && rmac.wins[7]?.own == wantBig, "a window new on the small display is fitted to the large one: \(String(describing: rmac.wins[7]?.own))")
+_ = DWL.refit([(id: 7, w: 7, frame: wantBig)], from: bigArea, to: smallArea, on: &rmac, into: &smallBook)
+check(rmac.wins[7]?.own == r(300, 700, 400, 300), "…and returns to its own place on the small display")
+check(DWL.refitLine(DWL.RefitCount(of: 2, moved: 0, kept: 2)) == "Headless display: no window needed moving." && DWL.refitLine(DWL.RefitCount()) == nil,
+      "nothing needed moving; no windows: no line")
+// 3,000 random resizes: every window Sill fitted that the person has not touched goes back to its exact place when the
+// display has its old area again, and is never past the new display's top-left edge.
+var refitWrong = 0
+for run in 0..<3000 {
+    let a = r(0, 0, CGFloat(Int.random(in: 600...2000, using: &rng)), CGFloat(Int.random(in: 600...1600, using: &rng)))
+    let b = r(0, 0, CGFloat(Int.random(in: 500...2000, using: &rng)), CGFloat(Int.random(in: 500...1600, using: &rng)))
+    let f = r(CGFloat(Int.random(in: 0...Int(a.width - 50), using: &rng)), CGFloat(Int.random(in: 0...Int(a.height - 50), using: &rng)),
+              CGFloat(Int.random(in: 100...Int(a.width), using: &rng)), CGFloat(Int.random(in: 100...Int(a.height), using: &rng)))
+    var mm = StandIn()
+    mm.wins[1] = StandIn.Win(own: f)
+    var bb = DWL.Book<Int>()
+    let first = DWL.refit([(id: 1, w: 1, frame: f)], from: a, to: b, on: &mm, into: &bb)
+    let at = mm.wins[1]!.own!
+    var ok = first.moved + first.kept == 1 && at.size == f.size && at.minX >= b.minX && at.minY >= b.minY
+    if f.width <= b.width { ok = ok && at.maxX <= b.maxX }
+    if f.height <= b.height { ok = ok && at.maxY <= b.maxY }
+    _ = DWL.refit([(id: 1, w: 1, frame: at)], from: b, to: a, on: &mm, into: &bb)
+    ok = ok && mm.wins[1]!.own == f
+    if !ok { refitWrong += 1; if refitWrong < 3 { print("refit random \(run): \(f) in \(a) to \(at) in \(b), back \(String(describing: mm.wins[1]?.own))") } }
+}
+check(refitWrong == 0, "3,000 random resizes: fitted inside the new size and back to the exact place (\(refitWrong) not)")
+
 if failures > 0 { print("The same run again: SILL_CHECK_SEED=\(seed) Tests/checks/virtual-desktop/run.sh (and SILL_CHECK_SESSION=<n>: every look of that session)") }
 print("virtual-desktop: \(checks) checks, \(failures) failed (seed \(seed))")
 exit(failures == 0 ? 0 : 1)

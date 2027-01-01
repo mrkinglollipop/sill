@@ -899,8 +899,9 @@ package enum VirtualDesktopSize {
 
         /// The detail line a follow in place prints before its outcome: "Virtual Desktop: in place: applySettings: with
         /// 800×1218 alone answered YES at +285 ms; at 1600×2436 @1× at +318 ms; …". `said`: a test host's, nothing made.
-        func traceLine(said: Bool) -> String {
-            "Virtual Desktop: in place" + (said ? " (TEST ONLY: said, the display as the probes measured it)" : "") + ": "
+        /// `display`: whose follow it is ("Headless display" for a Mac with no screen's only display).
+        func traceLine(said: Bool, display: String = "Virtual Desktop") -> String {
+            "\(display): in place" + (said ? " (TEST ONLY: said, the display as the probes measured it)" : "") + ": "
                 + trace.joined(separator: "; ") + "."
         }
     }

@@ -107,6 +107,17 @@ enum DesktopWindowLedger {
             items = [:]
             return out
         }
+
+        /// What the book holds for `id`, without taking it out (a display resized in place).
+        func entry(for id: CGWindowID) -> Entry? { items[id]?.entry }
+
+        /// Records where Sill has now put `id` (a resize in place, keeping its original place and area).
+        mutating func record(_ id: CGWindowID, handle: Handle, entry: Entry) {
+            items[id] = Item(entry: entry, handle: handle)
+        }
+
+        /// Forgets `id`: closed, now the person's, or left alone.
+        mutating func forget(_ id: CGWindowID) { items.removeValue(forKey: id) }
     }
 
     /// WindowRestore's reads and writes (Accessibility on the Mac, a stand-in in the check), and one more.
@@ -194,6 +205,76 @@ enum DesktopWindowLedger {
             }
         }
         return n
+    }
+
+    /// What resizing the only display in place did to the windows on it, for its line: fitted to the new area, already
+    /// in their place there, or left alone.
+    struct RefitCount: Equatable {
+        var of = 0
+        var moved = 0
+        var kept = 0
+        var left = 0
+        var fullScreen = 0
+        var gone = 0
+        var failed = 0
+    }
+
+    /// The display these windows are on changed, in place, from `oldArea` to `area` (a Mac with no screen's only display,
+    /// resized for another device or a turn): each window still where Sill last put it goes to the same share of the new
+    /// area (`place`, its size kept; one larger than the new area keeps its title bar at its top-left), and the book keeps
+    /// where it was on its own area, so returning to that area (another device, a turn back) puts it back exactly where it
+    /// was (`back`). A window the person moved or resized meanwhile is theirs and stays; one in full screen is left; a new
+    /// window is fitted from `oldArea` and kept too. The windows are read after the resize; `w` and `frame` are what the
+    /// window was before it (its handle and frame on `oldArea`).
+    static func refit<A: Access>(_ windows: [(id: CGWindowID, w: A.W, frame: CGRect)], from oldArea: CGRect, to area: CGRect,
+                                 on a: inout A, into book: inout Book<A.W>) -> RefitCount {
+        var n = RefitCount()
+        for (id, w, frame) in windows {
+            n.of += 1
+            guard let current = a.frame(w) else { n.gone += 1; book.forget(id); continue }
+            if a.isFullScreen(w) { n.fullScreen += 1; book.forget(id); continue }
+            if let e = book.entry(for: id) {
+                switch back(e, current: current, fullScreen: false, area: area) {
+                case .gone: n.gone += 1; book.forget(id)
+                case .fullScreen: n.fullScreen += 1; book.forget(id)
+                case .resized, .moved: n.left += 1; book.forget(id)
+                case .put(let target):
+                    if WindowRestore.same(current, target) {
+                        n.kept += 1
+                        book.record(id, handle: w, entry: Entry(was: e.was, area: e.area, put: current, fullScreen: e.fullScreen))
+                    } else if a.put(w, at: target) {
+                        let took = a.frame(w) ?? target
+                        n.moved += 1
+                        book.record(id, handle: w, entry: Entry(was: e.was, area: e.area, put: took, fullScreen: e.fullScreen))
+                    } else { n.failed += 1; book.forget(id) }
+                }
+            } else {
+                let target = place(frame, from: oldArea, to: area)
+                if WindowRestore.same(current, target) {
+                    n.kept += 1
+                    book.record(id, handle: w, entry: Entry(was: frame, area: oldArea, put: current))
+                } else if a.put(w, at: target) {
+                    let took = a.frame(w) ?? target
+                    n.moved += 1
+                    book.record(id, handle: w, entry: Entry(was: frame, area: oldArea, put: took))
+                } else { n.failed += 1 }
+            }
+        }
+        return n
+    }
+
+    /// "Headless display: 3 of 3 windows moved to fit the new display (1 was moved or resized on the Mac)."; nil when
+    /// there was no window.
+    static func refitLine(_ n: RefitCount) -> String? {
+        guard n.of > 0 else { return nil }
+        let head = n.moved == 0 ? "no window needed moving"
+            : "\(n.moved) of \(n.of) windows moved to fit the new display"
+        var notes: [String] = []
+        if n.left > 0 { notes.append("\(n.left) \(n.left == 1 ? "was" : "were") moved or resized on the Mac") }
+        if n.fullScreen > 0 { notes.append("\(n.fullScreen) \(n.fullScreen == 1 ? "is" : "are") in full screen") }
+        if n.gone > 0 { notes.append("\(n.gone) \(n.gone == 1 ? "was" : "were") closed") }
+        if n.failed > 0 { notes.append("\(n.failed) could not be moved") }
+        return "Headless display: \(head)" + (notes.isEmpty ? "." : " (\(notes.joined(separator: ", "))).")
     }
 
     /// "Virtual Desktop: 2 of 3 windows back in their places (1 was moved on the Mac)."; nil when the book was empty.
