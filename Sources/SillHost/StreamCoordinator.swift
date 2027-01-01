@@ -5491,11 +5491,23 @@ package final class StreamCoordinator {
         let shown = hdrShown(source) ?? HDRPolicy.Shown.none
         let encoderCeiling = awayChoice != nil && !awayAverageRefused
             ? min(configuredStreamBitrate, max(4_000_000, streamBitrate * 3)) : streamBitrate
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: encoderCeiling, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder, hdr: hdr, room: shown.said,
-                                  layers: DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps))
+        let layers = DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps)
+        func makeEncoder(ceiling: Int, initialAverage: Int?) throws -> HEVCEncoder {
+            try HEVCEncoder(width: width, height: height, fps: fps, bitrate: ceiling, prioritizeSpeed: prioritizeSpeed,
+                            software: useSoftwareEncoder, hdr: hdr, room: shown.said,
+                            layers: layers, initialAverage: initialAverage)
+        }
+        let enc: HEVCEncoder
+        do {
+            enc = try makeEncoder(ceiling: encoderCeiling, initialAverage: streamBitrate)
+        } catch HEVCEncoder.EncoderError.initialAverage(let error) {
+            // Never publish a stream whose protected opening rate was refused. Make the
+            // low average its ceiling too, as for an encoder that refused a live change.
+            awayAverageRefused = true
+            print("Away quality: encoder refused the starting bitrate (\(error)); using the same bitrate as its ceiling.")
+            enc = try makeEncoder(ceiling: streamBitrate, initialAverage: nil)
+        }
         if awayRunning, !awayAverageRefused {
-            enc.setAverage(streamBitrate)
             enc.onAverageRefused = { [weak self, weak enc] error in
                 Task { @MainActor in
                     guard let self, let enc, self.encoder === enc, self.awayRunning, !self.awayAverageRefused else { return }

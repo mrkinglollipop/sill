@@ -247,7 +247,11 @@ final class HEVCEncoder {
         set(kVTCompressionPropertyKey_ExpectedFrameRate,
             HEVCLevel.expected(fps: fps, software: software, stored: UserDefaults.standard.string(forKey: HEVCLevel.key)) as CFNumber)
         // The running average is set before preparation; the peak limit stays the encoder's bitrate.
-        set(kVTCompressionPropertyKey_AverageBitRate, initialAverage as CFNumber)
+        let averageStatus = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: initialAverage as CFNumber)
+        if initialAverage != bitrate, averageStatus != noErr {
+            VTCompressionSessionInvalidate(session)
+            throw EncoderError.initialAverage(averageStatus)
+        }
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate / 8, 1] as CFArray)
         if prioritizeSpeed || software, #available(macOS 14.0, *) {
             set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
@@ -477,7 +481,9 @@ final class HEVCEncoder {
     private func tellAverage(_ session: VTCompressionSession, _ bits: Int) {
         guard bits != averageTold else { return }
         averageTold = bits
+        let started = CACurrentMediaTime()
         let status = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bits as CFNumber)
+        time("enc.average", CACurrentMediaTime() - started)
         if status != noErr {
             lock.withLock { averageRefusal = status }
             onAverageRefused?(status)
@@ -801,7 +807,10 @@ final class HEVCEncoder {
         return ParameterSets(nalUnitHeaderLength: Int(nalLen), sets: sets)
     }
 
-    enum EncoderError: Error { case create(OSStatus) }
+    enum EncoderError: Error {
+        case create(OSStatus)
+        case initialAverage(OSStatus)
+    }
 
     /// TEST ONLY. `SILL_TEST_ENCODER_HANG=N`: the first N hardware stream sessions of this process
     /// each hold their 90th frame on `encodeQueue` for 3 s before handing it to VideoToolbox (later

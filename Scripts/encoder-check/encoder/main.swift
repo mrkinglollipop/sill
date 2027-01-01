@@ -484,6 +484,18 @@ if !onlyE7 {
     }
 
     FakeVT.reset()
+    do {
+        FakeVT.lock.run { FakeVT.propertyStatus = { key, number in key == "AverageBitRate" && number == 400_000 ? -1 : noErr } }
+        let rejected = try? HEVCEncoder(width: 16, height: 16, fps: 60, bitrate: 1_000_000,
+                                       prioritizeSpeed: false, initialAverage: 400_000)
+        let refusedSession = FakeVT.lastSession
+        expect(rejected == nil, "the session started despite refusal of its protected average")
+        expect(FakeVT.lock.run { FakeVT.invalidated[refusedSession]?.held == 0 },
+               "the rejected startup session was not discarded before encoding")
+        withExtendedLifetime(rejected) {}
+    }
+
+    FakeVT.reset()
     let enc = makeEncoder()
     let session = FakeVT.lastSession
     FakeVT.lock.run { FakeVT.propertyDelay = { s, key, calls in s == session && key == "AverageBitRate" && calls == 0 ? 0.35 : 0 } }

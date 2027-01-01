@@ -118,6 +118,7 @@ enum FakeVT {
     static var told: [Property] = []
     /// How long VTSessionSetProperty takes for a session, key and encode-call count (nil: no sleep).
     static var propertyDelay: (_ session: Int, _ key: String, _ calls: Int) -> Double = { _, _, _ in 0 }
+    static var propertyStatus: (_ key: String, _ value: Int?) -> OSStatus = { _, _ in noErr }
     /// The most frames each session held at once, by session number.
     static var maxHeld: [Int: Int] = [:]
     /// Sessions invalidated: when, and how many frames each still held then.
@@ -135,7 +136,7 @@ enum FakeVT {
                       serial: Bool = false) {
         lock.run {
             plan = p; serialEngine = serial; calls = []; outputs = []; told = []; maxHeld = [:]; invalidated = [:]; createDelay = 0
-            propertyDelay = { _, _, _ in 0 }
+            propertyDelay = { _, _, _ in 0 }; propertyStatus = { _, _ in noErr }
             beforeHandler = nil; afterHandler = nil
         }
     }
@@ -290,13 +291,14 @@ func VTCompressionSessionCreate(allocator: CFAllocator?, width: Int32, height: I
     let calls = FakeVT.callsOf(index).count
     let limits = (value as? NSArray)?.compactMap { ($0 as? NSNumber)?.intValue }
     let prepared = session.prepared
-    let delay = FakeVT.lock.run { () -> Double in
-        FakeVT.told.append(FakeVT.Property(session: index, key: keyName, value: (value as? NSNumber)?.intValue,
+    let number = (value as? NSNumber)?.intValue
+    let (delay, status) = FakeVT.lock.run {
+        FakeVT.told.append(FakeVT.Property(session: index, key: keyName, value: number,
                                            limits: limits, calls: calls, prepared: prepared, at: CACurrentMediaTime()))
-        return FakeVT.propertyDelay(index, keyName, calls)
+        return (FakeVT.propertyDelay(index, keyName, calls), FakeVT.propertyStatus(keyName, number))
     }
     if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-    return noErr
+    return status
 }
 @discardableResult func VTCompressionSessionPrepareToEncodeFrames(_ session: VTCompressionSession) -> OSStatus {
     session.prepare()
