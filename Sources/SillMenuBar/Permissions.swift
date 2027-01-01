@@ -13,10 +13,12 @@ import StreamProtocol
 ///
 /// Read on demand, never on a background timer: when the menu opens, once a second while the
 /// Permissions pane is on screen, and when Sill becomes active; Screen Recording and Accessibility alone whenever the
-/// host's status changes (a revoked Screen Recording stops the capture, which shows up here on the next read).
+/// host's status changes (a revoked Screen Recording stops the capture, which shows up here on the next read), at most
+/// every five seconds. Screen Recording's read is the host's shared `ScreenRecordingAccess`, so the host and this app
+/// ask macOS with one answer and no more often than its floor.
 @MainActor @Observable
 final class PermissionsModel {
-    private(set) var screenRecording = CGPreflightScreenCaptureAccess()
+    private(set) var screenRecording = ScreenRecordingAccess.shared.allowed()
     private(set) var accessibility = AXIsProcessTrusted()
     /// A Screen Recording request was made. A grant reaches ScreenCaptureKit only in a new
     /// process, so the pane offers Relaunch Sill (macOS itself offers Quit & Reopen).
@@ -41,6 +43,9 @@ final class PermissionsModel {
     let canRelaunch = Bundle.main.bundleURL.pathExtension == "app"
 
     @ObservationIgnored private let settings: HostSettings
+    /// When `refreshStatus` last looked, so a status snapshot that changes every second does not read Accessibility from
+    /// macOS every second (the shared Screen Recording check already has its own five-second floor).
+    @ObservationIgnored private var lastStatusRead: TimeInterval = -.infinity
 
     init(settings: HostSettings) {
         self.settings = settings
@@ -50,20 +55,25 @@ final class PermissionsModel {
     /// a second while a device streams, so the others, each a question to a service of macOS's on the main thread, are not
     /// asked then but where they are shown (`refresh`).
     func refreshStatus() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastStatusRead >= ScreenRecordingAccess.minimumInterval else { return }
+        lastStatusRead = now
         MainWork.began("a look at Sill's two permissions")
-        readStatus()
+        readStatus(fresh: false)
     }
 
-    private func readStatus() {
-        let sr = CGPreflightScreenCaptureAccess(), ax = AXIsProcessTrusted()
+    private func readStatus(fresh: Bool) {
+        let sr = fresh ? ScreenRecordingAccess.shared.refresh() : ScreenRecordingAccess.shared.allowed()
+        let ax = AXIsProcessTrusted()
         if sr != screenRecording { screenRecording = sr }
         if ax != accessibility { accessibility = ax }
         if sr && ax && settings.permissionsOnboardingDismissed { settings.permissionsOnboardingDismissed = false }
     }
 
     func refresh() {
+        lastStatusRead = ProcessInfo.processInfo.systemUptime
         MainWork.began("a look at Sill's permissions")
-        readStatus()
+        readStatus(fresh: true)
         let volumes = RemovableVolumesAccess.read()
         if volumes != removableVolumes { removableVolumes = volumes }
         let clipboard = MacClipboard.access()

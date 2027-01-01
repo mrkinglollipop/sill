@@ -410,7 +410,7 @@ final class VirtualStage {
         // checked here on purpose: measured 2026-09-22, SCShareableContent never returns in an
         // unauthorized process once a virtual display exists, so never create one without it.
         guard AXIsProcessTrusted() else { throw Failure.accessibilityOff }
-        guard CGPreflightScreenCaptureAccess() else { throw Failure.screenRecordingOff }
+        guard ScreenRecordingAccess.shared.allowed() else { throw Failure.screenRecordingOff }
         var p: WindowSizer.Placement
         if let current = placement, current.windowID == window.windowID, current.pid == window.owningApplication?.processID {
             p = current                                       // same window: keep its original frame

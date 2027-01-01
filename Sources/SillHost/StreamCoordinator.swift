@@ -2117,7 +2117,7 @@ package final class StreamCoordinator {
         if config.sendAudio { audio.prepare() }       // the codec, loaded before the first chunk needs it
         server.start()
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
-        if promptForPermissions || CGPreflightScreenCaptureAccess() { await catalog.refreshWindows() }
+        if promptForPermissions || ScreenRecordingAccess.shared.allowed() { await catalog.refreshWindows() }
         if let match = preselect?.lowercased(),
            let w = catalog.infos.first(where: { $0.appName.lowercased().contains(match) || $0.title.lowercased().contains(match) }) {
             await select(.window(w.id), bringForward: true, why: .commandLine)   // a pick, made on the command line
@@ -2735,7 +2735,7 @@ package final class StreamCoordinator {
             appKitLoop: appKitLoop || scripted,
             synthetic: synthetic && !scripted,
             apiAvailable: scripted || VirtualDisplay.checkPrivateAPI().isEmpty,
-            screenRecording: scripted || CGPreflightScreenCaptureAccess(),  // never a display without it (VirtualStage.prepare's rule)
+            screenRecording: scripted || ScreenRecordingAccess.shared.allowed(),  // never a display without it (VirtualStage.prepare's rule)
             onConsole: LockPolicy.makesDesktopDisplay(lockReading),         // locked too (#298); never off console
             guardHolds: guardHolds ?? (displayGuard?.holds ?? false),       // two runs in a row ended making one (#380)
             switchOn: switchOn ?? config.headlessDisplay                    // the person's switch, on by default
@@ -2749,7 +2749,7 @@ package final class StreamCoordinator {
         let scripted = testHeadlessFile != nil
         return PrivacyPolicy.WayBack(canMake: scripted || (appKitLoop && !synthetic && virtualDesktopAPIProblem == nil),
                                      switchOn: config.headlessDisplay, held: displayGuard?.holds ?? false,
-                                     screenRecording: scripted || CGPreflightScreenCaptureAccess(),
+                                     screenRecording: scripted || ScreenRecordingAccess.shared.allowed(),
                                      accessibility: scripted || AXIsProcessTrusted(),
                                      paired: status.snapshot.remote?.paired.isEmpty == false)
     }
@@ -5944,7 +5944,7 @@ package final class StreamCoordinator {
         await applyCaptureDecision(captureRestart.stopped(CaptureRestart.cause(domain: e.domain, code: e.code),
                                                           code: CaptureRestart.codeWords(domain: e.domain, code: e.code),
                                                           wanted: wanted, what: captureWords(active), context: captureContext(for: wanted),
-                                                          at: restartClock))
+                                                          at: restartClock, permissionAllowed: ScreenRecordingAccess.shared.allowed()))
     }
 
     /// A capture's stream started (WindowCapture's, or the test pattern's): the plan ends, said after tries.
@@ -6000,7 +6000,8 @@ package final class StreamCoordinator {
         let (number, early) = captureRestart.due(plan: plan, context: captureContext, at: restartClock)
         guard number != nil, let wanted = captureRestart.wanted else { await applyCaptureDecision(early); return }
         func outcome(_ o: CaptureRestart.Outcome) async {
-            await applyCaptureDecision(captureRestart.tried(o, context: captureContext, at: restartClock))
+            await applyCaptureDecision(captureRestart.tried(o, context: captureContext, at: restartClock,
+                                                             permissionAllowed: ScreenRecordingAccess.shared.allowed()))
         }
         guard free else { print("Capture: a switch under way has not ended in 30 s."); await outcome(.failed(.noAnswer, code: nil)); return }
         // One look at the windows and the displays (never waited for past WindowCatalog.lookAnswer, and made even while
@@ -7100,7 +7101,7 @@ package final class StreamCoordinator {
         let real = appKitLoop && !synthetic
         return VirtualDesktopWords.note(testHost: synthetic && !testVirtualDesktop, appKitLoop: appKitLoop || testVirtualDesktop,
                                         apiProblem: real ? virtualDesktopAPIProblem : nil,
-                                        screenRecording: testVirtualDesktop || CGPreflightScreenCaptureAccess(),
+                                        screenRecording: testVirtualDesktop || ScreenRecordingAccess.shared.allowed(),
                                         failure: virtualDesktopFailure, guardHolds: !ownRules && displayGuard?.holds == true,
                                         offConsole: !ownRules && lockReading == .offConsole)
     }

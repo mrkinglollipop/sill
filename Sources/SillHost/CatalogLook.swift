@@ -85,6 +85,13 @@ enum CatalogLook {
 
     // MARK: The windows' thumbnails
 
+    /// How often a window whose title, app and size did not change is taken again. It was 6 s until 2026-12-31: every
+    /// such capture is an SCScreenshotManager call that builds a new SCStream and makes replayd ask macOS's permission
+    /// service again (about 340 asks a minute with 34 windows, measured from macOS's log), and one of those asks during a
+    /// short permission-service fault raised the "would like to record this computer's screen and audio" window. 15 s cuts
+    /// that load by about 2.5 times; new and changed windows are still taken at the next 2 s pass, never waiting for it.
+    static let thumbnailInterval: TimeInterval = 15
+
     /// The streamed window's thumbnail while its picture stands still: seldom, in case something changed that no frame told.
     static let stillThumbnailInterval: TimeInterval = 30
 
@@ -99,6 +106,13 @@ enum CatalogLook {
         guard streamed else { return age >= interval }
         guard let repaintedAt, repaintedAt < takenAt else { return true }
         return age >= stillThumbnailInterval
+    }
+
+    /// Whether a thumbnail may be taken in this pass: at most `limit` unchanged static ones, so a pass does not make a
+    /// screenshot of every listed window at once; a new, changed or streamed one (`unchangedStatic: false`) is never held
+    /// back, so it still appears at the very next pass.
+    static func takesThumbnailSlot(unchangedStatic: Bool, used: Int, limit: Int) -> Bool {
+        !unchangedStatic || used < limit
     }
 
     /// Whether a thumbnail just taken goes to the devices: not when it is byte for byte the last one, which they have,

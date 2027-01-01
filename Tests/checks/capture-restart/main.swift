@@ -147,6 +147,24 @@ r = R()
 d = r.stopped(.permission, code: "SCStreamErrorDomain -3801", wanted: .window(3), what: "Notes", context: ctx(), at: 5)
 eq(d, D(deselect: true, line: "Capture: Sill may not record the screen (SCStreamErrorDomain -3801); Sill won’t start it again until it may."), "−3801: not started again")
 eq(r.note, "Sill can’t record the screen. Allow it in System Settings › Privacy & Security › Screen & System Audio Recording.", "the menu: the permission")
+// A permission refusal while the shared Screen Recording check still says allowed is a transient refusal (2026-12-31),
+// so it is started again; a confirmed refusal still stops where it is.
+r = R()
+d = r.stopped(.permission, code: "SCStreamErrorDomain -3801", wanted: .window(3), what: "Notes", context: ctx(), at: 5,
+              permissionAllowed: true)
+eq(d.deselect, false, "−3801 with the check still allowed: restarted in place")
+eq(d.tryIn, 0.25, "−3801 with the check still allowed: first try in 0.25 s")
+check(d.line?.hasPrefix("Capture: Sill may not record the screen (SCStreamErrorDomain -3801); starting Notes again in 0.25 s") == true,
+      "−3801 with the check still allowed: said as a try")
+r = R()
+_ = r.stopped(.permission, code: nil, wanted: .desktop, what: "the whole desktop", context: ctx(), at: 0, permissionAllowed: true)
+_ = r.due(plan: r.plan, context: ctx(), at: 0.25)
+let permissionAgain = r.tried(.failed(.permission, code: "SCStreamErrorDomain -3801"), context: ctx(), at: 1, permissionAllowed: true)
+eq(permissionAgain.tryIn, 1, "a permission failure still allowed is tried again in 1 s")
+let permissionConfirmed = r.tried(.failed(.permission, code: "SCStreamErrorDomain -3801"), context: ctx(), at: 2, permissionAllowed: false)
+check(permissionConfirmed.deselect && r.phase == .stoppedHere(.permission), "a confirmed permission refusal stops")
+check(R.retried(.permission, permissionAllowed: true) && !R.retried(.permission, permissionAllowed: false),
+      "the permission cause is retried only while the shared check says allowed")
 r = R()
 eq(r.stopped(.system, code: nil, wanted: .desktop, what: "the whole desktop", context: ctx(0), at: 1), D(deselect: true), "no device: nothing selected, as before")
 eq(r.phase, .idle, "no device: idle")

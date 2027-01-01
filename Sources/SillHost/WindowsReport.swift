@@ -10,7 +10,7 @@ import StreamProtocol
 package enum WindowsReport {
     package static func lines() -> [String] {
         var out: [String] = []
-        if !CGPreflightScreenCaptureAccess() {
+        if !ScreenRecordingAccess.shared.allowed() {
             out.append("macOS gives other apps' titles only with Screen Recording, which this program does not have: every window reads as untitled below.")
         }
         let displays = WindowCatalog.onlineDisplayIDs().map { CGDisplayBounds($0) }

@@ -360,9 +360,14 @@ final class WindowCatalog {
     /// Window list and thumbnails, while a client is connected.
     static let pollInterval: Duration = .seconds(2)
     /// A window whose `WindowInfo` (title, app, size) has not changed since its last thumbnail,
-    /// and which is not the active source, is re-shot only this often. Most windows on a Mac are
-    /// static; re-screenshotting them every pass is the bulk of the catalog's cost in use.
-    static let staticThumbnailInterval: Duration = .seconds(6)
+    /// and which is not the active source, is re-shot only every `CatalogLook.thumbnailInterval` (15 s).
+    /// Most windows on a Mac are static; re-screenshotting them is the bulk of the catalog's cost in use.
+    ///
+    /// A pass takes at most this many of those static thumbnails (new, changed and streamed windows are never held
+    /// back): 34 windows due together would otherwise make 34 `captureScreenshot` calls in about a second, each a new
+    /// SCStream and replayd permission check. Held-back windows are due at the next 2 s pass, so the work spreads out
+    /// and stays about 2-3 captures a second.
+    static let staticThumbnailsPerPass = 8
 
     private var seenOrder: [UInt32] = []
     private var icons: [String: Data] = [:]
@@ -378,6 +383,8 @@ final class WindowCatalog {
     private var thumbStamps: [UInt32: (info: WindowInfo, at: ContinuousClock.Instant, media: CFTimeInterval)] = [:] {
         didSet { if thumbStamps.isEmpty { thumbsSent = [] } }
     }
+    /// Windows whose last thumbnail capture failed: their next pass tries once more before backing off.
+    private var thumbRetries: Set<UInt32> = []
     /// The windows whose newest thumbnail (`pictures`) every device has: forgotten with the stamps, as a device joins.
     private var thumbsSent: Set<UInt32> = []
     /// When the streamed picture last changed (CACurrentMediaTime; HEVCEncoder.repaintedAt); nil when nothing tells.
@@ -553,6 +560,7 @@ final class WindowCatalog {
     private func startPolling() {
         guard started, pollTask == nil else { return }
         thumbStamps = [:]
+        thumbRetries = []
         // A look from before a spell with no device is none to judge a tab switch by: anything happened
         // meanwhile (a tab moved out and another shown where it was read as a switch, #368's review), so
         // the first look after it sees none. The switches held from before are judged by that look
@@ -566,6 +574,7 @@ final class WindowCatalog {
         sleeper?.cancel()
         pollTask = nil
         thumbStamps = [:]
+        thumbRetries = []
     }
 
     /// One pass right away, then one every `pollInterval`, until cancelled. A pass is a window
@@ -592,6 +601,7 @@ final class WindowCatalog {
     private func resendAllThumbnails() {
         guard pollTask != nil else { return }
         thumbStamps = [:]
+        thumbRetries = []
         lookNow()
     }
 
@@ -854,10 +864,12 @@ final class WindowCatalog {
     }
 
     /// Thumbnail cadence, per window (CatalogLook.takesThumbnail): every pass (2 s) if its `WindowInfo` changed
-    /// since its last thumbnail or it is the active source and moves; otherwise every `staticThumbnailInterval` (6 s), which
-    /// still catches content changing inside a window of fixed size and title. A window is
-    /// stamped before the capture, so one that fails to capture also backs off to 6 s. One that is byte for byte the
-    /// last is not sent again (CatalogLook.sendsThumbnail), but to devices that need every one (`thumbStamps` emptied).
+    /// since its last thumbnail or it is the active source and moves; otherwise every `CatalogLook.thumbnailInterval`
+    /// (15 s), which still catches content changing inside a window of fixed size and title, with at most
+    /// `staticThumbnailsPerPass` such static ones per pass. One that is byte for byte the last is not sent again
+    /// (CatalogLook.sendsThumbnail), but to devices that need every one (`thumbStamps` emptied). A capture that fails
+    /// (a short permission refusal, 2026-12-31) is tried once more at the next pass before backing off, so one
+    /// Disallow does not leave a thumbnail stale for the whole interval.
     private func refreshThumbnails() async {
         guard !Self.screenless else { return }      // TEST ONLY: no captures either
         // 2× the 104×66 pt tile in the client's bar. Fit each window's aspect inside that box.
@@ -865,7 +877,9 @@ final class WindowCatalog {
         let now = ContinuousClock.now
         let infoByID = WindowsByID.first(listed, id: \.id)
         thumbStamps = thumbStamps.filter { infoByID[$0.key] != nil }      // forget closed windows
+        thumbRetries = thumbRetries.filter { infoByID[$0] != nil }
         pictures = pictures.filter { infoByID[$0.key] != nil }
+        var staticThisPass = 0
         // In the Dock a window draws nothing: its last picture, to whoever has not had it; one never seen on a screen has none,
         // and a device shows its app's icon.
         for id in minimized.keys where thumbStamps[id] == nil {
@@ -888,8 +902,13 @@ final class WindowCatalog {
             }
             let stamp = thumbStamps[w.windowID], streamed = w.windowID == activeWindowID
             guard CatalogLook.takesThumbnail(age: stamp.map { CatalogLook.seconds(now - $0.at) }, changed: stamp.map { $0.info != info } ?? true,
-                                             interval: CatalogLook.seconds(Self.staticThumbnailInterval), streamed: streamed,
+                                             interval: CatalogLook.thumbnailInterval, streamed: streamed,
                                              repaintedAt: streamed ? streamRepaintedAt?() : nil, takenAt: stamp?.media ?? 0) else { continue }
+            // New, changed and streamed windows are taken at once; unchanged static ones take turns across passes.
+            let unchangedStatic = (stamp.map { $0.info == info } ?? false) && !streamed && !thumbRetries.contains(w.windowID)
+            guard CatalogLook.takesThumbnailSlot(unchangedStatic: unchangedStatic, used: staticThisPass,
+                                                 limit: Self.staticThumbnailsPerPass) else { continue }
+            if unchangedStatic { staticThisPass += 1 }
             thumbStamps[w.windowID] = (info, now, CACurrentMediaTime())
             let sf = min(box.width / w.frame.width, box.height / w.frame.height)
             let config = SCStreamConfiguration()
@@ -898,7 +917,12 @@ final class WindowCatalog {
             config.showsCursor = false
             let filter = SCContentFilter(desktopIndependentWindow: w)
             guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                  let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
+                  let jpeg = Self.jpeg(image, quality: 0.6) else {
+                // One more try at the next pass; if that also fails, the stamp just set backs off to the interval.
+                if thumbRetries.insert(w.windowID).inserted { thumbStamps.removeValue(forKey: w.windowID) }
+                continue
+            }
+            thumbRetries.remove(w.windowID)
             // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
             if withholding { return }
             let last = pictures.updateValue(jpeg, forKey: w.windowID)
