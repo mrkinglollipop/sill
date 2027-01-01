@@ -81,13 +81,15 @@ def delayed(out, length):
         h.stop()
 
 
-def rate(out):
-    path = Path(out, "rate-probe.txt")
+def rate(out, *, reverted=False):
+    label = "rate-reverted" if reverted else "rate"
+    path = Path(out, f"{label}-probe.txt")
     put(path, "8 yes")
-    h = Host(out, "rate", {"SILL_TEST_SCREEN_RECORDING": str(path)})
+    h = Host(out, label, {"SILL_TEST_SCREEN_RECORDING": str(path)})
     try:
         at = time.time() - h.start
-        c = Client(h, out, "rate", at, 16, ("--fps=30", "--fps-after=40@3"))
+        rates = ("--fps-after=40@2", "--fps-after=60@4") if reverted else ("--fps=30", "--fps-after=40@3")
+        c = Client(h, out, label, at, 16, rates)
         c.join()
         answer = h.first(YES)
         starts = h.all(START)
@@ -95,8 +97,12 @@ def rate(out):
         verdict(answer is not None and not [t for t, _ in starts[1:] if t < answer],
                 "rate: the viewport's new rate doesn't cut the old stream while checking")
         verdict(c.frames_between(at + 4, answer or at + 7) > 0, "rate: frames still arrive at the old rate")
-        verdict(answer is not None and any(t >= answer and re.search(r"@40 fps", line) for t, line in starts),
-                "rate: the new rate is applied when the answer arrives")
+        if reverted:
+            verdict(answer is not None and len(starts) == 1,
+                    "rate reverted: permission settling doesn't restart the unchanged picture")
+        else:
+            verdict(answer is not None and any(t >= answer and re.search(r"@40 fps", line) for t, line in starts),
+                    "rate: the new rate is applied when the answer arrives")
     finally:
         h.stop()
 
@@ -133,10 +139,10 @@ def reconnect(out):
 if __name__ == "__main__":
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out, exist_ok=True)
-    for which in sys.argv[2:] or ["0.6", "3", "30", "hang", "rate", "reconnect"]:
+    for which in sys.argv[2:] or ["0.6", "3", "30", "hang", "rate", "rate-reverted", "reconnect"]:
         print(f"== {which}", flush=True)
         if which == "reconnect": reconnect(out)
-        elif which == "rate": rate(out)
+        elif which in ("rate", "rate-reverted"): rate(out, reverted=which == "rate-reverted")
         elif which in ("0.6", "3", "30", "hang"): delayed(out, which)
         else: raise SystemExit(f"unknown case: {which}")
     bad = sum(not ok for ok, _ in verdicts)

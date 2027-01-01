@@ -1516,6 +1516,7 @@ package final class StreamCoordinator {
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 if count == 0 {
                     self.captureRestart.devicesLeft()
+                    self.picks &+= 1    // invalidate a pick still waiting on the Dock
                     self.showCaptureNote()
                     self.pendingPermissionPick = nil
                     self.pendingPermissionRate = nil
@@ -4521,7 +4522,7 @@ package final class StreamCoordinator {
             // Minimized: out of the Dock first, while what streams goes on; then a pick like any (this rule again, for a
             // restart may have begun meanwhile). A later pick has won.
             let mine = picks
-            guard await bringOutOfDock(id), picks == mine else { return }
+            guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }
             await handlePick(source, why: why, caller: caller)
             return
         }
@@ -4564,10 +4565,9 @@ package final class StreamCoordinator {
         }
         // Keep a working picture at its old rate during an unsettled check. An optional rate change
         // is not a pick, a lock transition, or recovery of a capture already lost.
-        let changingRate = streamRate(for: source) != fps || (pendingConfig.map { $0.maxFPS != maxFPS } ?? false)
-            || (source == .desktop && headlessRaise(wanted: effectiveFPS) != nil)
         if !inCaptureRestartTry, !bringForward, source == active, source != .none, !placeholderStreams,
-           !lockReading.locked, encoder != nil, changingRate, let recordingAccess, recordingAccess.settled != .yes {
+           catalog.clientCount > 0, !lockReading.locked, encoder != nil,
+           let recordingAccess, recordingAccess.settled != .yes, needsRateChange(source) {
             pendingPermissionRate = source
             watchPermission()
             return
@@ -4979,9 +4979,9 @@ package final class StreamCoordinator {
                 // screens are awake (Watch).
                 await ensureHeadlessDisplayIfNeeded()
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                if catalog.display == nil { await catalog.refreshWindows() }
+                let look: WindowCatalog.Refresh? = catalog.display == nil ? await catalog.refreshWindows() : nil
                 guard let plan = await desktopCapture() else {
-                    if !inCaptureRestartTry, let failure = catalog.captureLookRefusal {
+                    if !inCaptureRestartTry, let failure = look?.permissionRefusal {
                         await beginPermissionRetry(for: source, error: failure)
                     }
                     active = .none
@@ -5421,6 +5421,11 @@ package final class StreamCoordinator {
         await applyCaptureDecision(decision)
     }
 
+    private func needsRateChange(_ source: StreamSource) -> Bool {
+        streamRate(for: source) != fps || (pendingConfig.map { $0.maxFPS != maxFPS } ?? false)
+            || (source == .desktop && headlessRaise(wanted: effectiveFPS) != nil)
+    }
+
     /// Reconsider the current pick or optional rate change; a disconnect forgets both.
     private func watchPermission() {
         guard permissionWatch == nil, let recordingAccess else { return }
@@ -5437,7 +5442,7 @@ package final class StreamCoordinator {
                    !self.switching, recordingAccess.settled == .yes {
                     self.pendingPermissionRate = nil
                     self.permissionWatch = nil
-                    if self.active == source { await self.select(source) }
+                    if self.active == source, self.needsRateChange(source) { await self.select(source) }
                     return
                 }
                 _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
@@ -6172,12 +6177,12 @@ package final class StreamCoordinator {
         // One look at the windows and the displays (never waited for past WindowCatalog.lookAnswer, and made even while
         // an earlier one is unanswered); a test host's test pattern needs none.
         if !synthetic {
-            await catalog.refreshWindows(evenUnanswered: true)
-            if let failure = catalog.captureLookRefusal {
+            let look = await catalog.refreshWindows(evenUnanswered: true)
+            if let failure = look.permissionRefusal {
                 await outcome(.failed(.permission, code: CaptureRestart.codeWords(domain: failure.domain, code: failure.code)))
                 return
             }
-            guard catalog.lookAnswered else { await outcome(.failed(.noAnswer, code: nil)); return }
+            if look.unanswered { await outcome(.failed(.noAnswer, code: nil)); return }
         }
         let source: StreamSource
         switch wanted {
