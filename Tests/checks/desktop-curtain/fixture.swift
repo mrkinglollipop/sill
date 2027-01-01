@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 typealias CGWindowID = UInt32
 typealias CGDirectDisplayID = UInt32
@@ -14,7 +17,7 @@ struct SCShareableContent {
 }
 struct SCDisplay {
     let displayID: UInt32
-    var width = 1000, height = 800
+    var width: CGFloat = 1000, height: CGFloat = 800
 }
 struct SCContentFilter {
     var display: SCDisplay
