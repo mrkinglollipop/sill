@@ -17,10 +17,14 @@ rule("if active != .none { considerKeyframeAsk() }" in active,
 view = code("iOSClient/HEVCDisplayView.swift")
 enq = view[view.index("func enqueue("):]
 enq = enq[:enq.index("\n    private static func makeSample")]
-rule(re.search(r"case \.wait:\s*\n\s*if !feedsSystem \{[^}]*back = false", enq) is not None,
-     "Picture Smoothing's rejected recovery keyframe does not count as the picture back when it is the only renderer")
-rule(re.search(r"guard feedsSystem else \{\s*\n\s*if back, resuming \{ decoder\.keyframeEnqueued\(\) \}", enq) is not None,
-     "the decoder waits again when the only renderer refuses the keyframe")
+rule("PictureRecovery.Route(feedsSystem: feedsSystem, ownRenderer: ownRenderer != nil, hdr: hdr.isOn)" in enq,
+     "the display view gives the pure stand-in its actual route, HDR and Picture in Picture included")
+rule("var back = resuming" not in enq and re.search(r"case \.wait:\s*own = \.refused", enq) is not None,
+     "a Picture Smoothing refusal is the renderer's outcome, never the hidden system layer's acceptance")
+for needed in ["PictureRecovery.decide(", "decision.waited", "decision.keyframeReached", "decision.pictureBack", "decision.feedSystem"]:
+    rule(needed in enq, f"the display view acts on the pure decision ({needed})")
+rule("droppingKeyframe: resuming && visibleTook" in enq,
+     "a keyframe the system layer's flush drops says the picture back only when the visible path took it")
 
 print(f"rules: {sum(rules)} passed, {len(rules) - sum(rules)} failed")
 sys.exit(0 if all(rules) else 1)
