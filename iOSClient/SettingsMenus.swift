@@ -148,6 +148,9 @@ enum SettingsMenus {
         case startOnVirtual, bringWindows, smoothing
         /// Even Motion (docs/frame-pacing-plan.md; Noah, 2026-12-22): this device's switch, under Picture Smoothing.
         case evenMotion
+        /// Desktop Size (DesktopDensity): this iPad's own choice of how much of the Mac's desktop fits on its screen,
+        /// just under "This iPad" on Picture and Display.
+        case desktopSize
         case largerPicture, startInFullScreen, shake, pictureInPicture
         /// Stats for Nerds (docs/stats-plan.md): this device's switch, last on the page.
         case statsForNerds
@@ -244,7 +247,7 @@ enum SettingsMenus {
         case .picture:
             // Stats for Nerds last, after Picture in Picture (the brief of 2026-12-21).
             return [.virtualDisplay, .virtualDesktop, .hdr, .prioritizeSpeed, .appliesNote, .startOnVirtual, .bringWindows,
-                    .smoothing, .evenMotion, .largerPicture, .startInFullScreen, .shake, .pictureInPicture, .statsForNerds]
+                    .desktopSize, .smoothing, .evenMotion, .largerPicture, .startInFullScreen, .shake, .pictureInPicture, .statsForNerds]
         // In the order its name says them.
         case .sound: return [.sendAudio, .camera, .microphone]
         case .touch: return [.touchMode, .trackpadSpeed, .holdThenDrag, .reverseScrolling, .followPointer, .gestures, .pinch]
@@ -291,6 +294,8 @@ enum SettingsMenus {
         var macHasSound = false
         var microphone = false
         var iPad = false
+        /// Desktop Size: an iPad on a Mac that reads it (DesktopDensity.offered).
+        var desktopSize = false
         /// The three switches under Pencil Pressure and Tilt.
         var pencilRowsUnder = false
         /// The touch controller's Trackpad, while Touch Controller is on.
@@ -363,6 +368,7 @@ enum SettingsMenus {
         case .directWireless: return h.macSettings && h.directWireless
         case .awayFromHome: return h.macSettings && h.awayFromHome
         case .fullScreen, .startInFullScreen, .shake: return h.fullScreen
+        case .desktopSize: return h.iPad && h.desktopSize
         case .favorites, .menus, .version, .deviceHeading, .testTop, .testParts, .testMore, .figuresFirst, .figuresRest, .connectionTest: return true
         case .smoothing, .trackpadSpeed, .holdThenDrag, .reverseScrolling, .followPointer, .thumbnailHold, .gestures,
              .pinch, .textFields, .suggestions, .keyRow, .rowKeys, .keys, .gameController, .recording,
@@ -459,6 +465,7 @@ enum SettingsMenus {
             add(String(localized: "Virtual Display"), h.macSettings)
             add(String(localized: "Virtual Desktop"), h.macSettings && h.virtualDesktop)
             add(String(localized: "encoding speed"), h.macSettings)
+            add(String(localized: "Desktop Size"), h.desktopSize)
             add(String(localized: "smoothing (the picture)", defaultValue: "smoothing", comment: "In the line under Picture and Display: Picture Smoothing"))
             add(String(localized: "Even Motion"), h.fastScreen)
             add(String(localized: "Larger Picture"), h.largerPicture)
@@ -605,6 +612,7 @@ enum SettingsMenus {
         case "evenmotion": return .evenMotion
         case "tour", "setup": return .tour          // Set Up Sill Again is in the tour's group
         case "stats": return .statsForNerds
+        case "desktopsize": return .desktopSize
         default: return nil
         }
     }
@@ -614,7 +622,7 @@ enum SettingsMenus {
                              "clipboard", "clipboardgroup", "pinch", "pip", "holddrag", "fullscreen", "vdesk", "hdr", "fill", "start", "bring", "keys", "keyrow", "shake", "laptop", "dictation",
                              "camera", "cameracorner", "hinge", "aa", "language", "appicon", "recording", "pencil", "files", "getfiles", "sync", "tips", "thanks",
                              "name", "default", "gamepad", "mic", "unlock", "background", "live", "direct", "test", "away", "awayrate", "smoothing", "evenmotion", "tour",
-                             "setup", "stats"]
+                             "setup", "stats", "desktopsize"]
 
     /// DEBUG `-SillSettingsPage <page>` (a Page's raw value): Settings opens on that page, for a harness photo; else the
     /// page of `-SillSettingsScroll`'s row; else the first screen, as Settings always opens.

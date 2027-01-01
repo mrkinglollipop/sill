@@ -101,6 +101,7 @@ number	ClipboardPolicy.imageGeneration	2	0.7.0	main
 number	ConnectionTestWire.generation	1	main	main	
 number	DesktopDisplays.byNameGeneration	1	claimed	#765 virtual-by-name	
 number	DesktopDisplays.startGeneration	1	main	main	
+number	DesktopDensity.generation	1	claimed	#8 ipad-more-space	older devices skip WindowList.desktopSpace
 number	DesktopPick.generation	1	main	main	
 number	DeviceTakes.generation	1	main	main	
 number	DictatedBreak.checkedGeneration	2	claimed	#774 ios-suggestions	
@@ -574,6 +575,7 @@ field	UnlockAnswer.result	String	main	main	skipped
 field	UnlockAnswer.token	Int	main	main	skipped
 field	UnlockRequest.password	String	main	main	skipped
 field	UnlockRequest.token	Int	main	main	skipped
+field	Viewport.desktopSpace	String?	claimed	#8 ipad-more-space	skipped
 field	Viewport.fps	Int?	0.3.0	main	floor
 field	Viewport.height	Double	0.3.0	main	floor
 field	Viewport.localCursor	Bool?	0.3.0	main	floor
@@ -634,6 +636,7 @@ field	WindowList.locked	Bool?	0.6.0	main	skipped
 field	WindowList.macBattery	MacBattery?	main	main	skipped
 field	WindowList.macKeys	[String]?	claimed	#763 key-row-mac-keys	skipped
 field	WindowList.macName	String	0.3.0	main	floor
+field	WindowList.desktopSpace	Int?	claimed	#8 ipad-more-space	skipped
 field	WindowList.microphone	Int?	main	main	skipped
 field	WindowList.nativeTouch	Int?	main	main	skipped
 field	WindowList.offConsole	Bool?	0.6.0	main	skipped
@@ -758,6 +761,7 @@ key	Sill.quantumKeyNote	DeviceQuantumIdentity.swift	claimed	#666 pqc-identity
 key	Sill.recordSound	HostSettingsPanel.swift, StreamClient+Recording.swift	0.7.0	main	
 key	Sill.reverseScroll	HostSettingsPanel.swift, StreamClient.swift	0.6.0	main	
 key	Sill.rotateOnMac	HostSettingsPanel.swift, PinchRouting.swift, StreamScreen.swift	0.7.0	main	
+key	ipadDesktopSpace	HostSettingsPanel.swift, StreamScreen.swift	claimed	#8 ipad-more-space	older builds ignore this device-only choice
 key	Sill.defaultMac	DefaultMacPolicy.swift, StreamClient+DefaultMac.swift	claimed	#7 default-mac	older builds ignore this device-only choice
 key	Sill.savedMacs	SavedMacs.swift, StreamClient+Remote.swift	0.3.0	main	
 key	Sill.settings.favorites	SettingsFavoritesView.swift	claimed	#680 settings-favorites, #681 settings-search	

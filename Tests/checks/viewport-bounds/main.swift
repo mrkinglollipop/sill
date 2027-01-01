@@ -236,6 +236,17 @@ check(B.held(roomy(20000, 0.5))?.room == ViewportRoom(width: 16384, height: 1), 
 check([roomy(0, 900), roomy(-3, 900), roomy(900, .nan), roomy(.infinity, 900), roomy(900, -.infinity)].allSatisfy {
           B.held($0).map { $0.room == nil && $0.width == 1376 } == true
       }, "a room with a side that is not a positive number: none sent, the panel still sent (the host takes the panel)")
+// Desktop Size (2026-12-31): an iPad's word ("more", "most") passes as it is; an unknown word is Standard (none); a
+// viewport is never refused for it.
+check(B.held(Viewport(width: 1376, height: 1032, scale: nil, fps: 120, desktopSpace: "more"))?.desktopSpace == "more"
+      && B.held(Viewport(width: 1376, height: 1032, scale: nil, fps: 120, desktopSpace: "most"))?.desktopSpace == "most",
+      "a Desktop Size word it knows: sent as it is")
+check(B.held(Viewport(width: 1376, height: 1032, scale: nil, fps: 120, desktopSpace: "bigger"))?.desktopSpace == nil
+      && B.refusal(Viewport(width: 1376, height: 1032, scale: nil, fps: 120, desktopSpace: "bigger")) == nil
+      && B.refusal(Viewport(width: 1376, height: 1032, scale: nil, fps: 120, desktopSpace: "more")) == nil,
+      "an unknown word: Standard, never a refusal")
+check(!String(data: try! JSONEncoder().encode(Viewport(width: 1376, height: 1032, scale: nil, fps: 120)), encoding: .utf8)!.contains("desktopSpace"),
+      "Standard leaves the key out")
 check(B.held(vp(1376, 950, nil))?.room == nil, "no room, none")
 // 100,000 random rooms beside random panels: taken exactly when the panel and both of the room's sides are within bounds;
 // each of the room's sides out of range named as the room's, and only those; a device's room sent exactly when its sides

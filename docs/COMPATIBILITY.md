@@ -203,6 +203,13 @@ device keeps working with Macs from the first public build on, or each says why
   most; a device that leaves it out (every one before it, or one that does not know) counts as 120, as every device did. An older
   host skips the key and makes its display as it did. No kind and no hello field: a screen changes during a session (an iPad's
   window dragged to an external display), and the viewport is what follows it.
+- An iPad's Desktop Size (2026-12-31, `DesktopDensity`; branch `ipad-more-space`): kind 9's optional `desktopSpace` (`"more"`
+  or `"most"`; Standard leaves the key out), set on the iPad itself and sent with every viewport. A host that reads it
+  gives an iPad's Virtual Desktop, and its display for a Mac with no screen, that many times the points each way in the
+  iPad's shape (1.25 or 1.5), unless macOS did not keep that size this run; an older host skips the key and sizes the iPad
+  as before, and an unknown word is Standard. Never a refusal. The window list's `desktopSpace` (1, in every list, left out
+  by every host before) tells a device the Mac reads it: a device shows its Desktop Size row only to such a Mac.
+  An older device ignores the key and sends none. An iPhone always keeps its pixel-for-pixel desktop.
 - The picture between arriving and the device's screen (docs/frame-pace-plan.md), once a public build carries it: kind 12's
   `shown`, `screenHz`, `overtaken`, `showMs` and `showMaxMs`, each an optional whole number a device leaves out where it does
   not know it (and in a second without a frame). For the Mac's log alone; an older host skips the keys, an older device sends

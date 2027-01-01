@@ -655,6 +655,12 @@ do {
           hung.contains("await select(active)") && !hung.contains("rateOnly: true"),
           "a busy permission service never holds back recovery of a hung encoder at a lower rate")
 
+    let geometryWait = select.range(of: "if rateOnly, source == active, deferHeadlessRestart()")
+    let permissionWait = select.range(of: "recordingAccess.settled != .yes")
+    check(geometryWait != nil && permissionWait != nil && geometryWait!.lowerBound < permissionWait!.lowerBound &&
+          !hung.contains("deferHeadlessRestart"),
+          "a rate replay rechecks geometry before permission; a stopped encoder bypasses both waits")
+
     let desktop = body("private func desktopCapture(", before: "private func desktopStreamForCurtain(")
     check(desktop.contains("await desktopFilterNow()") &&
           desktop.contains("await beginPermissionRetry(for: .desktop, error: failure)") &&

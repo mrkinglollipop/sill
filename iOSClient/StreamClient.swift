@@ -1440,6 +1440,9 @@ final class StreamClient: ObservableObject {
     @Published var hostDesktopStart: Int?
     /// Whether it takes the Virtual Desktop by its name (`WindowList.desktopByName`): a quick launch's ask alone goes by it.
     var hostDesktopByName: Int?
+    /// Whether it reads an iPad's Desktop Size (`WindowList.desktopSpace`, `DesktopDensity`): the Desktop Size row shows
+    /// only to a Mac that says it.
+    @Published var hostDesktopSpace: Int?
     /// Whether this session's Mac types a device's password at its own lock screen itself (`WindowList.unlockTyping`,
     /// kind 51, UnlockTyping): 1 from a Mac that does, nil from one before it, which the unlock chip offers nothing
     /// on (UnlockPolicy.hostTypes). Cleared with the session.
@@ -6568,6 +6571,7 @@ final class StreamClient: ObservableObject {
                 if self.hostDesktopPick != list.desktopPick { self.hostDesktopPick = list.desktopPick }
                 if self.hostDesktopStart != list.desktopStart { self.hostDesktopStart = list.desktopStart }
                 self.hostDesktopByName = list.desktopByName
+                if self.hostDesktopSpace != list.desktopSpace { self.hostDesktopSpace = list.desktopSpace }
                 if self.hostUnlockTyping != list.unlockTyping { self.hostUnlockTyping = list.unlockTyping }
                 if self.macBattery != list.macBattery { self.macBattery = list.macBattery }
                 self.desktopStopsChanged(list)

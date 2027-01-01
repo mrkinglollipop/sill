@@ -32337,6 +32337,9 @@
         }
       }
     },
+    "Desktop Size" : {
+      "extractionState" : "manual"
+    },
     "Desktop on %@" : {
       "localizations" : {
         "de" : {
@@ -50810,6 +50813,12 @@
           }
         }
       }
+    },
+    "More Space" : {
+      "extractionState" : "manual"
+    },
+    "Most Space" : {
+      "extractionState" : "manual"
     },
     "Move" : {
       "localizations" : {
@@ -79436,6 +79445,9 @@
           }
         }
       }
+    },
+    "Standard fits your Mac’s desktop to this iPad at its usual size. More Space and Most Space fit more of it on the screen, with smaller controls. The picture stays sharp and no heavier than your iPad can show." : {
+      "extractionState" : "manual"
     },
     "Start From" : {
       "localizations" : {

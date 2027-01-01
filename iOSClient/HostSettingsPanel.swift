@@ -118,6 +118,8 @@ struct HostSettingsPanel: View {
     /// This device's Picture Smoothing (PictureSmoothing): Automatic unless chosen, never sent; every window's
     /// client reads it again when it changes (`PictureSmoothing.store`).
     @AppStorage(PictureSmoothing.defaultsKey) private var smoothingRaw = PictureSmoothing.automatic.rawValue
+    /// This iPad's Desktop Size (DesktopDensity): More Space unless the person chose; sent with its viewport, live.
+    @AppStorage(DesktopDensity.defaultsKey) private var desktopSpaceRaw = DesktopDensity.defaultWord
     /// This device's switch for Reverse Scrolling (issue #143): off unless turned on, read by the
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
@@ -1685,6 +1687,7 @@ struct HostSettingsPanel: View {
         h.macHasSound = client.macHasSound
         if case .shown = client.microphoneRow { h.microphone = true }
         h.iPad = device == "iPad"
+        h.desktopSize = device == "iPad" && DesktopDensity.offered(host: client.hostDesktopSpace)
         h.controllerTrackpad = touchControllerOn
         h.pencilRowsUnder = PencilSettings(pressure: pencilOn).showsRowsUnder(hostPencil: client.hostPencil)
         h.pictureInPicture = PictureInPicture.supported
@@ -1768,6 +1771,7 @@ struct HostSettingsPanel: View {
         case .appliesNote: return AnyView(appliesNote)
         case .startOnVirtual: return AnyView(startOnVirtualRow)
         case .bringWindows: return AnyView(bringWindowsRows)
+        case .desktopSize: return AnyView(desktopSizeRow)
         case .smoothing: return AnyView(smoothingRow)
         case .evenMotion: return AnyView(evenMotionRow)
         case .largerPicture: return AnyView(largerPictureRow)
@@ -1845,6 +1849,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return AnyView(startOnVirtualControl)
         case .bringWindows: return AnyView(bringWindowsControl)
         case .fillDesktop: return AnyView(fillDesktopControl)
+        case .desktopSize: return AnyView(desktopSizeControl)
         case .smoothing: return AnyView(smoothingControl)
         case .evenMotion: return AnyView(evenMotionControl)
         case .largerPicture: return AnyView(largerPictureControl)
@@ -2923,6 +2928,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return VirtualDesktopWords.startRow
         case .bringWindows: return DesktopPick.row
         case .fillDesktop: return DesktopPick.fillRow
+        case .desktopSize: return DesktopDensity.rowTitle
         case .smoothing: return PictureSmoothing.title
         case .evenMotion: return EvenMotion.title
         case .largerPicture: return String(localized: "Larger Picture")
@@ -3016,6 +3022,7 @@ struct HostSettingsPanel: View {
         case .resolution: return [String(localized: "Retina"), String(localized: "Standard")]
         case .frameRate: return client.frameRates.map { "\($0) fps" }
         case .hdr: return HDRChoice.offered(by: client.settings.host?.hdr?.choices).map(HDRWords.name)
+        case .desktopSize: return DesktopDensity.allCases.map(\.title)
         case .smoothing: return PictureSmoothing.allCases.map(\.title)
         case .cameraPosition: return [CameraPolicy.Copy.front, CameraPolicy.Copy.back]
         case .touchMode: return TouchMode.choices(mac: client.hostNativeTouch).flatMap { [$0.title, $0.badge].compactMap { $0 } }
@@ -3045,6 +3052,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return on(startOnVirtual)
         case .bringWindows: return on(bringWindows)
         case .fillDesktop: return on(bringFill)
+        case .desktopSize: return DesktopDensity.read(desktopSpaceRaw).title
         case .smoothing: return PictureSmoothing.stored(smoothingRaw).title
         case .evenMotion: return on(evenMotion)
         case .largerPicture: return on(largerPicture)
@@ -3137,6 +3145,7 @@ struct HostSettingsPanel: View {
         case .prioritizeSpeed: return [prioritizeSpeedNote]
         case .startOnVirtual: return [VirtualDesktopWords.startFootnote(virtualDesktopOn: client.settings.displayed?.virtualDesktop == true, mac: mac)]
         case .bringWindows: return [DesktopPick.footnote(on: bringWindows, fill: bringFill)]
+        case .desktopSize: return [DesktopDensity.footnote]
         case .smoothing: return [PictureSmoothing.footnote]
         case .evenMotion: return [EvenMotion.footnote]
         case .largerPicture: return [Self.largerPictureFooter(brings: client.bringsToDesktop)]
@@ -3878,6 +3887,29 @@ struct HostSettingsPanel: View {
         let shown = client.settings.displayed?.bitrate
         guard client.remoteRoute?.capsFrameRateByDefault != true else { return shown }
         return client.settings.host?.away?.awayBitrate ?? shown
+    }
+
+    /// Desktop Size (DesktopDensity): this iPad's own choice of how much of the Mac's desktop fits on its screen.
+    /// Standard fits it at the iPad's usual size; More Space and Most Space give the desktop more room in the same
+    /// shape, with smaller controls. Shown on an iPad with a Mac that reads it; the choice is kept on this device,
+    /// never sent as a Mac setting, and its viewport carries it so the Mac follows it live.
+    @ViewBuilder private var desktopSizeRow: some View {
+        Rows {
+            one(.desktopSize)
+        }
+        Footnote(text: DesktopDensity.footnote)
+    }
+
+    @ViewBuilder private var desktopSizeControl: some View {
+        let choice = DesktopDensity.read(desktopSpaceRaw)
+        AdaptiveRow(title: DesktopDensity.rowTitle, since: nil) {
+            MenuPicker(title: DesktopDensity.rowTitle, value: choice.title,
+                       selection: Binding(get: { choice }, set: { desktopSpaceRaw = $0.rawValue })) {
+                ForEach(DesktopDensity.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+        }
+        .accessibilityHint(DesktopDensity.footnote)
+        .rowFrame()
     }
 
     @ViewBuilder private var smoothingRow: some View {

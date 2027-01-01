@@ -68,15 +68,21 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 - hdr (Noah, 2026-12-25: "Why can't a Mac with no screen attached get HDR on the display"): Color on HDR, a device whose screen shows HDR: the
   display is said to be an HDR one and the Desktop is sent in 10 bits from its first stream; Color to SDR: today's picture, the display an ordinary one in place.
 - hdrlate: Color on SDR as the display is made, HDR chosen after: it becomes an HDR display in place, and the picture is 10-bit.
+- fitretry: a failed make of Sill's display on a Mac with no screen tries again after growing pauses while the picture stays on macOS's stand-in: fails twice then works (moves over only once the display exists), and always fails (one try, four fast retries then slowly about once a minute; a second device connecting does not cancel or reset them; one at a time; picture stays).
+- fit: Sill's only display on a Mac with no screen fits the device in use by lasting identity (iPhone, then iPad taking over More Space, an iPad turn, a reconnect and a merely connected iPhone changing nothing, Duo taking over and folding; one display, never removed). fit-refused: macOS will not take the new size: back at the size it had, calm, once, still streaming.
+- fitorder: the Desktop's capture move waits for ScreenCaptureKit's listing (SILL_TEST_HEADLESS_LISTING: 1 lists the current mode, WxH reports an older size, 0 withholds it): a fresh Desktop ask during a live capture does not restart before the resized display is listed; quick iPad/phone switches keep only the final size; a source pick and a disconnect during a withheld listing do not hijack the source; a lock during the wait resumes on unlock; a listing withheld 10 s arrives before the 15 s timeout, and one never listed returns to the working size after 15 s without restarting or removing the display.
+- lockkeys: a paired session's keyboard on a locked screen reaches the Mac even when Sill's headless display's live mode differs from the streamed capture (text, a key and a password sent only as HID key down/up events); the agreed-size control goes too. (Needs the synthetic headless geometry fixture.)
+- fitleave: a resize lands unlisted, the requesting iPad leaves while the phone stays: the 15 s rollback stays owed to the working capture, the display is kept and the capture keeps streaming.
+- rateunlisted: a 120 fps device leaves a 60 fps one behind while the headless display is unlisted: the rate change does not tear the working capture, then applies once when the listing returns.
 Each host lives under 40 s and is killed at the end.
 
     Scripts/headless-check/live.py OUT [switch|view|screenless|flicker|waiting|sleep|goneasleep|dropoff|after|nodevice|
-                                        lidclose|tapwake|ownlid|ownlidawake|size|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
+                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|fitorder|lockkeys|fitleave|rateunlisted|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
                                         switchoff|lidlock|lidmonitor|lidfreeze|lidalone|hdr|hdrlate|all]
 
 Needs .build/release/SillHost (swift build -c release), or another build's in HEADLESS_CHECK_HOST. Exits 1 when a verdict
 fails."""
-import os, re, signal, subprocess, sys, threading, time
+import json, os, re, signal, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -509,6 +515,581 @@ def run_screen60(out):
     verdict(len(h.all(CREATED)) == 1 and not h.all(RAISED), "one display, its rate never changed")
 
 
+def vp9(w, h, room=None, factor=None, screen=None, fps=60):
+    d = {"width": w, "height": h, "fps": fps}
+    if room is not None: d["room"] = {"width": room[0], "height": room[1]}
+    if screen is not None: d["screen"] = screen
+    if factor is not None: d["desktopSpace"] = factor
+    return json.dumps(d, separators=(",", ":"))
+
+def run_fit(out):
+    print("== fit: no screen, Sill's only display fits the device in use by lasting identity, live, never removed", flush=True)
+    d, l = files(out, "fit", STANDIN, "0")
+    h = Host(out, "fit", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l})
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    ipad_land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+    ipad_up = vp9(1032, 1376, room=(1032, 1376), factor="more", screen=ipad_screen)
+    duo_open = vp9(951, 669, room=(951, 669))
+    duo_fold = vp9(669, 951, room=(669, 951))
+    cs = []
+    cs.append(client(h, out, "fit-c1-iphone", 3, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0))
+    cs.append(client(h, out, "fit-c2-ipad", 6, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                                 f"--raw9={ipad_land}@0.1", f"--raw9={ipad_up}@3.0"], start=5.0))
+    cs.append(client(h, out, "fit-c3-ipad-back", 2, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_up}@0.1"], start=12.0))
+    cs.append(client(h, out, "fit-c4-iphone-here", 2.5, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)",
+                                                          f"--raw9={iphone}@0.1"], start=12.5))
+    cs.append(client(h, out, "fit-c5-ipad-again", 3, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_up}@0.1"], start=16.0))
+    cs.append(client(h, out, "fit-c6-duo", 6, ["desktop", "--hello=0.8.0", "--device=iPhone Duo",
+                                                f"--raw9={duo_open}@0.1", f"--raw9={duo_fold}@3.0"], start=21.0))
+    for c in cs: c.join()
+    h.at(29.0); h.stop()
+    created = h.all(CREATED)
+    verdict(len(created) == 1, f"one display, never made again: {created}")
+    verdict(not h.all(REMOVED), f"never removed to resize: {h.all(REMOVED)}")
+    first = h.first(CREATED)[1]
+    verdict(first is not None and "created 589×1189 pt @2×" in first and "for iPhone (iPhone19,4), its screen" in first,
+            f"made for the first device, the iPhone's pixel-for-pixel size: {first!r}")
+    follows = [(t, l) for t, l in list(h.lines) if "Headless display:" in l and "followed in place" in l]
+    def followed(lo, hi, needle):
+        return [(round(t - h.start, 2), l) for t, l in follows if lo <= t - h.start < hi and needle in l]
+    took = followed(5.0, 7.0, "1720×1290 pt @2×")
+    verdict(len(took) == 1 and "iPad (iPad16,6) shows it now" in took[0][1],
+            f"the iPad took over from the iPhone: 1720×1290 pt More Space ({[(t - h.start, l) for t, l in follows]})")
+    turn = followed(8.0, 11.0, "1290×1720 pt @2×")
+    verdict(len(turn) == 1 and "iPad (iPad16,6) turned" in turn[0][1],
+            "the iPad turned: 1290×1720 pt upright after the settle")
+    verdict(not followed(11.2, 20.9, ""), f"reconnect and a merely connected iPhone change nothing: {[(t - h.start, l) for t, l in follows if 11.2 <= t - h.start < 20.9]}")
+    dtook = followed(21.0, 24.5, "1137×800 pt @2×")
+    verdict(len(dtook) == 1 and "iPhone Duo shows it now" in dtook[0][1], "the Duo took over: 1137×800 pt")
+    dfold = followed(24.0, 27.0, "800×1137 pt @2×")
+    verdict(len(dfold) == 1 and "iPhone Duo turned" in dfold[0][1], "the Duo folded: 800×1137 pt after the settle")
+    verdict(streaming_fps(h) != [], f"the picture kept streaming: {streaming_fps(h)}")
+
+    print("== fit-refused: a size macOS will not take stays at the size it had, never removed, not asked again", flush=True)
+    d2, l2 = files(out, "fitrefused", STANDIN, "0")
+    h2 = Host(out, "fitrefused", {"SILL_TEST_HEADLESS": d2, "SILL_TEST_LOCKED_FILE": l2, "SILL_TEST_VD_STEPS": "late"})
+    c1 = client(h2, out, "fitrefused-c1", 3, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    c2 = client(h2, out, "fitrefused-c2", 7, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                               f"--raw9={ipad_land}@0.1", f"--raw9={ipad_land}@3.0"], start=5.0)
+    c1.join(); c2.join(); h2.at(13.0); h2.stop()
+    verdict(len(h2.all(CREATED)) == 1 and not h2.all(REMOVED), f"one display, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
+    fallbacks = [l for t, l in h2.lines if "not followed in place" in l and "kept the display" not in l]
+    verdict(len(fallbacks) == 1 and "back at 589×1189 pt @2×" in fallbacks[0] and "the next one is made at 1720×1290 pt" in fallbacks[0],
+            f"refused More Space: back at the iPhone's size, calm, once ({fallbacks})")
+    verdict(len([l for t, l in h2.lines if "followed in place" in l and "not followed in place" not in l and "1720×1290" in l]) == 0,
+            "never landed at the refused size")
+    falls = h2.all(r"not followed in place")
+    restarts = h2.all(STREAMING, after=falls[0] if falls else 0)
+    verdict(len(falls) == 1 and restarts == [], f"refused resize kept the working capture, no restart after it: fallback {falls}, later streams {restarts}")
+    verdict(streaming_fps(h2) != [], f"the picture kept streaming after the refusal: {streaming_fps(h2)}")
+
+
+def run_fit_retry(out):
+    print("== fitretry: a failed make of Sill's display retries with pauses while the stand-in stays on screen", flush=True)
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    FAILED = r"^Headless display: could not create virtual display"
+    STREAMING = r"^Streaming a synthetic test pattern"
+    # Two makes fail, the third works: the picture stays on macOS's stand-in until the display exists, then moves over.
+    d, l = files(out, "fitretry-two", STANDIN, "0")
+    h = Host(out, "fitretry-two", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l,
+                                   "SILL_TEST_VD_STEPS": "make-fails-2", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5,1.0"})
+    c = client(h, out, "fitretry-two-c", 8, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    c.join(); h.at(10.0); h.stop()
+    fails = h.all(FAILED)
+    created = h.all(CREATED)
+    streams = h.all(STREAMING)
+    verdict(len(fails) == 2, f"two makes failed, then it worked: {fails}")
+    verdict(len(created) == 1 and not h.all(REMOVED), f"one display made, never removed: created {created}, removed {h.all(REMOVED)}")
+    verdict(len(streams) >= 2 and streams[0] < created[0] and len([s for s in streams if s >= created[0]]) >= 1,
+            f"the picture stayed on the stand-in and moved over only once the display existed: streams {streams}, created {created}")
+    # Always failing: one initial try, four fast retries, then slowly (about once a minute in use). A second device
+    # connecting in the middle of a retry does not cancel it or start over: the tries go on, one at a time, and the
+    # picture stays on the stand-in throughout.
+    d2, l2 = files(out, "fitretry-always", STANDIN, "0")
+    h2 = Host(out, "fitretry-always", {"SILL_TEST_HEADLESS": d2, "SILL_TEST_LOCKED_FILE": l2,
+                                       "SILL_TEST_VD_STEPS": "make-refused", "SILL_TEST_HEADLESS_RETRY": "0.2,0.3,0.4,0.5,2.5"})
+    c1 = client(h2, out, "fitretry-always-c1", 12.0, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=1.0)
+    deadline = time.time() + 6
+    while len(h2.all(FAILED)) < 4 and time.time() < deadline:
+        time.sleep(0.01)
+    c2 = client(h2, out, "fitretry-always-c2", 0.6, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)"], start=0.0)
+    c1.join(); c2.join(); h2.at(13.8); h2.stop()
+    fails2 = h2.all(FAILED)
+    verdict(len(fails2) >= 6, f"the second device connecting did not cancel or reset the retries: failures {fails2}")
+    verdict(len(fails2) > 5 and fails2[4] - fails2[3] >= 0.8 and fails2[5] - fails2[4] >= 2.5
+            and fails2[5] - fails2[4] > fails2[4] - fails2[3] + 0.8,
+            f"fast pauses then the slow one, one at a time: {fails2}")
+    verdict(not h2.all(CREATED) and not h2.all(REMOVED), f"never made, never removed: created {h2.all(CREATED)}, removed {h2.all(REMOVED)}")
+    streams2 = h2.all(STREAMING)
+    verdict(len(streams2) >= 1 and h2.all(r"^Source: the Desktop → nothing", before=12.9) == [],
+            f"the picture stayed on the stand-in: streams {streams2}")
+
+
+
+DESKTOP_FOLLOW = r"^Desktop: Sill's display is (\d+)×(\d+) pt now; restarting at its size\.$"
+SCK_ROLLBACK = r"^Headless display: capture never listed .* pt; returning to the working size\.$"
+
+
+def run_fitorder(out):
+    print("== fitorder: headless resizes wait for ScreenCaptureKit's listing, without disturbing the live capture", flush=True)
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    ipad_land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+
+    def setup(label):
+        d, l = files(out, label, STANDIN, "0")
+        lp = os.path.join(out, label + ".listing")
+        write(lp, "1")
+        h = Host(out, label, {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l,
+                              "SILL_TEST_HEADLESS_LISTING": lp})
+        return h, l, lp
+
+    def iphone_args(extra=()):
+        return ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1", *extra]
+
+    def ipad_args(extra=()):
+        return ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_land}@0.1", *extra]
+
+    def wait_follow(h, after, size, limit):
+        return h.wait_for(r"^Headless display: .*followed in place in \d+ ms: " + size + r" pt @2×", after, limit)
+
+    # A fresh Desktop ask during an already live capture: the old picture keeps streaming until the resized display
+    # is listed; only then does the Desktop restart once at its size. Nothing is removed.
+    print("  fresh: an iPad asks for the Desktop while the iPhone's capture is already live; listing withheld", flush=True)
+    h, l, lp = setup("fitorder-fresh")
+    c1 = client(h, out, "fitorder-fresh-c1", 16, iphone_args(), start=1.0)
+    first_made = h.wait_for(CREATED, 1.0, 7.0)
+    first_live = h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-fresh-c2", 10, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 1.0)
+    avail = h.now(); write(lp, "1")
+    restarted = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restarted or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); h.at(18.0); h.stop()
+    verdict(first_made is not None and first_live is not None, f"the iPhone's Desktop was live before the ask: created {first_made}, streaming {first_live}")
+    verdict(follow is not None, f"the iPad's resize followed in place while the listing was withheld: {follow}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no capture restart since the iPad's ask before the resized display was listed: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restarted is not None and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""),
+            f"listing available: the Desktop restarts at the listed size: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one restart, after the listing: streaming {h.all(STREAMING, avail - 0.05)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # Quick iPad / phone switches while the listing is withheld: the last device and size win; no intermediate or
+    # duplicate restart, only one at the final listed size.
+    print("  quick: iPad, then iPhone, then iPad again while the listing is withheld; the final size wins", flush=True)
+    h, l, lp = setup("fitorder-quick")
+    c1 = client(h, out, "fitorder-quick-c1", 20, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-quick-c2", 14, ipad_args(), start=7.5)
+    f1 = wait_follow(h, 7.5, "1720×1290", 12.5)
+    t3 = h.now() + 0.2
+    c3 = client(h, out, "fitorder-quick-c3", 9, iphone_args(), start=t3)
+    f2 = wait_follow(h, t3, "589×1189", t3 + 6.0)
+    t4 = h.now() + 0.2
+    c4 = client(h, out, "fitorder-quick-c4", 7, ipad_args(), start=t4)
+    f3 = wait_follow(h, t4, "1720×1290", t4 + 6.0)
+    h.at((f3 if f3 is not None else 16.0) + 0.3)
+    write(lp, "589x1189")   # a late catalog response with the phone's size, not the current iPad mode
+    h.at(h.now() + 2.3)    # at least one ordinary poll can see the stale response
+    avail = h.now(); write(lp, "1")
+    restart = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restart or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); c3.join(); c4.join(); h.at(22.0); h.stop()
+    verdict(f1 is not None and f2 is not None and f3 is not None,
+            f"all three quick switches followed in place: iPad {f1}, iPhone {f2}, iPad {f3}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no capture restart since the first switch before the listing: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restart is not None and len(h.all(DESKTOP_FOLLOW, avail - 0.05)) == 1 and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""),
+            f"only the final size restarts, once, after listing: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one capture restart at the final size: {h.all(STREAMING, avail - 0.05)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # A source pick to nothing during a withheld listing: the pending capture move does not select the Desktop
+    # behind the pick; picking the Desktop again later starts the capture once at the listed size.
+    print("  pick: a pick of nothing while the resized display's listing is withheld, then the Desktop picked again", flush=True)
+    h, l, lp = setup("fitorder-pick")
+    c1 = client(h, out, "fitorder-pick-c1", 19, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-pick-c2", 13, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    t_none = h.now() + 0.2
+    c3 = client(h, out, "fitorder-pick-c3", 3, ["none", "--no-select", "--pick=none@0.1"], start=t_none)
+    none_line = h.wait_for(r"^Source: the Desktop → nothing:", t_none, t_none + 3.0)
+    h.at(t_none + 1.2)
+    none_at = h.now(); write(lp, "1")
+    h.at(none_at + 3.0)
+    t_back = h.now() + 0.2
+    c4 = client(h, out, "fitorder-pick-c4", 6, ["none", "--no-select", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                                f"--raw9={ipad_land}@0.05", "--pick=desktop@0.1"], start=t_back)
+    back_stream = h.wait_for(STREAMING, t_back, t_back + 6.0)
+    c1.join(); c2.join(); c3.join(); c4.join(); h.at(max(21.0, (back_stream or t_back) + 2.0)); h.stop()
+    verdict(follow is not None and none_line is not None, f"resize followed {follow}, then the source picked nothing at {none_line}")
+    verdict(not h.all(STREAMING, 7.5, t_back) and not h.all(DESKTOP_FOLLOW, 7.5, t_back),
+            f"nothing selected or restarted from the ask until the Desktop was picked again: streams {h.all(STREAMING, 7.5, t_back)}, followers {h.all(DESKTOP_FOLLOW, 7.5, t_back)}")
+    verdict(back_stream is not None and len(h.all(STREAMING, t_back)) == 1,
+            f"the Desktop picked again streams once at the listed size: {h.all(STREAMING, t_back)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # A disconnect during a withheld listing: with no devices left the pending capture move must not start the
+    # Desktop; reconnecting later starts it once at the listed size.
+    print("  disconnect: every device leaves while the resized display's listing is withheld, then reconnects", flush=True)
+    h, l, lp = setup("fitorder-disconnect")
+    c1 = client(h, out, "fitorder-disconnect-c1", 10.5, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-disconnect-c2", 4.0, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    c1.join(); c2.join()
+    h.at(12.5)
+    leaves = h.all(r"^Client left")
+    last_leave = max(leaves) if leaves else 12.0
+    write(lp, "1")
+    h.at(16.0)
+    t_back = h.now() + 0.2
+    c3 = client(h, out, "fitorder-disconnect-c3", 6, ipad_args(), start=t_back)
+    back_stream = h.wait_for(STREAMING, t_back, t_back + 6.0)
+    c3.join(); h.at(max(20.0, (back_stream or t_back) + 2.0)); h.stop()
+    verdict(follow is not None and len(leaves) >= 2, f"both clients left during the withheld listing: follow {follow}, leaves {leaves}")
+    verdict(not h.all(STREAMING, 7.5, t_back) and not h.all(DESKTOP_FOLLOW, 7.5, t_back),
+            f"no capture started while the listing was withheld or with nobody connected: streams {h.all(STREAMING, 7.5, t_back)}, followers {h.all(DESKTOP_FOLLOW, 7.5, t_back)}")
+    verdict(back_stream is not None and len(h.all(STREAMING, t_back)) == 1,
+            f"reconnecting starts one capture at the listed size: {h.all(STREAMING, t_back)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, kept through the disconnect: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # Lock during the pending listing: no capture move while locked even after the listing arrives; on unlock the
+    # Desktop resumes once at the listed size, keeping the display.
+    print("  lock: the Mac locks while the resized display's listing is withheld, the listing arrives locked, then unlocks", flush=True)
+    h, l, lp = setup("fitorder-lock")
+    c1 = client(h, out, "fitorder-lock-c1", 21, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-lock-c2", 15, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 0.2)
+    lock_at = h.now(); write(l, "1")
+    locked = h.wait_for(r"^Locked: this Mac's screen is locked", lock_at, lock_at + 3.0)
+    h.at((locked or lock_at) + 0.4)
+    write(lp, "1")
+    h.at((locked or lock_at) + 3.0)
+    unlock_at = h.now(); write(l, "0")
+    resumed = h.wait_for(STREAMING, unlock_at, unlock_at + 6.0)
+    c1.join(); c2.join(); h.at(max(21.0, (resumed or unlock_at) + 2.0)); h.stop()
+    verdict(follow is not None and locked is not None, f"resize followed {follow}, then the Mac locked at {locked}")
+    verdict(not h.all(STREAMING, 7.5, unlock_at) and not h.all(DESKTOP_FOLLOW, 7.5, unlock_at),
+            f"nothing restarted or moved to the listed display from the ask until unlock: streams {h.all(STREAMING, 7.5, unlock_at)}, followers {h.all(DESKTOP_FOLLOW, 7.5, unlock_at)}")
+    verdict(resumed is not None and len(h.all(STREAMING, unlock_at)) == 1,
+            f"unlocking resumes the Desktop once at the listed size: {h.all(STREAMING, unlock_at)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    print("  lock-never: locking must not spend the catalog wait for a mode that is still unlisted on return", flush=True)
+    h, l, lp = setup("fitorder-lock-never")
+    c1 = client(h, out, "fitorder-lock-never-c1", 34, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-lock-never-c2", 29, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 0.3)
+    lock_at = h.now(); write(l, "1")
+    locked = h.wait_for(r"^Locked: this Mac's screen is locked", lock_at, lock_at + 3)
+    h.at((locked or lock_at) + 1.0)
+    unlock_at = h.now(); write(l, "0")
+    rollback = h.wait_for(SCK_ROLLBACK, unlock_at, unlock_at + 21)
+    c1.join(); c2.join(); h.stop()
+    verdict(follow is not None and locked is not None and rollback is not None,
+            f"after a lock with the new mode unlisted, unlocking still permits rollback: follow {follow}, lock {locked}, rollback {rollback}")
+    verdict(not h.all(SCK_ROLLBACK, 0, unlock_at) and not h.all(DESKTOP_FOLLOW, lock_at),
+            f"no rollback while locked and no restart to the unlisted mode: {h.all(SCK_ROLLBACK)}, {h.all(DESKTOP_FOLLOW)}")
+
+    # WindowServer can take Sill's display away altogether (for example, this session goes off
+    # console). Interrupt a slow mode operation with that lifecycle, then try another size on return.
+    print("  role: the display goes while a mode operation is pending, then the replacement can still resize", flush=True)
+    d, l = files(out, "fitorder-role", STANDIN, "0")
+    h = Host(out, "fitorder-role", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_VD_STEPS": "late"})
+    c1 = client(h, out, "fitorder-role-c1", 21, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 7.0)
+    c2 = client(h, out, "fitorder-role-c2", 16, ipad_args(), start=7.0)
+    h.at(7.8); write(l, "2")
+    gone = h.wait_for(OFF_CONSOLE_REMOVED, 7.8, 11.5)
+    back_at = h.now() + 0.2
+    h.at(back_at); write(l, "0")
+    made_again = h.wait_for(CREATED, back_at, back_at + 5)
+    live_again = h.wait_for(STREAMING, made_again or back_at, back_at + 6)
+    phone_at = h.now() + 0.2
+    c3 = client(h, out, "fitorder-role-c3", 7, iphone_args(), start=phone_at)
+    tried_again = h.wait_for(r"^Headless display: .*not followed in place.*next one is made at 589×1189 pt", phone_at, phone_at + 6)
+    c1.join(); c2.join(); c3.join(); h.stop()
+    verdict(gone is not None and len(h.all(OFF_CONSOLE_REMOVED)) == 1, f"only the off-console transition removed the said display: {gone}")
+    verdict(made_again is not None and live_again is not None, f"back on the console, the Desktop resumed on a new display: {made_again}, {live_again}")
+    verdict(tried_again is not None, f"the replacement was not left busy; the phone's resize reached the mode operation again: {tried_again}")
+
+    # The listing withheld for 10 s and then available: below the 15 s timeout the old capture keeps streaming, then
+    # the Desktop restarts once at the listed size; there is no rollback.
+    print("  listing10: the resized display's listing is withheld for 10 s, then arrives before the 15 s timeout", flush=True)
+    h, l, lp = setup("fitorder-listing10")
+    c1 = client(h, out, "fitorder-listing10-c1", 25, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-listing10-c2", 23, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 10.25)
+    avail = h.now(); write(lp, "1")
+    restart = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restart or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); h.at(max(25.0, avail + 5.0)); h.stop()
+    verdict(follow is not None, f"resize followed while listing withheld: {follow}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no restart from the ask during the 10 s wait: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restart is not None and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""), f"the late listing restarts the Desktop at its size: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one restart after the late listing: {h.all(STREAMING, avail - 0.05)}")
+    verdict(not h.all(SCK_ROLLBACK), f"the listing came before the timeout: no rollback: {h.all(SCK_ROLLBACK)}")
+    try:
+        with open(os.path.join(out, "fitorder-listing10-c1.client.log")) as log:
+            seconds_with_frames = [float(t) for t, frames in re.findall(r"^t=\s*([0-9.]+)s frames=\s*(\d+)", log.read(), re.M) if int(frames)]
+    except FileNotFoundError:
+        seconds_with_frames = []
+    verdict(any(9 <= t <= 14 for t in seconds_with_frames),
+            f"the first client still received frames during the delayed listing: {seconds_with_frames}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # The listing is never available: after 15 s the display returns to the working size in place and the old capture
+    # keeps streaming; the display is never removed and nothing restarts.
+    print("  never: the resized display is never listed; after 15 s it returns to the working size in place", flush=True)
+    h, l, lp = setup("fitorder-never")
+    c1 = client(h, out, "fitorder-never-c1", 25, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-never-c2", 21, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    f_at = follow if follow is not None else 11.0
+    rollback = h.wait_for(SCK_ROLLBACK, f_at + 10.0, f_at + 20.0)
+    landed = h.wait_for(r"^Headless display: in place .*; at 589×1189 @2× at \+\d+ ms", rollback or 24.0, h.now() + 3)
+    if landed is not None:
+        write(lp, "1")   # the catalog now sees the restored mode; it needs no restart
+    c1.join(); c2.join(); h.at(max(24.0, (landed or rollback or 24.0) + 2.5)); h.stop()
+    verdict(follow is not None, f"resize followed while listing withheld: {follow}")
+    verdict(landed is not None and rollback is not None and follow is not None and 14.0 <= rollback - follow <= 17.5,
+            f"after 15 s unlisted, the display reads the working size again: rollback {rollback}, landed {landed} (follow {follow})")
+    verdict(len(h.all(SCK_ROLLBACK)) == 1, f"one rollback line: {h.all(SCK_ROLLBACK)}")
+    verdict(not h.all(STREAMING, 7.5, (rollback if rollback is not None else 24.0) + 2.0) and not h.all(DESKTOP_FOLLOW, 7.5),
+            f"the old capture keeps streaming, nothing restarts: streams {h.all(STREAMING, 7.5)}, followers {h.all(DESKTOP_FOLLOW, 7.5)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+
+def run_lockedkeys(out):
+    print("== lockkeys: paired keyboard on a locked screen while the headless live mode differs from the capture", flush=True)
+    d, l = files(out, "lockkeys", STANDIN, "0")
+    lp = os.path.join(out, "lockkeys.listing"); write(lp, "1")
+    remote = os.path.join(out, "lockkeys.remote"); os.makedirs(remote, exist_ok=True); os.chmod(remote, 0o700)
+    h = Host(out, "lockkeys", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_HEADLESS_LISTING": lp,
+                                "SILL_TEST_INPUT_LOG": "1", "SILL_TEST_REMOTE_DIR": remote, "SILL_TEST_REQUIRE_PAIRING": "0"},
+             args=["--pairing"])
+    link = h.wait_for(r"sill://pair", 0.0, 6.0)
+    _, line = h.first(r"sill://pair")
+    m = re.search(r"(sill://pair\S+)", line or "")
+    idp = os.path.join(out, "lockkeys.idP")
+    if link is None or not m:
+        h.stop(); verdict(False, "the pairing host printed no sill://pair link"); return
+    pair = subprocess.run([sys.executable, "-I", CLIENT, h.port, "2", "none", f"--pair-url={m.group(1)}", f"--identity={idp}"],
+                          capture_output=True, text=True, timeout=30, env={**os.environ, **BASE_ENV})
+    open(os.path.join(out, "lockkeys-pair.client.log"), "w").write(pair.stdout + pair.stderr)
+    finish = h.now() + 20.0
+    def secs(): return max(1.0, finish - h.now())
+    def text(s, at): return "--input=" + json.dumps({"text": {"_0": s}}, ensure_ascii=False) + f"@{at}"
+    def key(usage, down, at):
+        return "--input=" + json.dumps({"key": {"hidUsage": usage, "down": down, "modifiers": 0}}) + f"@{at}"
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+    up = vp9(1032, 1376, room=(1032, 1376), factor="more", screen=ipad_screen)
+    s_start = h.now() + 0.2
+    setup = client(h, out, "lockkeys-setup", secs(), ["desktop", "--tls", f"--identity={idp}", "--hello=0.8.0",
+                   "--device=iPad (iPad16,6)", f"--raw9={land}@0.1"], start=s_start)
+    made = h.wait_for(CREATED, s_start, s_start + 8.0)
+    stream = h.wait_for(STREAMING, s_start, s_start + 9.0)
+    verdict(made is not None and stream is not None and "1720×1290" in (h.first(CREATED, s_start)[1] or ""),
+            f"the paired iPad's headless display is made and streaming at its landscape size: {h.first(CREATED, s_start)[1]!r}")
+    lock_at = h.now() + 0.2; h.at(lock_at); write(l, "1")
+    locked1 = h.wait_for(r"^Locked: this Mac's screen is locked", lock_at, lock_at + 5.0)
+    c_start = h.now() + 0.2
+    control = client(h, out, "lockkeys-agreed", 2.0, ["none", "--no-select", "--tls", f"--identity={idp}",
+                      key(0x04, True, 0.3), key(0x04, False, 0.5)], start=c_start)
+    control.join()
+    ctrl_down = h.all(r"^Test input: key \d+ down", c_start, c_start + 2.6)
+    ctrl_up = h.all(r"^Test input: key \d+ up", c_start, c_start + 2.6)
+    verdict(locked1 is not None and bool(ctrl_down) and bool(ctrl_up),
+            f"agreed size, locked, paired: the keyboard goes through LockPolicy (down {ctrl_down}, up {ctrl_up})")
+    unlock_at = h.now() + 0.2; h.at(unlock_at); write(l, "0")
+    unlocked = h.wait_for(r"^Unlocked:", unlock_at, unlock_at + 6.0)
+    write(lp, "0")
+    r_start = h.now() + 0.2
+    resize = client(h, out, "lockkeys-resize", secs(), ["desktop", "--tls", f"--identity={idp}", "--hello=0.8.0",
+                     "--device=iPad (iPad16,6)", f"--raw9={up}@0.1"], start=r_start)
+    follow = h.wait_for(r"^Headless display: .*followed in place in \d+ ms: 1290×1720 pt @2×", r_start, r_start + 7.0)
+    verdict(unlocked is not None and follow is not None,
+            f"unlocked, the iPad turned the display in place while listing was withheld: unlocked {unlocked}, follow {follow}")
+    late_streams = h.all(STREAMING, (stream or 0) + 0.2)
+    verdict(follow is not None and late_streams == [],
+            f"the capture still streams the old geometry while the live display is upright: streams {late_streams}")
+    lock2_at = h.now() + 0.2; h.at(lock2_at); write(l, "1")
+    locked2 = h.wait_for(r"^Locked: this Mac's screen is locked", lock2_at, lock2_at + 5.0)
+    p_start = h.now() + 0.2
+    text_value, password = "sillprobe", "fictive"
+    usages = [4 + ord(ch) - ord("a") for ch in password]
+    pargs = ["none", "--no-select", "--tls", f"--identity={idp}", text(text_value, 0.5),
+             key(0x28, True, 2.0), key(0x28, False, 2.2)]
+    for i, u in enumerate(usages):
+        pargs.append(key(u, True, 3.8 + 0.08 * i)); pargs.append(key(u, False, 3.84 + 0.08 * i))
+    paired = client(h, out, "lockkeys-paired", 5.8, pargs, start=p_start)
+    paired.join()
+    # The injector logs native events, not incoming wire messages. A text message may post
+    # a row per character, and physical key downs can report their corresponding glyph too.
+    t_text, _ = h.first(r'^Test input: typing "s', p_start)
+    probe = ""
+    if t_text is not None:
+        for at, line in h.lines:
+            m = re.match(r"^Test input: typing (.+)$", line)
+            if t_text <= at - h.start < t_text + 0.5 and m:
+                probe += json.loads(m.group(1))
+    def codes(direction, after, before):
+        return [int(m.group(1)) for at, line in h.lines
+                if after <= at - h.start < before
+                and (m := re.match(rf"^Test input: key (\d+) {direction} \(", line))]
+    t_text = t_text if t_text is not None else 1e9
+    key_downs = codes("down", t_text + 0.6, t_text + 2.4)
+    key_ups = codes("up", t_text + 0.6, t_text + 2.6)
+    pw_downs = codes("down", t_text + 2.8, p_start + 6.0)
+    pw_ups = codes("up", t_text + 2.8, p_start + 6.0)
+    expected_pw = [3, 34, 8, 17, 34, 9, 14]  # macOS virtual key codes for the seven HID usages above
+    verdict(locked2 is not None and probe == text_value, f"mismatch, locked: the paired session's text goes ({probe!r})")
+    verdict(key_downs == [36] and key_ups == [36],
+            f"mismatch, locked: the paired session's Return key goes (down {key_downs}, up {key_ups})")
+    verdict(pw_downs == expected_pw and pw_ups == expected_pw,
+            f"mismatch, locked: the fictitious password goes as {len(usages)} HID key down/up pairs ({pw_downs}, {pw_ups})")
+    host_log = "\n".join(l for _, l in h.lines)
+    client_log = open(os.path.join(out, "lockkeys-paired.client.log")).read()
+    verdict(password not in host_log and password not in client_log,
+            "the fictitious password's letters appear nowhere in the emitted host or client logs")
+    setup.join(); resize.join(); h.at(finish + 0.3); h.stop()
+
+
+def run_fitleave(out):
+    print("== fitleave: an unlisted resize's rollback stays owed after the requesting iPad leaves, the phone staying", flush=True)
+    d, l = files(out, "fitleave", STANDIN, "0")
+    lp = os.path.join(out, "fitleave.listing"); write(lp, "1")
+    h = Host(out, "fitleave", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_HEADLESS_LISTING": lp})
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    ipad_land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+    phone_start = h.now() + 0.2
+    phone = client(h, out, "fitleave-phone", 25, ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1"], start=phone_start)
+    made = h.wait_for(CREATED, phone_start, phone_start + 8.0)
+    first_stream = h.wait_for(STREAMING, phone_start, phone_start + 9.0)
+    write(lp, "0")
+    ipad_start = h.now() + 0.2
+    ipad = client(h, out, "fitleave-ipad", 8, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_land}@0.1"], start=ipad_start)
+    follow = h.wait_for(r"^Headless display: .*followed in place in \d+ ms: 1720×1290 pt @2×", ipad_start, ipad_start + 6.0)
+    ipad.join()
+    ipad_left = h.wait_for(r"^Client left", follow or ipad_start, ipad_start + 12.0)
+    rollback = h.wait_for(SCK_ROLLBACK, ipad_start, (follow or ipad_start) + 22.0)
+    landed = h.wait_for(r"^Headless display: in place .*; at 589×1189 @2× at \+\d+ ms", rollback, rollback + 3.0) if rollback is not None else None
+    phone.join(); h.at(h.now() + 0.2); h.stop()
+    verdict(made is not None and first_stream is not None, f"the phone made its Desktop and streamed it: created {made}, streaming {first_stream}")
+    verdict(follow is not None, f"the iPad's resize landed in place while listing was withheld: {follow}")
+    verdict(ipad_left is not None and rollback is not None and rollback > ipad_left,
+            f"the requesting iPad left at {ipad_left}; the rollback still ran after it: {rollback}")
+    verdict(landed is not None, f"the display returned in place to the working phone size: {landed}")
+    verdict(rollback is not None and follow is not None and 14.0 <= rollback - follow <= 17.5,
+            f"one bounded 15 s wait from the unlisted resize: follow {follow}, rollback {rollback}")
+    verdict(len(h.all(SCK_ROLLBACK)) == 1, f"one rollback line: {h.all(SCK_ROLLBACK)}")
+    leaves = h.all(r"^Client left", 0, rollback or 99.0)
+    verdict(len(leaves) == 1, f"the phone stayed while the iPad left: {leaves}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED),
+            f"one display, kept through the resize, departure and rollback: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+    late_streams = h.all(STREAMING, (first_stream or 0) + 0.2)
+    verdict(late_streams == [] and not h.all(DESKTOP_FOLLOW),
+            f"the working capture never restarted after the phone's first stream: streams {late_streams}, followers {h.all(DESKTOP_FOLLOW)}")
+    try:
+        rows = [(float(t), int(n)) for t, n in re.findall(r"^t=\s*([0-9.]+)s frames=\s*(\d+)", open(os.path.join(out, "fitleave-phone.client.log")).read(), re.M)]
+    except FileNotFoundError:
+        rows = []
+    last_live = max([t for t, n in rows if n > 0], default=None)
+    verdict(last_live is not None and ipad_left is not None and last_live >= ipad_left - phone_start - 1.5,
+            f"the phone still received frames after the iPad left: last frames at {last_live} s in, iPad left at {(ipad_left or 0) - phone_start:.1f} s in")
+
+
+def run_rateunlisted(out, *, permission=False):
+    label = "ratepermission" if permission else "rateunlisted"
+    print(f"== {label}: a 60 fps device stays when the 120 fps one leaves while the headless display is unlisted", flush=True)
+    d, l = files(out, label, STANDIN, "0")
+    lp = os.path.join(out, label + ".listing"); write(lp, "1")
+    env = {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_HEADLESS_LISTING": lp,
+           "SILL_TEST_SOFTWARE_ENCODER": "120"}
+    if permission:
+        probe = os.path.join(out, label + ".probe")
+        write(probe, "34 yes")
+        env["SILL_TEST_SCREEN_RECORDING"] = probe
+    h = Host(out, label, env)
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    phone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 60}
+    land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen, fps=120)
+    up = vp9(1032, 1376, room=(1032, 1376), factor="more", screen=ipad_screen, fps=120)
+    phone_vp = vp9(393, 793, room=(393, 793), screen=phone_screen, fps=60)
+    a_start = h.now() + 0.2
+    a = client(h, out, label + "-ipad", 16, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                 f"--raw9={land}@0.1", f"--raw9={up}@10.0"], start=a_start)
+    first = h.wait_for(STREAMING, a_start, a_start + 9.0)
+    rates_before = streaming_fps(h, first or 1e9)
+    verdict(first is not None and rates_before[:1] == [120], f"the iPad's Desktop streams at 120 fps first: {rates_before}")
+    b_start = h.now() + 0.2
+    b = client(h, out, label + "-phone", 45 if permission else 20, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)",
+                 f"--raw9={phone_vp}@0.1"], start=b_start)
+    # The initial capture needs a listed mode. Withhold only the later upright mode.
+    h.at(a_start + 8.0)
+    write(lp, "0")
+    follow = h.wait_for(r"^Headless display: .*followed in place in \d+ ms: 1290×1720 pt @2×", a_start, a_start + 15.0)
+    if permission:
+        # macOS never lists the upright size. It still lists the previous size, so the rollback
+        # lets the geometry wait end without requiring an intervening capture restart.
+        write(lp, "1720x1290")
+    a.join()
+    leaves = h.all(r"^Client left", follow or a_start, 1e9)
+    a_left = leaves[0] if leaves else None
+    if permission:
+        rollback = h.wait_for(SCK_ROLLBACK, a_left or a_start, (follow or a_start) + 22)
+        back = h.wait_for(r"^Headless display: in place .*; at 1720×1290 @2× at \+\d+ ms", rollback, rollback + 3) if rollback is not None else None
+        answer = h.wait_for(r"^TEST ONLY: Screen Recording probe answered yes", a_start, a_start + 40)
+        verdict(back is not None and a_left is not None and a_left < back and answer is not None and back < answer,
+                f"rollback ends the size wait after departure and before permission answers: {a_left}, {back}, {answer}")
+        restore_at = answer if answer is not None else h.now()
+    else:
+        h.at((a_left or h.now()) + 2.5)
+        restore_at = h.now()
+        write(lp, "1")
+    restarted = h.wait_for(STREAMING, restore_at, restore_at + 7.0)
+    b.join(); h.at(h.now() + 0.2); h.stop()
+    verdict(follow is not None, f"the iPad turned the display in place while unlisted: {follow}")
+    verdict(a_left is not None and follow is not None and a_left > follow,
+            f"the 120 fps iPad left after the unlisted resize landed: follow {follow}, left {a_left}")
+    during = h.all(STREAMING, (follow or 1e9) + 0.05, restore_at)
+    verdict(during == [], f"while unlisted, the 120 to 60 fps change did not tear the working capture: streams {during}")
+    verdict(restarted is not None and len(h.all(STREAMING, restore_at)) == 1,
+            f"both waits cleared: one restart applies the change: {h.all(STREAMING, restore_at)}")
+    after_rates = streaming_fps(h, restore_at)
+    verdict(after_rates == [60], f"the Desktop restarted once at the remaining phone's 60 fps: {after_rates}")
+
+
 def run_nosize(out):
     print("== nosize: a screenless Mac; a client that sends no viewport", flush=True)
     d, l = files(out, "nosize", STANDIN, "0")
@@ -756,7 +1337,9 @@ def main():
                       ("waiting", run_waiting), ("sleep", run_sleep), ("goneasleep", run_goneasleep), ("dropoff", run_dropoff),
                       ("after", run_after), ("nodevice", run_nodevice), ("lidclose", run_lidclose), ("tapwake", run_tapwake),
                       ("ownlid", run_ownlid), ("ownlidawake", run_ownlidawake),
-                      ("size", run_size), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
+                      ("size", run_size), ("fit", run_fit), ("fitretry", run_fit_retry), ("fitorder", run_fitorder), ("lockkeys", run_lockedkeys), ("fitleave", run_fitleave), ("rateunlisted", run_rateunlisted),
+                      ("ratepermission", lambda out: run_rateunlisted(out, permission=True)),
+                      ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
                       ("raise", run_raise), ("raiseno", run_raiseno), ("guard", run_guard), ("guardok", run_guardok),
                       ("guardkill", run_guardkill), ("hang", run_hang),
                       ("offconsole", run_offconsole), ("kept", run_kept), ("switchoff", run_switchoff),

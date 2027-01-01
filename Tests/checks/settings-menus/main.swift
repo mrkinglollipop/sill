@@ -43,14 +43,14 @@ for row in settings {
 check("the first screen's settings: Quality, Resolution and Frame Rate (one card) and Full Screen, nothing else",
       M.firstScreenRows.filter { $0.kind == .setting } == [.stream, .fullScreen])
 check("the first screen: the callouts, the card, Full Screen, Favorites, the menus, the version", M.firstScreenRows == [.notices, .stream, .fullScreen, .favorites, .menus, .version])
-check("fifty-seven settings in all: the fifty-one, the Keys group in three, Key Row, Autocorrect and Suggestions, the default computer and the Tip Jar", settings.count == 57)
+check("fifty-eight settings in all, including Default Computer and Desktop Size", settings.count == 58)
 check("no page lists what the screens place themselves (the menus, the version, This iPad, the problem, the line while loading)",
       Page.allCases.allSatisfy { p in !M.rows(p).contains { [.favorites, .menus, .version, .deviceHeading, .problem, .macStatus, .notices].contains($0) } })
 check("page(of:) agrees", settings.allSatisfy { r in M.page(of: r).map { M.rows($0).contains(r) } ?? M.firstScreenRows.contains(r) })
 
 // Which page each is on, as the brief groups them (a row it did not name: where its subject is).
 let expected: [Page: [Row]] = [
-    .picture: [.virtualDisplay, .virtualDesktop, .hdr, .prioritizeSpeed, .appliesNote, .startOnVirtual, .bringWindows, .smoothing,
+    .picture: [.virtualDisplay, .virtualDesktop, .hdr, .prioritizeSpeed, .appliesNote, .startOnVirtual, .bringWindows, .desktopSize, .smoothing,
                .evenMotion, .largerPicture, .startInFullScreen, .shake, .pictureInPicture, .statsForNerds],
     .sound: [.sendAudio, .camera, .microphone],
     .touch: [.touchMode, .trackpadSpeed, .holdThenDrag, .reverseScrolling, .followPointer, .gestures, .pinch],
@@ -137,7 +137,7 @@ check("in the order its name says them", M.rows(.sound) == [.sendAudio, .camera,
 var all = M.Here()
 all.setup = true
 all.macSettings = true; all.virtualDesktop = true; all.hdr = true; all.directWireless = true; all.awayFromHome = true; all.macHasSound = true
-all.microphone = true; all.iPad = true; all.pencilRowsUnder = true; all.pictureInPicture = true; all.largerPicture = true
+all.microphone = true; all.iPad = true; all.desktopSize = true; all.pencilRowsUnder = true; all.pictureInPicture = true; all.largerPicture = true
 all.hideThumbnails = true; all.arrowKeys = true; all.macKeyCommands = true; all.touchMode = true; all.clipboard = true
 all.sendFiles = true; all.getFiles = true; all.syncFolder = true; all.camera = true; all.unlock = true; all.liveActivities = true; all.fullScreen = true
 all.appIcon = true; all.duo = true; all.laptopKeyboard = true; all.aroundCamera = true; all.fastScreen = true; all.language = true; all.tips = true
@@ -186,7 +186,7 @@ check("and with Full Screen", M.firstScreen(olderFull).mac == [.macStatus, .full
 let picture = M.content(.picture, all)
 check("Picture and Display: a refused change's callout over the Mac's rows, then This iPad over this device's",
       picture.mac == [.problem, .virtualDisplay, .virtualDesktop, .hdr, .prioritizeSpeed, .appliesNote, .startOnVirtual, .bringWindows]
-      && picture.device == [.deviceHeading, .smoothing, .evenMotion, .largerPicture, .startInFullScreen, .shake, .pictureInPicture, .statsForNerds])
+      && picture.device == [.deviceHeading, .desktopSize, .smoothing, .evenMotion, .largerPicture, .startInFullScreen, .shake, .pictureInPicture, .statsForNerds])
 check("Stats for Nerds this device's, under This iPad on its page", !Row.statsForNerds.macs
       && M.content(.picture, all).device.last == .statsForNerds && M.content(.picture, all).device.first == .deviceHeading)
 check("Picture and Display loading: the line, then This iPad's rows", M.content(.picture, older).mac == [.macStatus]
@@ -259,7 +259,7 @@ for p in Page.allCases {
 // MARK: - The summaries
 
 check("Picture and Display, everything", M.summary(.picture, all, device: "iPad")
-      == "Virtual Display, Virtual Desktop, encoding speed, smoothing, Even Motion, Larger Picture, full screen, Picture in Picture, Stats for Nerds")
+      == "Virtual Display, Virtual Desktop, encoding speed, Desktop Size, smoothing, Even Motion, Larger Picture, full screen, Picture in Picture, Stats for Nerds")
 check("Picture and Display on an iPad with an older Mac", M.summary(.picture, { var h = older; h.largerPicture = false; h.pictureInPicture = false; return h }(), device: "iPad")
       == "Smoothing, full screen, Stats for Nerds")
 check("Sound, Camera and Microphone", M.summary(.sound, all, device: "iPad") == "Send Audio, Mute, the camera and microphone")
