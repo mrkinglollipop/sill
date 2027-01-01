@@ -102,7 +102,7 @@ checks = [
 shortcut = method(coordinator, "func handlePick(").split("encoder.requestKeyframe()")[0].rsplit("if source == .desktop", 1)[-1]
 checks += [
     ("A same-Desktop permission replay only reuses a capture that still runs",
-     "capture.filterStream != nil" in shortcut and "!encoder.isDead" in shortcut),
+     "capture.filterStream != nil" in shortcut and "syntheticCapture.isRunning" in shortcut and "!encoder.isDead" in shortcut),
     ("A full picture does not count as the start reply or hide a later running failure",
      "owned[i].answeredStart = true" not in frame_ledger
      and "runningFailure" in answered

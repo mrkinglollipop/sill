@@ -4850,7 +4850,8 @@ package final class StreamCoordinator {
         // That changes its size owner, not what is captured. The follower will restart if its display
         // or size actually changes; until then give the requesting device the current picture.
         if source == .desktop, active == .desktop, let encoder, !encoder.isDead,
-           capture.filterStream != nil, captureRestart.phase == .idle,
+           synthetic ? syntheticCapture.isRunning : capture.filterStream != nil,
+           captureRestart.phase == .idle,
            desktopLife.role == .headless || headlessMaking || headlessRetryTask != nil,
            displayWatch.real == 0, !placeholderStreams, !releasingHeadless,
            !lockReading.locked || (lockReading == .screenLocked && lockAllowed.display && desktopOnItsStop) {
