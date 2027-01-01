@@ -548,6 +548,11 @@ package final class StreamCoordinator {
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
     private var desktopStreamDisplay: UInt32?
+    /// The curtain window numbers the running Desktop capture filter was built for: the Desktop's filter
+    /// is rebuilt when the privacy curtain's windows change.
+    private var desktopFilterCurtain: Set<CGWindowID> = []
+    private var updatingDesktopFilter = false
+    private var desktopFilterUpdateAgain = false
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -1214,6 +1219,8 @@ package final class StreamCoordinator {
         SessionLock.shared.onUnlocking = { [weak self] in Task { @MainActor in self?.darken.unlockingChanged() } }
         // And each settled unlock, at the Mac or from a device, told to the lock (Not if you unlocked it here meanwhile).
         darken.onUnlockedHere = { [weak self] here in self?.privacy.unlocked(here: here) }
+        // The privacy curtain's black windows came or went: the Desktop filter follows them.
+        darken.onCurtainWindowsChanged = { [weak self] in self?.curtainWindowsChanged() }
         // The Unlock a device offers, once a witness says the lock is one (LockPolicy.lockSeen), or no longer.
         SessionLock.shared.onLockSeen = { [weak self] in Task { @MainActor in self?.lockSeenChanged() } }
         SessionLock.shared.start(testHost: server.isTestHost)
@@ -4556,6 +4563,10 @@ package final class StreamCoordinator {
             if pendingStageCaptureRefresh != nil {
                 Task { @MainActor in await self.refreshStageCaptureIfNeeded() }
             }
+            // The privacy curtain changed while this switch was under way: the Desktop filter follows it now.
+            if active == .desktop, !placeholderStreams, darken.curtainWindowNumbers != desktopFilterCurtain {
+                Task { @MainActor [weak self] in await self?.updateDesktopFilterForCurtain() }
+            }
             // The Virtual Desktop: shown now or no longer (its grace starts), looked at once this switch is over; and HDR,
             // where a device came or went meanwhile.
             Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR() }
@@ -5231,38 +5242,59 @@ package final class StreamCoordinator {
         return why
     }
 
-    /// The Desktop's capture as the catalog's newest look has it: its display's filter, with Sill's
-    /// own windows left out, the display's scale and the size. The display is read after this
-    /// function's own await, so a look that landed meanwhile is the one used: on 2026-10-28 the filter
-    /// was built on a display read before an await, which the look that landed during it had replaced
-    /// (CatalogLook). Nil when the catalog has no display, or the host is quitting.
-    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
-        // Locked, or another user on the screen, the Desktop is the main display (DesktopDisplays): its lock
-        // screen, whatever stop a device chose, which comes back after the unlock. Read now, ahead of the
-        // lock's own change (`lockChanged`), so no other display's lock screen is ever built on.
-        catalog.mainOnly = lockReading.locked
-        guard let d = catalog.display else { return nil }
-        // Sill's own windows (Settings, the log, the pairing window with its code) show in the
-        // Desktop picture. The privacy curtain's black windows stay out, or a darkened Mac would
-        // show the device only black; if any of them cannot be resolved, fall back to leaving
-        // Sill's whole app out for this stream. Fixed here at pipeline start: a running SCStream
-        // is never reconfigured.
-        let curtainNumbers = darken.curtainWindowNumbers
-        let curtain = curtainNumbers.isEmpty ? [] : await catalog.ownWindows(curtainNumbers)
-        guard !shuttingDown, catalog.display != nil else { return nil }
-        let found = Set(curtain.map { CGWindowID($0.windowID) })
-        let displayFilter: SCContentFilter
-        switch OwnApp.desktopFilter(curtain: curtainNumbers, found: found) {
-        case .allWindows(let except):
-            displayFilter = SCContentFilter(display: d, excludingWindows: curtain.filter { except.contains(CGWindowID($0.windowID)) })
-        case .excludingOwnApp:
-            var own = catalog.ownApplication
-            if own == nil { own = await catalog.resolveOwnApplication() }
+    /// The Desktop picture's filter for the catalog's current display, after all its awaits: Sill's
+    /// own windows show, and only the privacy curtain's black windows are left out. If the curtain is
+    /// up and any of its windows cannot be resolved, Sill's whole app is left out instead (keeping the
+    /// Get Files Open panel), and if even that cannot be resolved the look retries and finally returns
+    /// nil so no capture starts with a raised curtain still showing. The display and lock state are
+    /// read again after every await, and the curtain's window numbers are checked before returning:
+    /// a change during the look starts it over.
+    private func desktopFilterNow() async -> (filter: SCContentFilter, display: SCDisplay, curtain: Set<CGWindowID>)? {
+        for attempt in 0..<4 {
+            // Locked, or another user on the screen, the Desktop is the main display (DesktopDisplays): its lock
+            // screen, whatever stop a device chose, which comes back after the unlock. Read after every await so
+            // no other display's lock screen is ever built on.
+            catalog.mainOnly = lockReading.locked
+            guard let d = catalog.display else { return nil }
+            let displayID = d.displayID, locked = lockReading.locked
+            let before = darken.curtainWindowNumbers
+            let curtain = before.isEmpty ? [] : await catalog.ownWindows(before)
             guard !shuttingDown else { return nil }
-            displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: []) }
-                ?? SCContentFilter(display: d, excludingWindows: [])
-            print("Desktop: Sill's privacy curtain windows could not all be resolved; leaving Sill's windows out of this Desktop picture.")
+            catalog.mainOnly = lockReading.locked
+            guard let current = catalog.display, current.displayID == displayID, lockReading.locked == locked else { continue }
+            if darken.curtainWindowNumbers != before { continue }
+            let found = Set(curtain.map { CGWindowID($0.windowID) })
+            switch OwnApp.desktopFilter(curtain: before, found: found) {
+            case .allWindows(let except):
+                return (SCContentFilter(display: current, excludingWindows: curtain.filter { except.contains(CGWindowID($0.windowID)) }), current, before)
+            case .excludingOwnApp:
+                var own = catalog.ownApplication
+                if own == nil { own = await catalog.resolveOwnApplication() }
+                guard !shuttingDown else { return nil }
+                catalog.mainOnly = lockReading.locked
+                guard let after = catalog.display, after.displayID == displayID, lockReading.locked == locked else { continue }
+                if darken.curtainWindowNumbers != before { continue }
+                guard let own else {
+                    if attempt < 3 { try? await Task.sleep(for: .milliseconds(100)); continue }
+                    print("Desktop: Sill's privacy curtain windows could not be resolved; not starting the Desktop while the screen is dark.")
+                    return nil
+                }
+                let panel = pickShow?.window.map { [$0] } ?? []   // the Get Files Open panel stays visible
+                return (SCContentFilter(display: after, excludingApplications: [own], exceptingWindows: panel), after, before)
+            }
         }
+        print("Desktop: could not build a Desktop filter for the privacy curtain's windows.")
+        return nil
+    }
+
+    /// The Desktop's capture as the catalog's newest look has it: its display's filter, the display's
+    /// scale and the size. Nil when the catalog has no display, the host is quitting, or a raised
+    /// privacy curtain could not be kept out of the picture.
+    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
+        guard let built = await desktopFilterNow(), !shuttingDown else { return nil }
+        let displayFilter = built.filter
+        let d = built.display
+        desktopFilterCurtain = built.curtain
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)
@@ -5271,6 +5303,47 @@ package final class StreamCoordinator {
         desktopStreamPoints = CGSize(width: d.width, height: d.height)
         pickPanelFollows()
         return (displayFilter, d.displayID, scale, evenPixels(CGFloat(d.width) * pixelScale), evenPixels(CGFloat(d.height) * pixelScale))
+    }
+
+    /// The privacy curtain's black windows came or went: rebuild the Desktop's filter. A running
+    /// stream's filter is changed in place; if macOS refuses, the Desktop stream is restarted.
+    private func curtainWindowsChanged() {
+        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams else { return }
+        Task { @MainActor [weak self] in await self?.updateDesktopFilterForCurtain() }
+    }
+
+    private func updateDesktopFilterForCurtain() async {
+        guard !updatingDesktopFilter else { desktopFilterUpdateAgain = true; return }
+        updatingDesktopFilter = true
+        defer {
+            updatingDesktopFilter = false
+            if desktopFilterUpdateAgain {
+                desktopFilterUpdateAgain = false
+                Task { @MainActor [weak self] in await self?.updateDesktopFilterForCurtain() }
+            }
+        }
+        var tries = 0
+        while !shuttingDown, active == .desktop, !switching, !placeholderStreams, tries < 8 {
+            tries += 1
+            if darken.curtainWindowNumbers == desktopFilterCurtain { return }
+            guard let built = await desktopFilterNow() else {
+                try? await Task.sleep(for: .milliseconds(150))
+                continue
+            }
+            guard !shuttingDown, active == .desktop, !switching, catalog.display?.displayID == built.display.displayID else { continue }
+            if darken.curtainWindowNumbers != built.curtain { continue }
+            if await capture.updateFilter(built.filter) {
+                desktopFilterCurtain = built.curtain
+                if darken.curtainWindowNumbers == desktopFilterCurtain { return }
+                continue
+            }
+            print("Desktop: could not update the capture filter for the privacy curtain; restarting the Desktop stream.")
+            await select(.desktop, why: .other(caller: "privacy curtain"))
+            return
+        }
+        if darken.curtainWindowNumbers != desktopFilterCurtain, !shuttingDown, active == .desktop, !switching, !placeholderStreams {
+            desktopFilterUpdateAgain = true
+        }
     }
 
     /// The Desktop's one more try, after a start that failed: from a new look at the displays (the

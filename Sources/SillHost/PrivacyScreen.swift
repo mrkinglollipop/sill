@@ -123,6 +123,16 @@ final class PrivacyScreen {
     /// The black curtain windows up now, by window number: the Desktop picture leaves them out while showing Sill's
     /// own windows.
     var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }
+    /// Fires on the main actor when the curtain windows' numbers change: the coordinator rebuilds the Desktop filter.
+    var onCurtainWindowsChanged: (@MainActor () -> Void)?
+    private var lastCurtainWindows: Set<CGWindowID> = []
+
+    private func noteCurtainWindows() {
+        let now = curtain.windowNumbers
+        guard now != lastCurtainWindows else { return }
+        lastCurtainWindows = now
+        onCurtainWindowsChanged?()
+    }
     /// When macOS last reported a display change while darkening is on (Sill.app's DisplayChanges; a test host's
     /// `displays N`): the hold for Sill's own display lasts until the displays have been still `DarkenPolicy.displaysSettle`.
     private var lastDisplayChange: Double?
@@ -262,7 +272,9 @@ final class PrivacyScreen {
         lastDisplayChange = now()
         let ids = screenIDs()
         if state.up { curtain.resync(ids) }
+        noteCurtainWindows()
         run(state.screens(ids.count, at: now()))
+        noteCurtainWindows()
         guard state.pointerHidden else { return }
         settling?.cancel()
         settling = Task { @MainActor [weak self] in
@@ -359,6 +371,7 @@ final class PrivacyScreen {
             }
         }
         status.update { $0.privacyDark = state.up }
+        noteCurtainWindows()
         followPending()
         followDark()
         followLook()

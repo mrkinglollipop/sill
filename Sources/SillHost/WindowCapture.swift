@@ -135,6 +135,19 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// What `commit` says of the start before it.
     private var startedLine = ""
 
+    /// Changes the running stream's content filter in place (`updateContentFilter`, never
+    /// `updateConfiguration`): false when no stream runs or macOS refuses the change.
+    func updateFilter(_ filter: SCContentFilter) async -> Bool {
+        guard let stream = streamLock.withLock({ streams.current }) else { return false }
+        do {
+            try await stream.updateContentFilter(filter)
+            return true
+        } catch {
+            print("Capture: the content filter update failed: \(error)")
+            return false
+        }
+    }
+
     private static func succeeded(_ result: Result<Void, Error>) -> Bool {
         if case .success = result { return true }
         return false

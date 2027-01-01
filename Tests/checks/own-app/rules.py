@@ -39,13 +39,41 @@ rule("!$0.isTerminated && $0.processIdentifier != getpid()" in last and last.cou
 catalog = part(host["WindowCatalog.swift"], "private func installedAppsFound(", "\n    }\n")
 rule(catalog.index("let found = all.filter { !SillItself.isIt($0.bundleID) }") < catalog.index("let apps = found.map"), "the Apps list a device gets leaves Sill out")
 
-capture = switch[switch.index("private func desktopCapture()"):]
-rule("let curtainNumbers = darken.curtainWindowNumbers" in capture and "OwnApp.desktopFilter(curtain: curtainNumbers" in capture
-     and "SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: [])" in capture
-     and "excludingApplications: [own], exceptingWindows: panel" not in capture,
-     "the Desktop picture shows Sill's own windows and leaves out only the resolved privacy curtain (falling back to the whole app)")
-rule("var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }" in host["PrivacyScreen.swift"]
+capture = part(switch, "private func desktopFilterNow()", "\n    }\n")
+rule("OwnApp.desktopFilter(curtain: before, found: found)" in capture
+     and "SCContentFilter(display: after, excludingApplications: [own], exceptingWindows: panel)" in capture
+     and "exceptingWindows: []" not in capture,
+     "the Desktop picture shows Sill's own windows, leaves out the resolved privacy curtain, and keeps the Get Files panel in the fallback")
+rule("guard let current = catalog.display, current.displayID == displayID, lockReading.locked == locked else { continue }" in capture
+     and capture.count("catalog.mainOnly = lockReading.locked") >= 3,
+     "the Desktop filter reads display and lock state again after every await")
+rule("guard let own else" in capture and "return nil" in capture[capture.index("guard let own else"):capture.index("guard let own else") + 500],
+     "a raised curtain that cannot be resolved never captures the Desktop without excluding it")
+rule("let displayFilter = built.filter" in switch and "desktopFilterCurtain = built.curtain" in switch,
+     "the Desktop stream records the curtain window numbers its filter was built for")
+update = switch[switch.index("private func updateDesktopFilterForCurtain()"):]
+rule("await capture.updateFilter(built.filter)" in update and "desktopFilterCurtain = built.curtain" in update
+     and "await select(.desktop" in update,
+     "a curtain change rebuilds the running Desktop filter, falling back to a Desktop restart")
+rule("darken.onCurtainWindowsChanged = {" in switch and "updateDesktopFilterForCurtain()" in switch,
+     "the coordinator hears when the curtain's window numbers change and updates the filter")
+rule("darken.curtainWindowNumbers != desktopFilterCurtain" in switch[:switch.index("testPicture.stop(givesBack: false)")],
+     "a curtain change during a start is applied once the start settles")
+rule("func updateFilter(_ filter: SCContentFilter) async -> Bool" in host["WindowCapture.swift"]
+     and "stream.updateContentFilter(filter)" in host["WindowCapture.swift"],
+     "WindowCapture changes a running stream's filter in place without updateConfiguration")
+privacy = host["PrivacyScreen.swift"]
+rule("var onCurtainWindowsChanged: (@MainActor () -> Void)?" in privacy and "onCurtainWindowsChanged?()" in privacy
+     and privacy.count("noteCurtainWindows()") >= 3,
+     "PrivacyScreen calls back when the curtain windows' numbers change")
+rule("var curtainWindowNumbers: Set<CGWindowID> { curtain.windowNumbers }" in privacy
      and "var windowNumbers: Set<CGWindowID>" in host["PrivacyCurtain.swift"], "the privacy curtain reports its black windows' numbers")
+devices = read("Sources/SillMenuBar/DevicesPane.swift")
+rule("Devices streaming this Mac show the window too." in devices and "never show the window" not in devices,
+     "Settings no longer promises that streaming devices never show the pairing window")
+strings = open(os.path.join(root, "Packaging/Localizable.xcstrings"), encoding="utf-8").read()
+rule("Devices streaming this Mac show the window too." in strings and "Devices streaming this Mac never show the window." not in strings,
+     "the pairing window footer's translations match")
 
 panels = part(read("Sources/SillMenuBar/FilePanels.swift"), "private static func activateSill()", "\n    }\n")
 rule("AXUIElementCreateApplication(getpid())" in panels and not re.search(r"async|Dispatch|Task|detach", panels), "Sill.app's one call to itself stays on the main thread")

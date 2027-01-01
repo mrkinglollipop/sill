@@ -4,6 +4,6 @@
 
 **Compiles:** `Sources/StreamProtocol/SillItself.swift`, `Sources/SillHost/OwnApp.swift` (`module.txt`, `-package-name sill`)
 
-The Desktop picture's window filter (`OwnApp.desktopFilter`) also: Sill's own windows show, the privacy curtain's black windows are left out, and an unresolved curtain falls back to leaving Sill's whole app out. `rules.py` holds `desktopCapture` to that path and checks the curtain reports its window numbers.
+The Desktop picture's window filter (`OwnApp.desktopFilter`) also: Sill's own windows show, the privacy curtain's black windows are left out, and an unresolved curtain falls back to leaving Sill's whole app out (keeping the Get Files Open panel). `rules.py` holds `desktopFilterNow`/`desktopCapture` to that path, checks display and lock state are read again after every await, checks the filter is rebuilt in place when the curtain's window numbers change (including during a start, and never capturing a raised curtain that could not be resolved), and checks the curtain reports its window numbers and Settings' pairing-window wording matches.
 
 A new file that needs an app's element takes it from `AppElement.of`; `rules.py` fails otherwise.
