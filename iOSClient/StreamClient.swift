@@ -340,6 +340,7 @@ final class StreamClient: ObservableObject {
             if active != oldValue {
                 DeviceIdleTimer.shared.update()          // auto-lock (PR #230)
                 PictureInPictureHub.shared.update()      // Picture in Picture's offer (#291)
+                if active != .none { considerKeyframeAsk() }   // a recovery opened before the source was active is owed now
             }
         }
     }

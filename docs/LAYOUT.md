@@ -549,7 +549,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `TextPlacePolicy.swift` (pure: the kind of place, `TextFocus.place`, by the app and the element, a person's own two lists, and
   `CaretCheck`, whether a device's correction or a word picked there still has its letters before the cursor, and whether what is
   selected behind it is the field's own completion; the same check),
-  `TextFocusTestHook` (TEST ONLY: a synthetic host's made-up text fields, `SILL_TEST_TEXT_FOCUS`), `StreamServer`
+  `TextFocusTestHook` (TEST ONLY: a synthetic host's made-up text fields, `SILL_TEST_TEXT_FOCUS`),
+  `ListenerInterfaces` (home Ethernet preference, Direct Wireless override and both listeners' test loopback
+  binding, checked by `Tests/checks/home-txt`), `StreamServer`
   (Network.framework + Bonjour `_sill._tcp`, both
   directions, keepalive, ping echo, client-stats print; in Sill.app a failed home listener built again
   after ListenerRetry's wait and at a wake, issue #318, `scheduleRetry`, `retryFailedListenerNow`, by the
@@ -2548,6 +2550,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   frame, at its notifications and when the window becomes active, and says so,
   `onNeedsKeyframe`, then `onPictureBack`, both, back first, for a keyframe the
   flush throws away; DEBUG `-SillLayerFail` and `-SillKeyframeLost`),
+  `HEVCDecoderReadiness` (in KeyframeRecovery.swift, the usable format and
+  whether a keyframe is required, tested by `Tests/checks/keyframe-recovery`),
   `KeyframeRecovery` (when the device asks the Mac for a keyframe, kind 44,
   after its picture was interrupted: one ask per interruption while its keyframe
   is due, again when none came within `answerWait`, max(4 s, 4 round trips);
