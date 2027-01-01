@@ -2944,7 +2944,9 @@ package final class StreamCoordinator {
     /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
     /// preference, is ever changed. Nothing steps while a home device shares the stream.
     private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
-        guard awayRunning, awayWanted, active != .none, let encoder, !encoder.isDead, !placeholderStreams, !switching,
+        guard let encoder else { return }
+        let captured = encoder.takeCapturedForLink()
+        guard awayRunning, awayWanted, active != .none, !encoder.isDead, !placeholderStreams, !switching,
               !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
               !status.snapshot.devices.contains(where: \.recording) else { return }
         if !awayAverageRefused, let error = encoder.averageError {
@@ -2957,7 +2959,9 @@ package final class StreamCoordinator {
         let viewers = reads.compactMap { connection, read, keyframe -> (ObjectIdentifier, AutoBitrate.Second, Int)? in
             let id = ObjectIdentifier(connection)
             guard routes[id]?.isAway == true, !unwatched.contains(id) else { return nil }
-            return (id, read, keyframe)
+            var sample = read
+            sample.capturedFrames = captured
+            return (id, sample, keyframe)
         }
         guard let (who, sample, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
         let top = ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
@@ -5550,7 +5554,7 @@ package final class StreamCoordinator {
         if picture == .display, filter == nil { try await scriptedTestStart() }
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
-            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts, repaint: false) }
             stillCapture.start(width: width, height: height)
         } else if let filter {
             capture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }

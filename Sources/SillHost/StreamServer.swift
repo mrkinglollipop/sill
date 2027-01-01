@@ -149,6 +149,7 @@ final class StreamServer {
         var sentThisSecond = 0
         var withheldThisSecond = 0
         var takenThisSecond = 0
+        var videoTakenThisSecond = 0
         var judge = LinkJudge()
         /// The same two of the second the sweep closed last, for Stats for Nerds (`sendMacStats`).
         var lastSecond = (sent: 0, withheld: 0)
@@ -1870,6 +1871,8 @@ final class StreamServer {
             client.sentThisSecond = 0
             client.withheldThisSecond = 0
             client.takenThisSecond = 0
+            let videoTaken = client.videoTakenThisSecond
+            client.videoTakenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
             guard !client.evicted else { continue }
             if client.route.isAway, client.takes.takesPicture, !client.imageBusy, test.owner == nil {
@@ -1880,7 +1883,7 @@ final class StreamServer {
                 // A relay can ACK for the device. Its TCP reading cannot tell us what that device carries.
                 let carried = client.route.origin == .relay ? nil : client.remoteQueue.carriedBits.map { $0 / 1000 }
                 let sample = AutoBitrate.Second(link: second, ageMs: usual, carriedKbps: carried, cameKbps: nil,
-                                                queued: remoteWaiting(client, reached: ack), crossed: crossed)
+                                                queued: remoteWaiting(client, reached: ack), crossed: crossed, videoBytes: videoTaken)
                 awaySeconds.append((client.connection, sample, client.lastRemoteKeyframe.bytes))
             }
             // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
@@ -3176,7 +3179,7 @@ final class StreamServer {
                 loseRemoteFrame(client)
                 return false
             }
-            send(ps, to: client)
+            send(ps, to: client, isVideo: true)
             client.needsKeyframe = false
             client.awaitingFirstKeyframe = false
             client.keyframeWanted = false
@@ -3500,7 +3503,7 @@ final class StreamServer {
     /// keyframes it is taking); nothing to one that was dropped (`evicts`). Who is dropped is decided
     /// before a frame is paced (`broadcast`) and at the sweep, never here.
     private func send(_ data: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false,
-                      now: TimeInterval = Date().timeIntervalSince1970) {
+                      isVideo: Bool = false, now: TimeInterval = Date().timeIntervalSince1970) {
         guard !client.evicted else { return }
         let remote = client.route.isRemote
         client.inflight += 1
@@ -3533,6 +3536,7 @@ final class StreamServer {
             if error == nil { client.lastProgressAt = Date().timeIntervalSince1970 } else { client.sendFailed = true }
             client.pendingBytes -= data.count
             client.takenThisSecond += data.count
+            if (isFrame || isVideo), error == nil { client.videoTakenThisSecond += data.count }
             if client.fileSlot != nil { self?.pumpFileSlot(client) }
             if remote {
                 if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {

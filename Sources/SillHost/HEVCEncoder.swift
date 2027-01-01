@@ -116,6 +116,7 @@ final class HEVCEncoder {
     /// so a client that connects while the window is static would otherwise never get a keyframe.
     private var lastFrame: CVPixelBuffer?
     private var lastFrameAt: CFTimeInterval = 0
+    private var capturedForLink = 0    // under lock; real repaints, even when a queue holds them
     /// The newest picture given to it: what the Connection Test gives back at its end (ConnectionTestPicture). Any thread.
     var lastPicture: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return lastFrame }
     /// The watchdog gave up on this session (not `abandon`): its deinit says whether the frame came back.
@@ -412,11 +413,12 @@ final class HEVCEncoder {
     private var linkRetryArmed = false    // under lock
 
     /// Capture queue. Returns at once.
-    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
+    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, repaint: Bool = true) {
         let resting = rests?() == true
         let blocked = !resting && linkHasRoom?(true) == false
         lock.lock()
         let now = CACurrentMediaTime()
+        if repaint { capturedForLink += 1 }
         // A session's first frame always goes in: it brings the parameter sets.
         if (resting || blocked), !mailbox.dead, lastFrame != nil {
             lastFrame = pixelBuffer
@@ -432,6 +434,16 @@ final class HEVCEncoder {
         let admission = admitLocked(Frame(buffer: pixelBuffer, pts: pts), now: now)
         lock.unlock()
         count(admission)
+    }
+
+    /// The link sweep takes this once for all viewers. A still picture's re-encode does not
+    /// use `encode` and cannot make a quiet stream look like motion.
+    func takeCapturedForLink() -> Int {
+        lock.withLock {
+            let captured = capturedForLink
+            capturedForLink = 0
+            return captured
+        }
     }
 
     /// Keep only the last capture while the away link cannot yet take another delta. This
