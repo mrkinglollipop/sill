@@ -8999,10 +8999,23 @@ package final class StreamCoordinator {
 
     private func headlessPump() {
         guard headlessFitTask == nil, headlessFitCanRun else { return }
-        if let actual = headlessReading()?.size { headlessFit?.saw(actual) }
-        guard let wanted = headlessTarget(for: headlessDevice), headlessFit?.needs(wanted) == true else { return }
+        let wanted = headlessTarget(for: headlessDevice)
+        // A mode already reached before a lock/source switch still needs its catalog check;
+        // don't mistake that readback for a manual mode and suppress the pending fit.
+        let pending = wanted.flatMap { headlessFit?.needs($0) == true ? $0.size : nil }
+        if let actual = headlessReading()?.size, actual != pending { headlessFit?.saw(actual) }
+        guard let wanted, headlessFit?.needs(wanted) == true else { return }
         headlessFitTask = Task { @MainActor in
-            defer { self.headlessFitTask = nil }
+            defer {
+                self.headlessFitTask = nil
+                if self.headlessFitCanRun {
+                    // A viewport or Frame Rate change held during the fit still uses the ordinary rate path.
+                    Task { @MainActor in
+                        guard self.headlessFitCanRun, self.headlessFitTask == nil else { return }
+                        await self.applyViewportToActiveWindow(retryStage: false)
+                    }
+                }
+            }
             await self.runHeadlessFit()
         }
     }
@@ -9021,13 +9034,11 @@ package final class StreamCoordinator {
             }
             let epoch = headlessFitEpoch
             let name = deviceName(id: id), why = headlessCause
-            var manual = false
             if before.size != wanted.size {
                 let outcome = await applyHeadlessMode(wanted.size, from: before.size, hz: before.hz)
                 guard epoch == headlessFitEpoch else { continue }
                 guard let outcome else { return }
                 if case .remove(let failure) = outcome {
-                    if case .elsewhere(let size) = failure, size?.scale == 2 { manual = true }
                     print("Headless display: \(name)'s desktop not followed in place: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display.")
                 } else if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: why, from: before.size,
                                                                    to: wanted.size, step: .inPlace, outcome: outcome, hz: before.hz) {
@@ -9036,6 +9047,7 @@ package final class StreamCoordinator {
             }
             // Roll back only while the earlier mode is still being streamed. Never
             // chase an obsolete target, a manual change, or a catalog reply for another display/source.
+            let reachedWanted = headlessReading()?.size == wanted.size
             let until = ContinuousClock.now + .seconds(15)
             let captured = desktopStreamPoints
             var rollback: VirtualDesktopSize.Size?
@@ -9057,8 +9069,11 @@ package final class StreamCoordinator {
             }
             guard epoch == headlessFitEpoch else { continue }
             let actual = headlessReading()
-            if let size = actual?.size, size.scale == 2, size != before.size, size != wanted.size, size != rollback { manual = true }
-            if !headlessFitCanRun, actual?.size != wanted.size { return } // retry on return, not while locked or away
+            guard headlessFitCanRun else { return } // recheck the mode and its listing after unlock or a return to Desktop
+            // An unrelated stable mode after the requested mode landed and while we only
+            // waited for the catalog can be a manual change. An unexpected apply result
+            // isn't a manual change: InPlace owns its ordinary rollback.
+            let manual = reachedWanted && rollback == nil && actual.map { $0.size.scale == 2 && $0.size != wanted.size } == true
             headlessFit?.finished(wanted, actual: actual?.size, manual: manual, at: CFAbsoluteTimeGetCurrent())
             if let actual, actual.size.scale == 2 {
                 headlessHz = Double(actual.hz)
@@ -9086,7 +9101,7 @@ package final class StreamCoordinator {
         }
         let epoch = headlessFitEpoch
         var machine = VirtualDesktopSize.InPlace(from: from, to: size, at: CFAbsoluteTimeGetCurrent())
-        let outcome = await driveInPlace(&machine, display: headlessDisplay, hz: (to: hz, from: hz), preserveOtherSize: true,
+        let outcome = await driveInPlace(&machine, display: headlessDisplay, hz: (to: hz, from: hz),
                                          stillCurrent: { self.headlessFitEpoch == epoch })
         if outcome != nil { print(machine.traceLine(said: synthetic, display: "Headless display")) }
         return outcome
@@ -9348,8 +9363,7 @@ package final class StreamCoordinator {
     /// said one (`testVirtualDisplay`). Looks every 20 ms. Nil when the display went meanwhile (macOS removed it, switched
     /// off, Quit), whose own line says so.
     private func driveInPlace(_ machine: inout VirtualDesktopSize.InPlace, display: VirtualDisplay?,
-                              hz: (to: Int, from: Int), preserveOtherSize: Bool = false,
-                              stillCurrent: () -> Bool = { true }) async -> VirtualDesktopSize.InPlace.Action? {
+                              hz: (to: Int, from: Int), stillCurrent: () -> Bool = { true }) async -> VirtualDesktopSize.InPlace.Action? {
         func mode(_ s: VirtualDesktopSize.Size) -> VirtualDisplay.ModeSize { VirtualDisplay.ModeSize(width: s.widthPt, height: s.heightPt) }
         func read() -> VirtualDesktopSize.Size? {
             if let d = display {
@@ -9360,11 +9374,6 @@ package final class StreamCoordinator {
         var action = machine.first
         while true {
             guard !shuttingDown, displays.exists(.desktop), headlessDisplay === display, stillCurrent() else { return nil }
-            // A different stable 2x mode can be the person's choice. The only display is never
-            // taken down or restored over that choice. An intermediate 1x mode is not such a choice.
-            if preserveOtherSize, let actual = read(), actual.scale == 2, actual != machine.from, actual != machine.to {
-                return .remove(.elsewhere(actual))
-            }
             switch action {
             case .apply(let s):
                 let rate = s == machine.to ? hz.to : hz.from
