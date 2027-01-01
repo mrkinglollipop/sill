@@ -1457,7 +1457,7 @@ package final class StreamCoordinator {
                     print(RecordingNotice.text(line, device: self.deviceName(connection)))
                 }
                 self.status.update { $0.devices.removeAll { $0.id == id } }
-                // The last device at home left devices away behind: the away quality, at once.
+                // Reconsider quality for the picture the remaining devices watch.
                 let flipped = self.routesChanged(joined: nil, endpoint: nil)
                 // Darken this Mac's screen: the last session that darkens leaving starts its wait (a dropped connection's
                 // the old cover, run 9).
@@ -1485,8 +1485,13 @@ package final class StreamCoordinator {
                     self.screensLeft.left(Self.screenHz(v), asks: v.fps ?? 60, at: CFAbsoluteTimeGetCurrent(), hold: self.desktopLife.graceSeconds)
                     self.unwatched.insert(id)
                 }
+                let flipped = self.routesChanged(joined: nil, endpoint: nil)
                 self.lookAtVirtualDesktop()
-                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps { await self.select(self.active) }
+                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps {
+                    await self.select(self.active)
+                } else if flipped {
+                    await self.applyPending()
+                }
                 self.paceDevices()
             }
         }
@@ -2274,16 +2279,16 @@ package final class StreamCoordinator {
         await select(active)   // committed inside select
     }
 
-    /// Home or away (docs/remote-bundle-plan.md §5.4): a device registered (`joined`, before its
-    /// catalog) or one left (nil). The away quality becomes the target once every connected device
-    /// is away, the home one once any is at home; with nobody connected the flag stays (AwayPolicy).
-    /// A flip prints its line; one from a device that joined waits for that device's first viewport
-    /// (`flipAwaits`), one from a device that left is the caller's to apply. Returns whether it
-    /// flipped.
+    /// Home or away quality for the shared picture: a device registered (`joined`, before its
+    /// catalog), stopped or started watching, or left (nil). A watching away device gives the
+    /// shared picture the away quality; other connections do not make its link carry home quality.
+    /// A flip from a join waits for that device's first viewport (`flipAwaits`); one from the change
+    /// of an existing session is the caller's to apply. Returns whether the target flipped.
     @discardableResult
     private func routesChanged(joined: ObjectIdentifier?, endpoint: String?) -> Bool {
         let before = awayWanted
-        awayWanted = AwayPolicy.wanted(devicesAway: routes.values.map(\.isAway), current: awayWanted)
+        let viewers = routes.filter { !unwatched.contains($0.key) }
+        awayWanted = AwayPolicy.wanted(devicesAway: viewers.values.map(\.isAway), current: awayWanted)
         let flipped = awayWanted != before
         if flipped {
             print(awayWanted ? AwayPolicy.awayLine(target) : AwayPolicy.homeLine(target, endpoint: endpoint ?? "a device"))
@@ -2942,7 +2947,7 @@ package final class StreamCoordinator {
     }
 
     /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
-    /// preference, is ever changed. Nothing steps while a home device shares the stream.
+    /// preference, is ever changed. A watching home device can share the resulting picture.
     private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
         guard let encoder else { return }
         let captured = encoder.takeCapturedForLink()
