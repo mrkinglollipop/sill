@@ -6,10 +6,10 @@ keychain was changed, no certificate/profile was created and nothing was
 uploaded to Apple.
 
 - **Prepared build (not installed):**
-  `/Volumes/Development/studio-cache/sill-release.CqQFQV/build-5851fd47`
+  `/Volumes/Development/studio-cache/sill-release.CqQFQV/build-5851fd47-5am`
   from `5851fd470dfe4bc11212c58b9d5bebb6af70104e` (our fork, `our-sill`),
   version 0.8.0: Mac build 4721 (above installed 3221), iPhone/iPad build
-  202701010500 (above installed 2325). Mac app `mac/Sill Studio.app`, iOS app
+  202701011040 (above installed 2325). Mac app `mac/Sill Studio.app`, iOS app
   `ios/Sill Studio.app` with `PlugIns/SillWidgets.appex`, and
   `build.json` with the read-back checks. A `KEEP` file protects the folder.
 - **Signing/profile:** team `XGLHMG3629`, Apple Development certificate
@@ -43,13 +43,15 @@ uploaded to Apple.
   unsigned Release build then manual signing in the Aqua session. Runs under
   `lockf -k .../sill-turn.lock` with `run-with-memory-limit` around the
   builds; signing/swap run through a temporary LaunchAgent in Matthew's Aqua
-  session (signing fails over plain SSH). The first build produced all three
-  signed apps; its final check failed because the verifier looked only at
-  `Contents/Info.plist` for the iOS bundle. Fixed `read_info` for iOS and
-  rechecked the retained signed apps with `check`, which passed. A second full
-  build was queued for a clean end-to-end rerun but did not get the Studio's
-  `sill-turn.lock` turn (its holder ran for over 50 minutes) and was cancelled
-  before the 3 AM reservation; the signed outputs were verified directly.
+  session (signing fails over plain SSH). Before 3 AM the first build produced
+  all three signed apps, but its final check failed because the verifier looked
+  only at `Contents/Info.plist` for the iOS bundle; fixed `read_info` for iOS,
+  and `check` passed on the retained apps. The full command was then run
+  cleanly after 5:05 AM ET (2027-01-01, no Studio work 3:00-5:05) from
+  `our-sill` `5851fd47` (unchanged at that time) into
+  `build-5851fd47-5am`, and passed end-to-end: Mac 0.8.0 (4721), iPhone/iPad
+  0.8.0 (202701011040) with widget, `check` passed (Mac requirement equals
+  running app's; profile valid to 2027-12-17, both devices included).
 - **Swap test with a harmless stand-in app** (bundle
   `com.mrkinglollipop.sill.swaptest`, version 0.9.0 builds 9001/9002/9003,
   own log and state, loopback port 45991, no real Sill touched; source and
@@ -64,6 +66,43 @@ uploaded to Apple.
     A first bad-swap attempt failed before swapping when
     process lookup (`ps`) timed out under the Studio's then load average of
     about 840; process lookup was changed to `pgrep` and the final runs passed.
+- **Permission and probation safeguards (added after review):** after the
+  startup health check, the install reads the new app's own log for
+  `Status: Screen Recording Is Off` / `Accessibility is still off` and reads
+  system TCC grants for `com.mrkinglollipop.sill.studiotest.mac` read-only from
+  `/Library/Application Support/com.apple.TCC/TCC.db` (both services were
+  `auth_value=2` for the running app). If a permission the old app had is
+  missing, the old app is restored automatically; no API is called that could
+  prompt. On success a separate LaunchAgent watches the log for 30 minutes
+  (`--probation-seconds`, default 1800): a `Client connected:` with no
+  `[1s]` line containing positive `net.sent` within 20 s (`--picture-grace`),
+  three further startup lines (three crashes/restarts, `--restart-limit 3`),
+  or a new missing-permission status line during probation restores the old
+  app. No connection at all passes after 30 minutes. The old app stays in the
+  install job folder until probation ends.
+- **Official Sill preflight:** the install and status read-only check that no
+  Mac Sill host except Sill Studio is running and that
+  `/Applications/Sill.app` (`me.saffer.sill.mac`, observed 0.7.0 (2302)) is
+  not running and has no login item (`sudo -n sfltool dumpbtm`). Observed on
+  2027-01-01: official Sill not running, no login-item entry; only Sill Studio
+  ran. If the check fails, install stops and reports; official Sill is never
+  changed.
+- **Stand-in tests for the added safeguards** (same stand-in bundle/state,
+  short probation durations for the tests; test folder and processes were
+  removed before 3 AM):
+  - good app, no device visit: swap unreachable **388 ms**; probation passed
+    after 6 s (0 connections, 0 pictures, 0 restarts), new app stayed;
+  - listens without Screen Recording permission: before probation the new
+    log's `Status: Screen Recording Is Off` was seen and the old app was
+    restored automatically, unreachable **2,932 ms**;
+  - listens but a `Client connected:` never gets a picture (`net.sent`): swap
+    unreachable **406 ms**, probation rolled back after the 3 s test grace,
+    old restored (probation rollback unreachable **85 ms**);
+  - crashes three times (default `--restart-limit 3`, initial start plus three
+    relaunches): probation saw restarts 1, 2 and 3 and rolled back to the old
+    app (probation rollback unreachable **136 ms**);
+  - a connection that does send a picture (`net.sent 1`) passed probation
+    (1 connection, 1 picture, 0 restarts).
 - **Restart look-only check:** FileVault is Off, automatic login is configured
   for the user (`/Library/Preferences/com.apple.loginwindow autoLoginUser` and
   `/etc/kcpassword` present), and `com.kinglollipop.keep-sill-studio` (Aqua
