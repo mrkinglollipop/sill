@@ -9,8 +9,7 @@ import UIKit
 /// what their events do. PictureInPicturePolicy decides; this carries it out and tells the client
 /// (`StreamClient.pictureInPictureChanged`): the frozen picture, the sound, what runs as in the foreground,
 /// the keyframe asks. One per StreamClient, as each Sill window has its own session and layer; no AVKit
-/// object exists until the window's picture is first offered, so with the switch off (the default) nothing
-/// of this runs.
+/// object exists until the window's picture is first offered, so with the switch off nothing of this runs.
 ///
 /// Sill never starts Picture in Picture itself in a Release build: iOS does, as the person leaves Sill
 /// (`canStartPictureInPictureAutomaticallyFromInline`, while PictureInPictureHub says the picture is

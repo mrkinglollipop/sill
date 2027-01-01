@@ -47367,58 +47367,7 @@
         }
       }
     },
-    "Leave Sill while %@’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. That window only shows the picture: tap it to come back to Sill. %@ starts it only while its own Start PiP Automatically setting is on." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Verlasse Sill, während das Bild von %1$@ zu sehen ist, und es läuft in einem kleinen Fenster über deinen anderen Apps weiter, mit Ton, wenn „Audio senden“ an ist. Das Fenster zeigt nur das Bild: Tippe darauf, um zu Sill zurückzukehren. %2$@ startet es nur, solange die eigene Einstellung „BiB automatisch starten“ an ist."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Sal de Sill mientras se muestra la imagen de %1$@ y seguirá reproduciéndose en una ventana pequeña sobre tus otras apps, con su sonido si “Enviar audio” está activado. Esa ventana solo muestra la imagen: tócala para volver a Sill. %2$@ solo la inicia si su propio ajuste “Iniciar PIP automáticamente” está activado."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Quittez Sill pendant que l’image de %1$@ est affichée, et elle continue dans une petite fenêtre au-dessus de vos autres apps, avec son audio si « Envoyer l’audio » est activé. Cette fenêtre ne montre que l’image : touchez-la pour revenir à Sill. %2$@ ne la lance que si son propre réglage « Démarrer automatiquement Image dans l’image » est activé."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@の映像が表示されているときにSillを離れると、ほかのAppの上の小さなウインドウで再生が続きます（「オーディオを送信」がオンならサウンドも）。そのウインドウには映像だけが表示されます：タップするとSillに戻ります。%2$@がこれを開始するのは、%2$@自体の「自動的にPiPを開始」設定がオンのときだけです。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "%1$@의 화면이 표시되는 동안 Sill을 벗어나면 다른 앱 위의 작은 윈도우에서 계속 재생되며, ‘오디오 보내기’가 켜져 있으면 사운드도 함께 재생됩니다. 이 윈도우는 화면만 표시합니다. 탭하면 Sill로 돌아갑니다. %2$@ 자체의 ‘자동으로 화면 속 화면 시작’ 설정이 켜져 있을 때만 %2$@가 이를 시작합니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "Saia do Sill enquanto a imagem de %1$@ é mostrada, e ela continua em uma janela pequena sobre os seus outros apps, com o som quando “Enviar Áudio” está ativado. Essa janela só mostra a imagem: toque nela para voltar ao Sill. O %2$@ só a inicia enquanto o ajuste dele “Iniciar PIP Automaticamente” estiver ativado."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "在显示 %1$@ 的画面时离开 Sill，画面会在其他 App 上方的小窗口中继续播放；“传送声音”打开时还带有声音。那个窗口只显示画面：轻点它即可回到 Sill。只有 %2$@ 自己的“自动开启画中画”设置打开时，%2$@ 才会启动它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "在顯示 %1$@ 的畫面時離開 Sill，畫面會在其他 App 上方的小視窗中繼續播放；「傳送音訊」開啟時還帶有聲音。那個視窗只顯示畫面：點一下它即可回到 Sill。只有 %2$@ 自己的「自動開始子母畫面」設定開啟時，%2$@ 才會啟動它。"
-          }
-        }
-      }
-    },
+    "Leave Sill while %@’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. That window only shows the picture: tap it to come back to Sill. If %@ doesn’t start it by itself, turn on Start PiP Automatically in %@." : {},
     "Left" : {
       "localizations" : {
         "de" : {
@@ -72506,6 +72455,8 @@
         }
       }
     },
+    "Settings › General › Picture in Picture" : {},
+    "Settings › Multitasking & Gestures › Picture in Picture" : {},
     "Shake to Show Controls" : {
       "localizations" : {
         "de" : {

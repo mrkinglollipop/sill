@@ -1970,15 +1970,12 @@ final class StreamClient: ObservableObject {
     // MARK: - Picture in Picture (#291)
 
     /// This device's switch for Picture in Picture (the Settings panel's This iPad group;
-    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (off) unless set. The device's
-    /// own preference, never sent to the Mac; PictureInPictureHub reads it at each look.
+    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (on where never chosen) unless
+    /// stored. The device's own preference, never sent to the Mac; PictureInPictureHub reads it at each
+    /// look. `switchOn(stored:)` keeps a choice already stored, on or off, across updates.
     static let pictureInPictureKey = "Sill.pictureInPicture"
     static var pictureInPictureOn: Bool {
-        // `bool(forKey:)`, not `as? Bool`: a launch argument's "1" is a string, which it reads as @AppStorage
-        // does, so the switch and the rule always agree.
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: pictureInPictureKey) == nil ? PictureInPicturePolicy.defaultOn
-            : defaults.bool(forKey: pictureInPictureKey)
+        PictureInPicturePolicy.switchOn(stored: UserDefaults.standard.object(forKey: pictureInPictureKey))
     }
 
     /// This device's switch for Stay Connected in the Background (BackgroundStay): on unless turned off. Read as Sill
