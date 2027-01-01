@@ -214,7 +214,7 @@ MUTANTS = [
     ("I4 the panel never asks the App Store's side", P, "            tipStore.settingsOpened()", "            // tipStore."),
     # The stack.
     ("L1 Live Activities where no kind is", M, "case .liveActivities: return h.liveActivities", "case .liveActivities: return true"),
-    ("L2 Live Activities away from Stay Connected", M, ".name, .keepInBackground, .liveActivities, .unlock]", ".name, .liveActivities, .keepInBackground, .unlock]"),
+    ("L2 Live Activities away from Stay Connected", M, ".name, .defaultComputer, .keepInBackground, .liveActivities, .unlock]", ".name, .defaultComputer, .liveActivities, .keepInBackground, .unlock]"),
     ("L3 the menu does not name it", M, '            add(String(localized: "Live Activities"), h.liveActivities)\n', ""),
     ("T1 Connection Test not first", M, "if all.contains(.connectionTest) { mac = [.connectionTest] + mac }", "if all.contains(.connectionTest) { mac += [.connectionTest] }"),
     ("T2 the test runs on behind another page", P, "            if top == .test { client.connectionTester.stop() }\n", ""),

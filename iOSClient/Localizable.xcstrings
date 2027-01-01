@@ -23148,6 +23148,7 @@
         }
       }
     },
+    "At home first, then remotely." : {},
     "At home, Sill doesn’t use it." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31312,6 +31313,7 @@
         }
       }
     },
+    "Couldn’t reach %@. Still trying quietly." : {},
     "Couldn’t save the recording: %@." : {
       "localizations" : {
         "de" : {
@@ -31782,6 +31784,7 @@
         }
       }
     },
+    "Default Computer" : {},
     "Delete" : {
       "localizations" : {
         "de" : {
@@ -57749,6 +57752,7 @@
         }
       }
     },
+    "Opening %@…" : {},
     "Opens %@’s GitHub page" : {
       "localizations" : {
         "de" : {
@@ -72084,6 +72088,7 @@
         }
       }
     },
+    "Set as Default Computer" : {},
     "Set it up in Settings, under Bar and Keys." : {
       "localizations" : {
         "de" : {
@@ -80700,6 +80705,7 @@
         }
       }
     },
+    "Stop opening to %@" : {},
     "Stopped on %@." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -80806,6 +80812,7 @@
         }
       }
     },
+    "Stopped opening to %@." : {},
     "Stopped trying to reach %@. Tap it to try again." : {
       "localizations" : {
         "de" : {
@@ -83564,6 +83571,7 @@
         }
       }
     },
+    "Tap another Mac or Stop." : {},
     "Tap every box whose letters HDR shine brighter than its white frame. None is an answer too. Then Done." : {
       "comment" : "“None”: tapping no box at all",
       "localizations" : {
@@ -100803,6 +100811,7 @@
         }
       }
     },
+    "When you open Sill, it connects to this Mac by itself, at home or away, and keeps trying quietly if it can’t be reached. Leaving a Mac shows the list. A widget, link or shortcut for another Mac opens that one instead." : {},
     "When you tap a text field on your Mac." : {
       "localizations" : {
         "de" : {
@@ -110612,6 +110621,7 @@
         }
       }
     },
+    "the default computer" : {},
     "the device (after to, on, of)" : {
       "comment" : "“the iPad” after “to”, “on”, “of”, “from”: “Speed to the iPad”",
       "extractionState" : "manual",

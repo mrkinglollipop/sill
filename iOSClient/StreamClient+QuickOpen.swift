@@ -86,6 +86,7 @@ extension StreamClient {
 
     /// Goes to the request's Mac as a tap on its row would, and opens what it names there.
     func quickOpen(_ request: QuickOpen.Request, from door: QuickOpenPolicy.Door = .menu) {
+        endDefaultLaunch(cancelDial: !connected)
         let saved = savedMac(request.macID)
         let usable = saved.map { $0.revoked != true && $0.newKey != true && $0.fingerprintData != nil } ?? false
         var busy = pendingLink != nil || homeAsk != nil
