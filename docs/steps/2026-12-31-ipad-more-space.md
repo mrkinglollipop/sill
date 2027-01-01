@@ -292,3 +292,47 @@ resize finished on a fresh Desktop ask, restarted six times over three quick dev
 attempt another resize after replacing the off-console display, and did not have the bounded rollback.
 The baseline does not implement the synthetic listing hook: the comparisons report its bypass and
 observed early restarts, not a claim that real ScreenCaptureKit was stalled on that build.
+
+### Lockout follow-up
+
+- The normal keyboard path still goes through `LockPolicy` and the display-wake rule. On the locked
+  screen, accepted input from the paired session doesn't need a picture rectangle or wait for an
+  old window to activate. Unpaired and off-console input is not newly allowed. Absolute pointer,
+  pen and touch coordinates still wait for agreement: the WindowServer can move windows and the
+  running capture may crop or pad the new Desktop, so a width/height ratio cannot safely identify
+  the shown control.
+- The bounded catalog wait belongs to the geometry of the working capture. It survives its requester's
+  departure and starts anew if a mode arrives late after a settled attempt. If the old size cannot
+  be restored, another in-place attempt is spaced a minute out; the display isn't removed. A lock
+  suspends mode moves, not keyboard input, and the outstanding check runs on unlock.
+- Rate, quality and HDR refreshes keep the working capture while that display's geometry or listing
+  is in doubt. Recovery of an encoder or capture that actually stopped still takes the existing
+  recovery path without waiting. The capture recovery rule's idle phase, not its previous source,
+  tells the fit loop when a recovery is over.
+- A paired device moving to a different route can keep its turn by its existing fingerprint. A
+  different device that only connects does not inherit the turn. An already-issued mode landing
+  after interruption is not treated as a manual choice.
+
+The first follow-up release host built on the Studio. With Python 3.15 selected for localization
+(the system's Python 3.9 lacks `glob(root_dir:)`), the next snapshot's checks passed:
+virtual-desktop **160,107** (seed `996515378`), localization **23/23**, lock-policy **2,916/2,916**,
+screenless-lock **57**, and capture-restart **297**. The stand-in's keyboard geometry readback
+used in the red comparison is test-only and identical on the two builds.
+
+The final release build passed **61/61** existing `fit fitretry fitorder` verdicts. Baseline
+`3554fb89` passed **15/24** of the new `lockkeys fitleave rateunlisted` verdicts: it accepted the
+paired keyboard's agreed-size control but lost all seven fictitious password key pairs when locked
+with the sizes apart; it did not roll back after the iPad left; and it restarted the capture at
+16.429 s on departure, before the catalog listing returned. One failed `fitleave` assertion is a
+consequence of the missing rollback: its fallback measurement window includes the phone leaving.
+
+The corrected lock-screen gate reads what the injector actually logs (text can become a native
+event per character). Baseline `lockkeys` returned **5/8**, the follow-up **8/8**: the probe,
+Return and all seven key-down/up pairs reached the injector while the geometry disagreed and the
+Mac read locked. The other two gates passed **16/16** on the follow-up. The mode was still unlisted
+when the iPad left at 9.915 s; rollback ran at 17.804 s and landed at 18.125 s, with no capture restart
+or loss of phone frames. The 120-to-60 fps handoff restarted exactly once, after the listing returned.
+The new gates therefore passed **24/24** across the focused runs. These tests did not send a real
+password or post a native event. Real login-window input, ScreenCaptureKit continuity, reconnecting
+over another route, and actual touch alignment and window reachability on an only-display Mac still
+need a separate hardware trial with a recovery route.

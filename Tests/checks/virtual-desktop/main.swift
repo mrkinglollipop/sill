@@ -3764,6 +3764,30 @@ check(!headless.needs(padTurn), "after a refusal the same viewport waits instead
 check(headless.needs(padFit), "a later target is not blocked by the refusal")
 headless.finished(padFit, actual: phoneFit.size, at: 20)
 check(headless.fitted == phoneFit && !headless.needs(padFit), "catalog timeout and rollback preserve the working size and cap")
+var unlistedFit = HeadlessFit(at: 0, fitted: phoneFit)
+unlistedFit.sent(padFit)
+unlistedFit.finished(padFit, actual: padFit.size, listed: false, at: 2)
+check(unlistedFit.fitted == phoneFit, "an unlisted mode does not replace the working capture's budget")
+unlistedFit.saw(padFit.size)
+check(unlistedFit.fitted == padFit, "the same mode takes the new budget once the catalog lists it")
+
+var interruptedFit = HeadlessFit(at: 0, fitted: padFit)
+interruptedFit.sent(padTurn)
+interruptedFit.saw(padTurn.size)
+check(interruptedFit.fitted == padTurn && interruptedFit.needs(padTurn),
+      "an in-place mode landing after an interruption is not a manual override")
+
+var unlistedCapture = HeadlessFit.Unlisted()
+check(unlistedCapture.deadline(for: phoneFit.size, at: 2) == 17 &&
+      unlistedCapture.deadline(for: phoneFit.size, at: 9) == 17,
+      "the rollback timer follows the captured geometry, not who is asking now")
+unlistedCapture.tried(at: 17)
+check(unlistedCapture.deadline(for: phoneFit.size, at: 18) == 77,
+      "a refused rollback on the only display is tried again without a tight loop")
+check(unlistedCapture.deadline(for: nil, at: 19) == nil &&
+      unlistedCapture.deadline(for: phoneFit.size, at: 21) == 36,
+      "an agreement ends the old wait, so a late landing starts a fresh bounded wait")
+
 let oldPlace = CGRect(x: 0, y: 0, width: 589, height: 1189)
 let newPlace = CGRect(x: 0, y: 0, width: 1720, height: 1290)
 check(HeadlessFit.inputRect(captured: oldPlace.size, live: newPlace) == nil &&

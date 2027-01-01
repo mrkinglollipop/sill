@@ -12,6 +12,7 @@ struct HeadlessFit {
     }
 
     private var attempted: Target?
+    private var issued: Target?
     private(set) var fitted: Target?
     private(set) var changedAt: Double
     private var observed: VirtualDesktopSize.Size?
@@ -24,31 +25,58 @@ struct HeadlessFit {
         changedAt = now
     }
 
+    /// A timer belongs to the working capture's geometry, not the device that asked for a mode.
+    /// A catalog reply, a working fallback, or a different capture ends that disagreement.
+    struct Unlisted {
+        static let wait: TimeInterval = 15
+
+        private var working: VirtualDesktopSize.Size?
+        private var due: Double?
+
+        mutating func deadline(for size: VirtualDesktopSize.Size?, at now: Double) -> Double? {
+            if size != working {
+                working = size
+                due = size == nil ? nil : now + Self.wait
+            }
+            return due
+        }
+
+        mutating func tried(at now: Double) { due = now + 60 }
+    }
+
     static func inputRect(captured: CGSize?, live: CGRect) -> CGRect? {
         live.size == captured && !live.isEmpty ? live : nil
+    }
+
+    /// Remember modes actually sent to WindowServer even if a source/lock change interrupts the readback.
+    mutating func sent(_ target: Target) { issued = target }
+
+    mutating func restored(_ actual: VirtualDesktopSize.Size?) {
+        if actual?.scale == 2 { observed = actual }
     }
 
     func needs(_ wanted: Target) -> Bool { wanted != attempted && wanted.device != manualOwner }
 
     /// While idle, an unrelated stable mode is the person's choice. A late landing of the last
     /// mode we asked macOS for is not; it takes that device's capture cap when it really lands.
-    mutating func saw(_ actual: VirtualDesktopSize.Size) {
-        guard actual.scale == 2, actual != observed else { return }
-        if let attempted, actual == attempted.size {
-            fitted = attempted
-        } else {
+    mutating func saw(_ actual: VirtualDesktopSize.Size, listed: Bool = true) {
+        guard actual.scale == 2 else { return }
+        if let issued, actual == issued.size {
+            if listed { fitted = issued }
+        } else if let attempted, actual == attempted.size {
+            if listed { fitted = attempted }
+        } else if actual != observed {
             manualOwner = attempted?.device
         }
         observed = actual
     }
 
-    mutating func finished(_ target: Target, actual: VirtualDesktopSize.Size?, manual: Bool = false, at now: Double) {
+    mutating func finished(_ target: Target, actual: VirtualDesktopSize.Size?, listed: Bool = true, at now: Double) {
         if attempted?.device != target.device { manualOwner = nil }
         attempted = target
-        if manual { manualOwner = target.device }
         if actual?.scale == 2 { observed = actual }
         // Never confirm an intermediate 1x mode or lose the last working device's pixel budget.
-        if actual == target.size, actual?.scale == 2 { fitted = target }
+        if listed, actual == target.size, actual?.scale == 2 { fitted = target }
         changedAt = now
     }
 }

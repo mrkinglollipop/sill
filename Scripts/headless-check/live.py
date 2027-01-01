@@ -952,18 +952,30 @@ def run_lockedkeys(out):
         pargs.append(key(u, True, 3.8 + 0.08 * i)); pargs.append(key(u, False, 3.84 + 0.08 * i))
     paired = client(h, out, "lockkeys-paired", 5.8, pargs, start=p_start)
     paired.join()
-    t_text, text_line = h.first(r'^Test input: typing "sillprobe"$', p_start)
-    downs = h.all(r"^Test input: key \d+ down", p_start, p_start + 6.0)
-    ups = h.all(r"^Test input: key \d+ up", p_start, p_start + 6.0)
-    key_downs = [t for t in downs if t_text is not None and t_text + 0.6 < t < t_text + 2.4]
-    key_ups = [t for t in ups if t_text is not None and t_text + 0.6 < t < t_text + 2.6]
-    pw_lo = (t_text or 1e9) + 2.8
-    pw_downs, pw_ups = [t for t in downs if t >= pw_lo], [t for t in ups if t >= pw_lo]
-    typed_later = h.all(r"^Test input: typing ", (t_text or 1e9) + 0.1)
-    verdict(locked2 is not None and t_text is not None, f"mismatch, locked: the paired session's text goes ({text_line!r})")
-    verdict(bool(key_downs) and bool(key_ups), f"mismatch, locked: the paired session's key goes (down {key_downs}, up {key_ups})")
-    verdict(len(pw_downs) == len(usages) and len(pw_ups) == len(usages) and not typed_later,
-            f"mismatch, locked: the password goes as {len(usages)} HID key down/up pairs, never as typed text ({pw_downs}, {pw_ups})")
+    # The injector logs native events, not incoming wire messages. A text message may post
+    # a row per character, and physical key downs can report their corresponding glyph too.
+    t_text, _ = h.first(r'^Test input: typing "s', p_start)
+    probe = ""
+    if t_text is not None:
+        for at, line in h.lines:
+            m = re.match(r"^Test input: typing (.+)$", line)
+            if t_text <= at - h.start < t_text + 0.5 and m:
+                probe += json.loads(m.group(1))
+    def codes(direction, after, before):
+        return [int(m.group(1)) for at, line in h.lines
+                if after <= at - h.start < before
+                and (m := re.match(rf"^Test input: key (\d+) {direction} \(", line))]
+    t_text = t_text if t_text is not None else 1e9
+    key_downs = codes("down", t_text + 0.6, t_text + 2.4)
+    key_ups = codes("up", t_text + 0.6, t_text + 2.6)
+    pw_downs = codes("down", t_text + 2.8, p_start + 6.0)
+    pw_ups = codes("up", t_text + 2.8, p_start + 6.0)
+    expected_pw = [3, 34, 8, 17, 34, 9, 14]  # macOS virtual key codes for the seven HID usages above
+    verdict(locked2 is not None and probe == text_value, f"mismatch, locked: the paired session's text goes ({probe!r})")
+    verdict(key_downs == [36] and key_ups == [36],
+            f"mismatch, locked: the paired session's Return key goes (down {key_downs}, up {key_ups})")
+    verdict(pw_downs == expected_pw and pw_ups == expected_pw,
+            f"mismatch, locked: the fictitious password goes as {len(usages)} HID key down/up pairs ({pw_downs}, {pw_ups})")
     host_log = "\n".join(l for _, l in h.lines)
     client_log = open(os.path.join(out, "lockkeys-paired.client.log")).read()
     verdict(password not in host_log and password not in client_log,
@@ -1028,16 +1040,18 @@ def run_rateunlisted(out):
     land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen, fps=120)
     up = vp9(1032, 1376, room=(1032, 1376), factor="more", screen=ipad_screen, fps=120)
     phone_vp = vp9(393, 793, room=(393, 793), screen=phone_screen, fps=60)
-    write(lp, "0")
     a_start = h.now() + 0.2
     a = client(h, out, "rateunlisted-ipad", 16, ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)",
-                 f"--raw9={land}@0.1", f"--raw9={up}@9.0"], start=a_start)
+                 f"--raw9={land}@0.1", f"--raw9={up}@10.0"], start=a_start)
     first = h.wait_for(STREAMING, a_start, a_start + 9.0)
     rates_before = streaming_fps(h, first or 1e9)
     verdict(first is not None and rates_before[:1] == [120], f"the iPad's Desktop streams at 120 fps first: {rates_before}")
     b_start = h.now() + 0.2
     b = client(h, out, "rateunlisted-phone", 20, ["none", "--no-select", "--hello=0.8.0", "--device=iPhone (iPhone19,4)",
                  f"--raw9={phone_vp}@0.1"], start=b_start)
+    # The initial capture needs a listed mode. Withhold only the later upright mode.
+    h.at(a_start + 8.0)
+    write(lp, "0")
     follow = h.wait_for(r"^Headless display: .*followed in place in \d+ ms: 1290×1720 pt @2×", a_start, a_start + 15.0)
     a.join()
     leaves = h.all(r"^Client left", follow or a_start, 1e9)
