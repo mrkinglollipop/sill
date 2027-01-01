@@ -152,35 +152,36 @@ uploaded to Apple.
   was seen or granted. The live Studio load was high at test time (load average
   about 600-880), so install-day timing should be remeasured if load is similar.
 
-## M1 Max trial plan (added 2027-01-01)
+## M1 Max trial plan (updated 2027-01-01)
 
-- Wrote `docs/m1max-trial-plan.md` for the proposed Jan 2, 7:00–9:30 PM ET trial
-  on the M1 Max; nothing was installed or changed there. Read-only checks were
-  repeated at 17:31 ET: both existing Sills running with 0 clients, only Built-in
-  display online (Main, Mirror Off), 7455/7456 and 61119/61120 in use, 7457
-  free, firewall disabled, memory 65% free/swap 6955 MB used, TCC rows for both
-  existing IDs still `auth_value=2`, no trial defaults/keychain/TCC rows.
-- Added `Scripts/m1max-trial.py` to stage/build/check a Mac-only trial variant
-  from any finished joined commit tomorrow (no build run now; stage patch and
-  dry-run tested against local `our-sill` `17b59099`). It gives the trial its
-  own bundle ID `com.mrkinglollipop.sill.trial.mac`, name `Sill Trial`, log
-  and Application Support folders, default `(Trial)` name, and its own login
-  keychain service `com.mrkinglollipop.sill.trial.mac.remote` / tag / label
-  (upstream hard-codes `me.saffer.sill.remote`, which would otherwise share
-  Sill Studio's login-keychain pairings/recognition key). It also adds the
-  trial-only default `trialTreatBuiltInAsNoScreen` (false by default) for the
-  headless path and disables update checks by default.
-- Key finding for the plan: by the joined code the headless display does **not**
-  come up on the M1 Max by default: lid closed + `SleepDisabled 1` makes
-  `HeadlessDesktopPolicy.countsAsScreen` true, so the online built-in display
-  counts as a real screen. The trial can show built-in display streaming/window
-  fit and, with `virtualDesktop=true` in its own defaults, Virtual Desktop
-  creation/resize for the three iPad Desktop Size choices and the phone; the
-  trial-only `trialTreatBuiltInAsNoScreen` switch exercises the actual headless
-  role without changing/switching off/mirroring the built-in display, with the
-  caveat that Sill's display may become main.
-- Risks to the existing Sills are documented in the plan: shared Sill Desktop
-  display identity/macOS display numbers (Dec 31's removed/init-nil logs), TCC
-  rows, keychain, Bonjour name/port, audio/login items, memory/swap and desktop
-  window handling; lock/password/unlock moved to the Studio part. No real trial
-  build or live test was run in this preparation.
+- `docs/m1max-trial-plan.md` and `Scripts/m1max-trial.py` prepare the proposed
+  Jan 2, 7:00–9:30 PM ET trial on the M1 Max; nothing is installed or changed
+  there. Target is the finished join with the away picture, `our-sill-away`
+  (currently `710af4e4`; final commit early tomorrow after its tests); dry-run
+  staging of the trial patches passes against `710af4e4`. Build and check early
+  tomorrow on the owner's word, not in the evening.
+- Trial variant now also gets its own macOS display identity in its
+  `DesktopDisplays`/`SillDisplayRole` source: vendor `0x5112`, stage product/
+  serial `0x0101`, Desktop product/serial `0x0102`, names `Sill Trial` and
+  `Sill Trial Desktop`. The existing installed Sills keep `0x5111`/`0x0001`/
+  `0x0002` and see trial displays as another app's virtual displays (not their
+  `.sillDesktop`/`.stage`). The plan records that WindowServer's global
+  arrangement/main display/unit numbers are still shared, and that macOS's
+  stored display arrangement/mode entries are keyed by identity (trial's fresh
+  entry cannot overwrite existing Sills' entries; its entry may remain after
+  cleanup and must not be hand-edited).
+- Order and safeguards in the plan: normal trial with Virtual Desktop role
+  first; forced headless pass (`trialTreatBuiltInAsNoScreen=true`) last, 15 min
+  at most and not optional unless something behaves oddly before. Before that
+  pass save all on-screen normal window frames/identities, compare afterward,
+  and restore only moved windows through Accessibility (skip minimized,
+  full-screen, new trial windows).
+- Timing short version keeps the three iPad sizes, turns between devices and
+  50 quick reconnects; the 60-minute connected run is cut to 30 minutes if time
+  runs out. Matthew's physical iPhone/iPad stay out of the evening (their turn
+  is the Studio test with the new app); only Studio simulators are used.
+- Existing checks and risks remain as recorded: read-only M1 Max facts
+  (both installed Sills running with 0 clients, ports 7455/7456 and
+  61119/61120, 7457 free, only Built-in online), shared keychain/paths/TCC,
+  Login/keychain/Bonjour/audio/memory risks, lock/password/unlock left to Studio.
+  No trial build, install or live stream was run now.

@@ -2,10 +2,11 @@
 """Build and check the isolated Sill Trial Mac app for the M1 Max trial.
 
 The trial is a Mac-only variant of the joined Sill, built on the Studio from
-any finished our-sill commit. It keeps its own bundle ID, display name, log and
-Application Support folders, keychain service and default network name, and
-adds one trial-only switch (trialTreatBuiltInAsNoScreen) for the headless
-display path. It does not install or start anything.
+the finished our-sill-away commit. It keeps its own bundle ID, display name,
+log and Application Support folders, keychain service, display identity
+(vendor/product/serial/name) and default network name, and adds one trial-only
+switch (trialTreatBuiltInAsNoScreen) for the headless display path. It does not
+install or start anything.
 
 Build on the Studio, when the turn lock is free:
   Scripts/m1max-trial.py build --commit FULL_SHA --out DIR [--dry-run]
@@ -100,6 +101,24 @@ def apply_trial_variant(root: Path) -> None:
     replace_exact(kh, 'Data("me.saffer.sill.remote.host-key"', 'Data("%s"' % KEY_TAG)
     replace_exact(kh, 'label = "Sill Remote Access"', 'label = "Sill Trial Remote Access"')
     replace_exact(kh, 'service = "me.saffer.sill.remote"', 'service = "%s"' % SERVICE)
+
+    # Own macOS display identity: vendor 0x5112, stage 0x0101, desktop 0x0102,
+    # serials 0x0101/0x0102 and names "Sill Trial"/"Sill Trial Desktop". The
+    # trial's own DesktopDisplays constants match, so its role recognition still
+    # works; other installed Sills keep 0x5111/0x0001/0x0002 and see the trial's
+    # displays as another app's virtual displays, never as their own.
+    displays = root / "Sources/StreamProtocol/DesktopDisplays.swift"
+    replace_exact(displays, "public static let sillVendor: UInt32 = 0x5111",
+                  "public static let sillVendor: UInt32 = 0x5112")
+    replace_exact(displays, "public static let stageProduct: UInt32 = 0x0001",
+                  "public static let stageProduct: UInt32 = 0x0101")
+    replace_exact(displays, "public static let desktopProduct: UInt32 = 0x0002",
+                  "public static let desktopProduct: UInt32 = 0x0102")
+    role = host / "SillDisplayRole.swift"
+    replace_exact(role, 'case .stage: return "Sill"', 'case .stage: return "Sill Trial"')
+    replace_exact(role, 'case .desktop: return "Sill Desktop"', 'case .desktop: return "Sill Trial Desktop"')
+    replace_exact(role, '        case .stage: return 1\n        case .desktop: return 2',
+                  '        case .stage: return 0x0101\n        case .desktop: return 0x0102')
 
     # Default Bonjour/display name when no saved macName is set.
     replace_exact(host / "StreamCoordinator.swift",
@@ -197,7 +216,7 @@ def verify_app(app: Path) -> Dict[str, Any]:
     if not exe.is_file():
         raise Stop("missing executable: %s" % exe)
     strings = run(["/usr/bin/strings", "-a", str(exe)], timeout=120).stdout
-    for needle in (SERVICE, KEY_TAG, "Logs/Sill Trial/Sill.log", "Sill Trial Remote Access", "trialTreatBuiltInAsNoScreen"):
+    for needle in (SERVICE, KEY_TAG, "Logs/Sill Trial/Sill.log", "Sill Trial Remote Access", "Sill Trial Desktop", "trialTreatBuiltInAsNoScreen"):
         if needle not in strings:
             raise Stop("executable lacks trial marker %r" % needle)
     if TEAM_ID not in (team.group(1) if team else ""):
