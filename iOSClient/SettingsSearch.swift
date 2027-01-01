@@ -241,6 +241,7 @@ struct SettingsSearch {
         .virtualDesktopApps: "launch window screen monitor", .hdr: "colour hdr brightness highlights",
         .prioritizeSpeed: "latency lag delay fast performance", .startOnVirtual: "screen monitor connect",
         .bringWindows: "app window move", .fillDesktop: "window size maximize",
+        .desktopSize: "more space most space resolution display zoom bigger smaller screen size",
         .smoothing: "scaling sharp blurry pixels interpolation", .evenMotion: "stutter judder frame pacing smooth",
         .largerPicture: "bigger size thumbnails", .startInFullScreen: "fullscreen hide controls", .shake: "fullscreen gesture",
         .pictureInPicture: "pip floating small window video", .statsForNerds: "statistics fps latency ping figures debug overlay",

@@ -398,6 +398,9 @@ struct StreamScreen: View {
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// Start in Full Screen (#416): its switch, and this session's start (FullScreenPolicy.Start).
     @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = false
+    /// This iPad's Desktop Size (DesktopDensity): More Space unless the person chose; sent with every viewport and
+    /// re-sent at once when it changes, so the Mac follows it live. An iPhone keeps its pixel-for-pixel desktop.
+    @AppStorage(DesktopDensity.defaultsKey) private var desktopSpaceRaw = DesktopDensity.defaultWord
     @State private var start = FullScreenPolicy.Start()
     /// Pinch (Settings › This iPad, PinchRouting, PR #261): Zoom Picture unless Zoom on ‹Mac› is chosen. Watched to
     /// undo the picture's zoom as fingers' pinch changes hands (`fingersPinch`), and for the tour's pinch row.
@@ -909,6 +912,8 @@ struct StreamScreen: View {
         .onChange(of: coverSpace) { _, _ in sendViewport(after: 0.25) }
         // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
         .onChange(of: textScale) { _, _ in sendViewport(after: 0.25) }
+        // This iPad's Desktop Size (Settings): tell the Mac now, so it resizes the Virtual Desktop live.
+        .onChange(of: desktopSpaceRaw) { _, _ in sendViewport() }
         // Hold to Lock Modifiers turned off (Settings): every lock on the key row is let go, as a tap on its
         // cap lets it go; a modifier only latched stays for its one use (ModifierLock.switchedOff, #268).
         .onChange(of: holdToLock) { _, on in
@@ -1109,11 +1114,13 @@ struct StreamScreen: View {
                   + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps"
                   + (room.map { ", room \(Self.points(CGFloat($0.width)))×\(Self.points(CGFloat($0.height))) pt" } ?? ""))
             #endif
+            let density = UIDevice.current.userInterfaceIdiom == .pad ? DesktopDensity.read(desktopSpaceRaw).wire : nil
             client.sendViewport(Viewport(width: Double(panel.width),
                                          height: Double(panel.height),
                                          scale: textScale,
                                          fps: fps,
-                                         room: room))
+                                         room: room,
+                                         desktopSpace: density))
         }
     }
 

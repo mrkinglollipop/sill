@@ -23,7 +23,7 @@ func check(_ name: String, _ ok: Bool) { if !ok { fails += 1; print("FAIL", name
 let names: Set<String> = [
     "quality", "resolution", "frameRate", "fullScreen",
     "virtualDisplay", "fillPicture", "virtualDesktop", "virtualDesktopApps", "hdr", "prioritizeSpeed", "startOnVirtual", "bringWindows",
-    "fillDesktop", "smoothing", "evenMotion", "largerPicture", "startInFullScreen", "shake", "pictureInPicture", "statsForNerds",
+    "fillDesktop", "desktopSize", "smoothing", "evenMotion", "largerPicture", "startInFullScreen", "shake", "pictureInPicture", "statsForNerds",
     "sendAudio", "mute", "camera", "cameraPosition", "cameraMirror", "microphone",
     "touchMode", "trackpadSpeed", "holdThenDrag", "reverseScrolling", "followPointer", "thumbnailHold", "gestures", "pinch", "rotate",
     "textFields", "suggestions", "hideThumbnails", "clipboard", "pasteRightAway", "clipboardImages", "paste", "laptopKeyboard", "laptopFlat", "creaseStrip", "swipeToType", "wordSuggestions", "arrowKeys", "functionKeys",
@@ -75,7 +75,7 @@ all.macSettings = true; all.virtualDesktop = true; all.hdr = true; all.directWir
 all.microphone = true; all.iPad = true; all.pencilRowsUnder = true; all.pictureInPicture = true; all.largerPicture = true
 all.hideThumbnails = true; all.arrowKeys = true; all.macKeyCommands = true; all.touchMode = true; all.clipboard = true
 all.sendFiles = true; all.getFiles = true; all.syncFolder = true; all.camera = true; all.unlock = true; all.fullScreen = true
-all.appIcon = true; all.duo = true; all.laptopKeyboard = true; all.aroundCamera = true; all.fastScreen = true; all.language = true
+all.appIcon = true; all.duo = true; all.laptopKeyboard = true; all.aroundCamera = true; all.fastScreen = true; all.language = true; all.desktopSize = true
 all.fillPicture = true; all.virtualDesktopApps = true; all.fillDesktop = true; all.cameraRowsUnder = true; all.rotate = true
 all.clipboardRowsUnder = true; all.clipboardImages = true; all.standardFunctionKeys = true; all.optionAsCommand = true; all.capsLock = true
 all.syncNotices = true; all.syncOwnNotices = true; all.pairsHere = true; all.controllerTrackpad = true; all.laptopKeyboardRowsUnder = true; all.tips = true; all.setup = true; all.liveActivities = true
@@ -99,7 +99,8 @@ let goes: [(String, Set<Setting>, Set<Setting>)] = [
     ("no hardware keyboard", without { $0.optionAsCommand = false; $0.capsLock = false }, [.optionAsCommand, .capsLock]),
     ("Caps Lock on a Mac", without { $0.capsLock = false }, [.capsLock]),
     ("the Pencil's three", without { $0.pencilRowsUnder = false }, [.pencilIgnoresFingers, .pencilSmoothing, .pencilOutline]),
-    ("an iPhone", without { $0.iPad = false }, [.pencil, .pencilIgnoresFingers, .pencilSmoothing, .pencilOutline]),
+    ("an iPhone", without { $0.iPad = false }, [.desktopSize, .pencil, .pencilIgnoresFingers, .pencilSmoothing, .pencilOutline]),
+    ("a Mac that does not read Desktop Size", without { $0.desktopSize = false }, [.desktopSize]),
     ("Touch Controller off", without { $0.controllerTrackpad = false }, [.controllerTrackpad]),
     ("the folder's notices", without { $0.syncNotices = false }, [.syncNotices, .syncOwnNotices]),
     ("this device's own among them", without { $0.syncOwnNotices = false }, [.syncOwnNotices]),

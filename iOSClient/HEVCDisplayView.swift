@@ -14,9 +14,7 @@ final class HEVCDisplayView: UIView {
     /// shows what it decodes, never the sublayers above (the pointer sprite, the DEBUG readout).
     var sampleBufferLayer: AVSampleBufferDisplayLayer { displayLayer }
 
-    private var formatDescription: CMVideoFormatDescription?
-    private var waitingForKeyframe = true
-    private var lastParameterSets: Data?
+    private var decoder = HEVCDecoderReadiness<CMVideoFormatDescription>()
     /// The curve the stream's format says (HDRPicture): `off` is today's 8-bit picture. On `renderQueue`.
     private var hdr = HDRChoice.off
     /// The same on main, at each change: the client draws an HDR picture with the system's layer alone, whatever Picture
@@ -365,12 +363,23 @@ final class HEVCDisplayView: UIView {
     func apply(_ ps: ParameterSets) {
         // The host repeats the parameter sets with every keyframe. Only a real change (a new source,
         // a resize) needs a new format description and a blank layer; a repeat must not flicker.
-        let encoded = ps.encoded()
-        if encoded == lastParameterSets, formatDescription != nil { return }
-        lastParameterSets = encoded
-        guard let desc = Self.format(ps) else { return }
-        formatDescription = desc
-        waitingForKeyframe = true
+        let update = decoder.updateFormat(parameterSets: ps.encoded()) { Self.format(ps) }
+        let desc: CMVideoFormatDescription
+        switch update {
+        case .unchanged:
+            return
+        case .failed:
+            // A source change must not leave the previous window visible during recovery.
+            displayLayer.flushAndRemoveImage()
+            ownRenderer?.blank()
+            clearAfterSystem?.blank()
+            flushAfterOwn = false
+            decodeTimer = nil
+            onNeedsKeyframe?()
+            return
+        case .installed(let format):
+            desc = format
+        }
         #if DEBUG
         print("display: the frames' format: \(HDRPicture.told(desc))")
         #endif
@@ -420,15 +429,15 @@ final class HEVCDisplayView: UIView {
         #if DEBUG
         print("display: \(on ? "frozen: Picture in Picture is paused" : "frozen no more: waiting for a keyframe")")
         #endif
-        guard !on, formatDescription != nil else { return }
-        waitingForKeyframe = true
+        guard !on, decoder.format != nil else { return }
+        decoder.waitForKeyframe()
         onNeedsKeyframe?()
     }
 
     /// A locked Mac (docs/locked-mac-plan.md): the picture removed at once, nothing shown until the next
     /// keyframe, the format kept. On `renderQueue` (the client's network queue), as `apply` and `enqueue`.
     func blank() {
-        waitingForKeyframe = true
+        decoder.waitForKeyframe()
         displayLayer.flushAndRemoveImage()
         ownRenderer?.blank()
         clearAfterSystem?.blank()       // a renderer's last picture kept for a handover goes too: the Mac is locked
@@ -535,22 +544,20 @@ final class HEVCDisplayView: UIView {
             ownRenderer = renderer
             renderer?.onNeedsKeyframe = { [weak self] in self?.onNeedsKeyframe?() }
             renderer?.clock = clock
-            if let renderer, let desc = formatDescription { renderer.setFormat(desc) }
+            if let renderer, let desc = decoder.format { renderer.setFormat(desc) }
         }
         feedsSystem = system
         flushAfterOwn = handover.keepSystem
         if !system, !handover.keepSystem { displayLayer.flushAndRemoveImage() }
-        guard starts, formatDescription != nil else { return }
-        waitingForKeyframe = true
+        guard starts, decoder.format != nil else { return }
+        decoder.waitForKeyframe()
         onNeedsKeyframe?()
     }
 
     /// Session over: drop the picture and forget the format so the next Mac starts clean. (A frozen picture
     /// is let go by the client on `renderQueue`, after any freeze still queued: `setFrozen(false)`.)
     func clear() {
-        formatDescription = nil
-        lastParameterSets = nil
-        waitingForKeyframe = true
+        decoder = HEVCDecoderReadiness()
         let wasHDR = hdr.isOn
         hdr = .off
         #if DEBUG
@@ -593,28 +600,20 @@ final class HEVCDisplayView: UIView {
     /// One frame of the stream; `stamp`: when the Mac made it (the message's header), for what `clock` counts.
     func enqueue(_ data: Data, isKeyframe: Bool, stamp: Double = .nan) {
         // Picture in Picture paused: nothing decoded, the last picture kept (`setFrozen`).
-        guard let desc = formatDescription, !frozen else { return }
-        let arrived = CACurrentMediaTime()
-        let resuming = waitingForKeyframe
-        if waitingForKeyframe {
-            decodeTimer = nil           // what follows no longer builds on what it decoded
-            guard isKeyframe else { waitedCount += 1; return }
-            waitingForKeyframe = false
+        guard !frozen else { return }
+        guard let desc = decoder.formatForSample(isKeyframe: isKeyframe) else {
+            if decoder.format != nil {
+                decodeTimer = nil       // what follows no longer builds on what it decoded
+                waitedCount += 1
+            }
+            return
         }
+        let arrived = CACurrentMediaTime()
+        let resuming = decoder.waitingForKeyframe
+        if resuming { decodeTimer = nil }
         #if DEBUG
         if HDRTest.logs, isKeyframe, hdr.isOn { measure(data, desc) }
         #endif
-
-        let count = data.count
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count, blockAllocator: nil,
-                                                 customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0,
-                                                 blockBufferOut: &block) == noErr, let block,
-              CMBlockBufferAssureBlockMemory(block) == noErr else { return }
-        let replaced = data.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: count)
-        }
-        guard replaced == noErr else { return }
 
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
         // While the screen's refreshes are known a frame carries a time, on the host's clock, which the layer reads it on with no
@@ -636,17 +635,11 @@ final class HEVCDisplayView: UIView {
         LatencyTest.shared?.came(stamp: stamp, arrived: arrived, at: time)      // -SillLatency
         if stampsFrames, time == nil { timing.presentationTimeStamp = CMTime(seconds: arrived, preferredTimescale: 1_000_000) }
         #endif
-        var size = count
-        var sample: CMSampleBuffer?
-        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: desc, sampleCount: 1,
-                                        sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                                        sampleSizeEntryCount: 1, sampleSizeArray: &size,
-                                        sampleBufferOut: &sample) == noErr, let sample else { return }
-
-        // One without a time shows as soon as it is decoded.
-        if time == nil, let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
-           let first = attachments.firstObject as? NSMutableDictionary {
-            first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+        guard let sample = Self.makeSample(data, format: desc, timing: timing, immediately: time == nil) else {
+            // Later frames may reference the sample we could not build.
+            decoder.waitForKeyframe()
+            onNeedsKeyframe?()
+            return
         }
 
         // Picture Smoothing (`useRoute`): Sill's renderer decodes its own copy; the system's layer is fed only
@@ -655,13 +648,17 @@ final class HEVCDisplayView: UIView {
         // that ends a wait, or the client would go on asking the Mac for one.
         // Never an HDR picture, which it would draw in 8 bits with its light wrong: the client gives those to the system's
         // layer alone (`onHDR`), a moment after their format came.
-        var back = resuming
+        // Whose acceptance ends the wait is the route that draws the picture a person sees (`PictureRecovery`): with
+        // Picture in Picture offered the system's layer is fed too, hidden under Picture Smoothing, and its accepting
+        // must not end the wait while the visible renderer refuses.
+        let route = PictureRecovery.Route(feedsSystem: feedsSystem, ownRenderer: ownRenderer != nil, hdr: hdr.isOn)
+        var own = PictureFrameOutcome.notFed
         if let ownRenderer, !hdr.isOn {
             clock.came(at: arrived, own: true, stamp: stamp, turn: turn)
             switch ownRenderer.decode(sample, isKeyframe: isKeyframe, arrived: arrived, at: turn?.at) {
-            case .wait: if !feedsSystem { waitedCount += 1 }
-            case .restart: back = true
-            case .decode: break
+            case .wait: own = .refused
+            case .restart: own = .restarted
+            case .decode: own = .accepted
             }
         } else {
             if decodeTimer == nil, isKeyframe, clock.timesDecoding(at: arrived) {
@@ -670,10 +667,17 @@ final class HEVCDisplayView: UIView {
             if let timer = decodeTimer, !timer.decode(sample, arrived: arrived) { decodeTimer = nil }
         }
         guard feedsSystem else {
-            if back { onPictureBack?() }
+            let decision = PictureRecovery.decide(route: route, resuming: resuming, own: own, systemAccepted: false)
+            if decision.waited { waitedCount += 1 }
+            if decision.keyframeReached { decoder.keyframeEnqueued() }
+            if decision.pictureBack { onPictureBack?() }
             return
         }
-        if back, !resuming { onPictureBack?() }
+        // A restart while the stream was not waiting is the renderer's own recovery: tell it back before the
+        // system layer is checked, as before.
+        if !resuming, PictureRecovery.decide(route: route, resuming: false, own: own, systemAccepted: false).pictureBack {
+            onPictureBack?()
+        }
         var lost: Error?
         #if DEBUG
         if resuming, interruptedAt != nil, keyframesToLose > 0 {     // -SillKeyframeLost
@@ -682,12 +686,19 @@ final class HEVCDisplayView: UIView {
             lost = NSError(domain: "SillKeyframeLost", code: 0)
         }
         #endif
-        if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming) { return }
-        if resuming { resumedAt = CACurrentMediaTime() }
+        // The keyframe the system layer's flush throws away says back and lost again. When Sill's renderer draws
+        // and refused this keyframe, the hidden layer's flush is not the visible picture back.
+        let visibleTook = route.painter == .system || own == .accepted || own == .restarted
+        if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming && visibleTook) { return }
+        let decision = PictureRecovery.decide(route: route, resuming: resuming, own: own, systemAccepted: true)
+        if decision.keyframeReached {
+            decoder.keyframeEnqueued()
+            resumedAt = CACurrentMediaTime()
+        }
         if ownRenderer == nil || hdr.isOn { clock.came(at: arrived, own: false, stamp: stamp, turn: turn) }
-        displayLayer.enqueue(sample)
-        if resuming { systemShowed() }      // a renderer it took over from goes once this frame shows
-        if resuming {
+        if decision.feedSystem { displayLayer.enqueue(sample) }
+        if decision.keyframeReached { systemShowed() }      // a renderer it took over from goes once this frame shows
+        if resuming, decision.pictureBack {
             #if DEBUG
             if let at = interruptedAt {
                 print("display: the picture is back, \(Int(((CACurrentMediaTime() - at) * 1000).rounded())) ms after it was interrupted")
@@ -697,6 +708,36 @@ final class HEVCDisplayView: UIView {
             #endif
             onPictureBack?()
         }
+    }
+
+    /// `immediately`: a frame without a time shows as soon as it is decoded.
+    private static func makeSample(_ data: Data, format: CMVideoFormatDescription, timing: CMSampleTimingInfo,
+                                   immediately: Bool) -> CMSampleBuffer? {
+        let count = data.count
+        guard count > 0 else { return nil }
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count, blockAllocator: nil,
+                                                 customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0,
+                                                 blockBufferOut: &block) == noErr, let block,
+              CMBlockBufferAssureBlockMemory(block) == noErr else { return nil }
+        let replaced = data.withUnsafeBytes { raw in
+            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: count)
+        }
+        guard replaced == noErr else { return nil }
+
+        var timing = timing
+        var size = count
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
+                                        sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                        sampleSizeEntryCount: 1, sampleSizeArray: &size,
+                                        sampleBufferOut: &sample) == noErr, let sample else { return nil }
+
+        if immediately, let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
+           let first = attachments.firstObject as? NSMutableDictionary {
+            first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+        }
+        return sample
     }
 
     /// Whether the picture was interrupted: the layer failed (its `status`, with its `error`), could
@@ -713,7 +754,7 @@ final class HEVCDisplayView: UIView {
     /// when it flushed.
     @discardableResult
     func checkLayer(_ why: String, failedToDecode: Error? = nil, droppingKeyframe: Bool = false) -> Bool {
-        guard formatDescription != nil else { return false }    // no picture yet: nothing to lose
+        guard decoder.format != nil else { return false }    // no picture yet: nothing to lose
         guard feedsSystem else { return false }     // Picture Smoothing alone draws: the layer holds nothing
         let failed = displayLayer.status == .failed || displayLayer.error != nil
         let needsFlush = displayLayer.requiresFlushToResumeDecoding
@@ -727,7 +768,7 @@ final class HEVCDisplayView: UIView {
         if interruptedAt == nil { interruptedAt = CACurrentMediaTime() }
         #endif
         displayLayer.flush()
-        waitingForKeyframe = true
+        decoder.waitForKeyframe()
         if droppingKeyframe { onPictureBack?() }    // first: both reach the client in this order
         onNeedsKeyframe?()
         return true
@@ -778,7 +819,7 @@ final class HEVCDisplayView: UIView {
     /// A sample of noise behind an HEVC NAL length far longer than the sample, marked a keyframe to be
     /// shown at once, in the stream's own format: the decoder refuses it.
     private func breakLayer() {
-        guard let desc = formatDescription else { print("display: -SillLayerFail: no picture to break"); return }
+        guard let desc = decoder.format else { print("display: -SillLayerFail: no picture to break"); return }
         var bytes: [UInt8] = [0x7F, 0xFF, 0xFF, 0xFF, 0x26, 0x01]
         bytes += (0..<506).map { _ in UInt8.random(in: 0...255) }
         var block: CMBlockBuffer?

@@ -130,3 +130,115 @@ struct KeyframeRecovery {
         return .askNow
     }
 }
+
+/// What the display's decoder needs before it can take a sample: an installed format (made from
+/// the stream's parameter sets), and a keyframe after any change or interruption. The parameter
+/// sets come before every keyframe on the wire, so a repeated set switches nothing; a format that
+/// could not be made leaves no format installed, and the same sets are tried again next time they
+/// come. A sample that cannot be built, or a flush, holds deltas back until a keyframe reaches the
+/// layer. Pure; `Tests/checks/keyframe-recovery` checks it.
+struct HEVCDecoderReadiness<Format> {
+    enum FormatUpdate {
+        case unchanged
+        case installed(Format)
+        case failed
+    }
+
+    private var installed: (parameterSets: Data, format: Format)?
+    private(set) var waitingForKeyframe = true
+    var format: Format? { installed?.format }
+
+    mutating func updateFormat(parameterSets: Data, makeFormat: () -> Format?) -> FormatUpdate {
+        if installed?.parameterSets == parameterSets { return .unchanged }
+        waitForKeyframe()
+        guard let format = makeFormat() else {
+            installed = nil
+            return .failed
+        }
+        installed = (parameterSets, format)
+        return .installed(format)
+    }
+
+    func formatForSample(isKeyframe: Bool) -> Format? {
+        guard !waitingForKeyframe || isKeyframe else { return nil }
+        return format
+    }
+
+    mutating func waitForKeyframe() { waitingForKeyframe = true }
+
+    mutating func keyframeEnqueued() { waitingForKeyframe = false }
+}
+
+/// Who draws the picture a person sees for the frames now, and so whose acceptance of a keyframe
+/// ends a recovery. Pure; `Tests/checks/keyframe-recovery` checks it.
+enum PicturePainter: Equatable {
+    /// The system's video layer: Automatic, an HDR picture (Sill's renderer draws in 8 bits), or
+    /// Picture in Picture showing (its route is the system's layer alone).
+    case system
+    /// Sill's own renderer (Picture Smoothing), with or without the system's layer fed beside it
+    /// while Picture in Picture is offered.
+    case own
+}
+
+/// What one renderer did with a frame (`HEVCDisplayView.enqueue`), for the recovery decision.
+enum PictureFrameOutcome: Equatable {
+    /// The frame was handed to the decoder (or its keyframe reached it).
+    case accepted
+    /// A keyframe started a decoder that was gone.
+    case restarted
+    /// The renderer wants a keyframe and this frame is not one (or its decoder is gone).
+    case refused
+    /// The renderer is not fed these frames.
+    case notFed
+}
+
+/// The display view's recovery decision for one frame, kept pure as a stand-in for the UIKit view.
+/// The path that actually draws the picture a person sees is the one whose keyframe must reach it:
+/// a hidden layer accepting beside it never ends the wait while the visible one refuses, and a
+/// hidden layer refusing never holds the wait once the visible one accepts. The route is the one
+/// in effect for this frame (a handover's incoming path).
+struct PictureRecovery {
+    /// The route the display view is feeding (`PictureSmoothing.route`), and whether it draws an
+    /// HDR picture. The painter is Sill's renderer whenever one is fed a non-HDR picture, even
+    /// with the system's layer fed beside it for Picture in Picture's offer; otherwise the system's.
+    struct Route: Equatable {
+        var feedsSystem: Bool
+        var ownRenderer: Bool
+        var hdr: Bool
+        var painter: PicturePainter { ownRenderer && !hdr ? .own : .system }
+    }
+
+    /// What `HEVCDisplayView.enqueue` does with this frame for recovery.
+    struct Decision: Equatable {
+        /// Report the picture back (`onPictureBack`).
+        var pictureBack = false
+        /// The keyframe reached the decoder gating frames (`decoder.keyframeEnqueued`, when waiting).
+        var keyframeReached = false
+        /// The visible renderer refused a frame that was not fed anywhere else (`waitedCount`).
+        var waited = false
+        /// Hand the frame to the system's layer (it is on the route and accepted it).
+        var feedSystem = false
+    }
+
+    static func decide(route: Route, resuming: Bool, own: PictureFrameOutcome, systemAccepted: Bool) -> Decision {
+        var decision = Decision()
+        let ownAccepted = own == .accepted || own == .restarted
+        let systemTook = route.feedsSystem && systemAccepted
+        switch route.painter {
+        case .own:
+            if own == .refused { decision.waited = !route.feedsSystem }
+            if ownAccepted { decision.pictureBack = resuming || own == .restarted }
+        case .system:
+            if resuming, systemTook { decision.pictureBack = true }
+        }
+        decision.feedSystem = systemTook
+        // The keyframe clears the stream's readiness gate only when a fed path took it. With the
+        // system's layer fed it gates that layer; with Sill's renderer alone, the renderer's frame.
+        if route.feedsSystem {
+            decision.keyframeReached = resuming && systemTook
+        } else {
+            decision.keyframeReached = resuming && route.painter == .own && ownAccepted
+        }
+        return decision
+    }
+}

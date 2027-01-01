@@ -35,12 +35,71 @@ public struct Viewport: Codable, Hashable {
     /// (the 800-point floor). An older host skips the key; a host never refuses a viewport for it (`ViewportBounds.screen`
     /// takes one within its bounds, else none), and a device holds it (`held`).
     public var screen: ViewportScreen?
+    /// This iPad's Desktop Size (`DesktopDensity`: "standard", "more" or "most"), set on the device itself and sent
+    /// with every viewport so a Mac can size the Virtual Desktop (or Sill's own display on a Mac with no screen) in
+    /// the iPad's shape with more room. Nil from every device before it, and from an iPhone: the Mac sizes it as before
+    /// (an iPad at its own points; an iPhone pixel for pixel). An older host skips the key; a host never refuses a
+    /// viewport for it, and an unknown word is Standard. A change sends a new viewport, which a Mac follows live.
+    public var desktopSpace: String?
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
-                room: ViewportRoom? = nil, screen: ViewportScreen? = nil) {
+                room: ViewportRoom? = nil, screen: ViewportScreen? = nil, desktopSpace: String? = nil) {
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
         self.room = room
         self.screen = screen
+        self.desktopSpace = desktopSpace
+    }
+}
+
+/// An iPad's Desktop Size: how much Mac desktop fits on its screen (its own Settings › Picture and Display › Desktop
+/// Size; macOS draws the display at 2x and the Mac captures at most the iPad's own pixels, so text stays sharp and the
+/// stream is no heavier than the iPad can show). Standard is the device's own points (as every iPad was before it);
+/// More Space and Most Space give the display that many times the points each way, in the same shape. Only an iPad
+/// sends it (`Viewport.desktopSpace`); an iPhone keeps its pixel-for-pixel desktop. A host that reads no word it
+/// knows, or no word at all, sizes the device as Standard.
+public enum DesktopDensity: String, CaseIterable, Sendable {
+    case standard, more, most
+
+    /// What a host says in its window list (`WindowList.desktopSpace`): 1 is this choice. A later generation says 2
+    /// and goes only to a peer that says so.
+    public static let generation = 1
+    /// UserDefaults key on the device, and its starting value: an iPad starts on More Space where the person has
+    /// never chosen; Standard is stored once they choose it.
+    public static let defaultsKey = "ipadDesktopSpace"
+    public static let defaultWord = DesktopDensity.more.rawValue
+
+    /// The points each way the desktop has over the device's own: 1, 1.25 or 1.5.
+    public var factor: Double {
+        switch self {
+        case .standard: return 1
+        case .more: return 1.25
+        case .most: return 1.5
+        }
+    }
+
+    /// The choice a stored word or wire word names; anything else (nil, an older peer's or a future one) is Standard.
+    public static func read(_ word: String?) -> DesktopDensity {
+        word.flatMap(DesktopDensity.init(rawValue:)) ?? .standard
+    }
+
+    /// What a device sends for this choice: nil for Standard (the Mac sizes it as every device did before), else
+    /// the wire word.
+    public var wire: String? { self == .standard ? nil : rawValue }
+
+    /// Whether a Mac takes it: its window list says `desktopSpace` 1 or more.
+    public static func offered(host: Int?) -> Bool { (host ?? 0) >= generation }
+
+    /// The row in this iPad's Settings, and its footnote.
+    public static let rowTitle = String(localized: "Desktop Size")
+    public static let footnote = String(localized: "Standard fits your Mac’s desktop to this iPad at its usual size. More Space and Most Space fit more of it on the screen, with smaller controls. The picture stays sharp and no heavier than your iPad can show.")
+
+    /// The row's name and choices in the device's Settings: the words iPadOS uses for more room on a screen.
+    public var title: String {
+        switch self {
+        case .standard: return String(localized: "Standard")
+        case .more: return String(localized: "More Space")
+        case .most: return String(localized: "Most Space")
+        }
     }
 }
 
@@ -136,6 +195,8 @@ public enum ViewportBounds {
                                 height: min(max(r.height, sides.lowerBound), sides.upperBound))
         }
         held.screen = v.screen.flatMap { ViewportBounds.screen($0) }
+        // A word this Sill does not know (a newer device's) is Standard; never a reason to refuse the viewport.
+        held.desktopSpace = v.desktopSpace.flatMap { DesktopDensity(rawValue: $0)?.rawValue }
         return held
     }
 

@@ -186,6 +186,65 @@ check(VDS.device(space: upFS, screen: pro, refused: ["589x1189@2"]) == size(800,
       "an iPhone's size macOS did not keep this run: the size that works, 800×1614 (Noah's run 5 size)")
 check(VDS.device(space: upFS, screen: pro, refused: ["1101x589@2"]) == size(589, 1189), "another size refused: pixel for pixel still")
 check(VDS.device(space: nil, screen: pro) == nil, "no space: none")
+
+// An iPad's Desktop Size (Viewport.desktopSpace, DesktopDensity): Standard is its own points as before; More Space
+// (1.25×) and Most Space (1.5×) give the display that many times the points each way, in the iPad's exact shape,
+// upright or sideways. A 13-inch iPad Pro's Full Screen space is 1376 × 1032 points (upright 1032 × 1376).
+let pad13 = VDS.Screen(pixelWidth: 2064, pixelHeight: 2752, scale: 2, phone: false)
+let ipadLand = CGSize(width: 1376, height: 1032), ipadUpright = CGSize(width: 1032, height: 1376)
+let more = 1.25, most = 1.5
+check(VDS.device(space: ipadLand, screen: pad13) == size(1376, 1032), "iPad 13-inch Standard, sideways: 1376×1032")
+check(VDS.device(space: ipadLand, screen: pad13, factor: more) == size(1720, 1290), "iPad 13-inch More Space, sideways: 1720×1290")
+check(VDS.device(space: ipadLand, screen: pad13, factor: most) == size(2064, 1548), "iPad 13-inch Most Space, sideways: 2064×1548")
+check(VDS.device(space: ipadUpright, screen: pad13) == size(1032, 1376), "iPad 13-inch Standard, upright: 1032×1376")
+check(VDS.device(space: ipadUpright, screen: pad13, factor: more) == size(1290, 1720), "iPad 13-inch More Space, upright: 1290×1720")
+check(VDS.device(space: ipadUpright, screen: pad13, factor: most) == size(1548, 2064), "iPad 13-inch Most Space, upright: 1548×2064")
+// The shape is the space's at every choice and every turn: no letterboxing.
+for (name, space) in [("sideways", ipadLand), ("upright", ipadUpright)] {
+    for f in [1.0, more, most] {
+        if let s = VDS.device(space: space, screen: pad13, factor: f) {
+            let a = Double(s.widthPt) / Double(s.heightPt), b = space.width / space.height
+            check(abs(a - b) / b < 0.001, "iPad 13-inch \(name) at \(f)×: the space's shape kept (\(a) vs \(b))")
+        } else { check(false, "iPad 13-inch \(name) at \(f)×: none") }
+    }
+}
+// An iPad mini's Standard is grown to the 800-point floor (1218 × 800); More Space and Most Space are past it and keep
+// their own size: 1416 × 930 and 1700 × 1116 sideways, and turned.
+let miniLand = CGSize(width: 1133, height: 744), miniTurn = CGSize(width: 744, height: 1133)
+check(VDS.device(space: miniLand, screen: nil, factor: more) == size(1416, 930) && VDS.device(space: miniTurn, screen: nil, factor: more) == size(930, 1416),
+      "iPad mini More Space: 1416×930 / 930×1416")
+check(VDS.device(space: miniLand, screen: nil, factor: most) == size(1700, 1116) && VDS.device(space: miniTurn, screen: nil, factor: most) == size(1116, 1700),
+      "iPad mini Most Space: 1700×1116 / 1116×1700")
+// An iPhone keeps its pixel-for-pixel desktop whatever a factor says; a device that says no screen is sized as before.
+check(VDS.device(space: upFS, screen: pro, factor: most) == size(589, 1189), "an iPhone ignores Desktop Size: pixel for pixel")
+check(VDS.device(space: ipadLand, screen: nil, factor: more) == size(1720, 1290), "no screen: the factor still gives the space's own shape")
+// A size macOS did not keep this run falls back to Standard (the size that worked), and stays there while refused.
+check(VDS.device(space: ipadLand, screen: pad13, refused: ["1720x1290@2"], factor: more) == size(1376, 1032),
+      "iPad More Space refused this run: Standard, the size that worked")
+check(VDS.device(space: ipadLand, screen: pad13, refused: ["1376x1032@2"], factor: more) == size(1720, 1290),
+      "another size refused: More Space still")
+// A make that did not come up at More Space is made again at Standard (afterMake's rule, worksSize being Standard).
+check(VDS.afterMake(asked: size(1720, 1290), came: size(1376, 1032), works: size(1376, 1032)) == .again(size(1376, 1032)),
+      "More Space came up at another size: made again at Standard")
+check(VDS.afterMake(asked: size(1720, 1290), came: size(1720, 1290), works: size(1376, 1032)) == .kept, "More Space came as asked: kept")
+// Every random iPad space at each factor: never a side under 800 or over 4096, the shape kept, and Standard unchanged.
+var densWrong = 0
+for _ in 0..<5000 {
+    let w = Double.random(in: 400...3000, using: &rng), h = Double.random(in: 400...3000, using: &rng)
+    let space = CGSize(width: w, height: h)
+    for f in [1.0, more, most] {
+        guard let s = VDS.device(space: space, screen: nil, factor: f), let base = VDS.device(space: space) else { densWrong += 1; continue }
+        if f == 1 && s != base { densWrong += 1 }
+        if min(s.widthPt, s.heightPt) < 800 || max(s.widthPt, s.heightPt) > 4096 { densWrong += 1 }
+        let want = VDS.device(space: CGSize(width: w * f, height: h * f))
+        if s != want { densWrong += 1 }
+    }
+}
+check(densWrong == 0, "5,000 random spaces at 1×, 1.25× and 1.5×: bounds kept, Standard unchanged, same as scaling the space")
+// A very wide space (over 4096 : 800): each side still held to 800…4096 at every factor.
+if let wide = VDS.device(space: CGSize(width: 8000, height: 1000), factor: most) {
+    check(wide.widthPt <= 4096 && wide.heightPt >= 800, "a very wide space at Most Space: held to 4096 : 800")
+} else { check(false, "a very wide space at Most Space: none") }
 check(VDS.phone(space: CGSize(width: 16384, height: 1000), scale: 3) == size(4096, 250), "past 4096 points: shrunk evenly (16384×1000 at 3x)")
 // 20,000 random iPhone spaces at 2x and 3x: at 2x always; pixel for pixel (each side half the space's pixels, at most one
 // pixel spare) exactly when that is at least 540 a side and 800 on the longer; else grown evenly to them, the shape kept
@@ -665,10 +724,15 @@ check(VDS.FollowWay.allCases == [.nextMake, .newModes, .remake], "no way by the 
 // The backing: its own pixels; following a device, a square of 4096 pixels (the encoder's widest picture, #295), never
 // less than its own, which holds every iPhone's and iPad's space both ways (rule B, Noah's first try of 2026-11-24).
 func bk(_ w: Int, _ h: Int) -> VDS.Backing { VDS.Backing(wide: w, high: h) }
-check(VDS.backingCap == 4096, "the cap 4096 px")
-check(VDS.backing(made: mini, follows: true) == bk(4096, 4096), "an iPad mini's: the cap's square")
-check(VDS.backing(made: size(1376, 1032), follows: true) == bk(4096, 4096), "an iPad Pro 13-inch's: the cap's square")
-check(VDS.backing(made: size(2600, 800), follows: true) == bk(5200, 4096),
+check(VDS.backingCap == 4128, "the cap 4128 px: an iPad Pro 13-inch at Most Space, 2064×1548 pt at 2x")
+check(VDS.backing(made: mini, follows: true) == bk(4128, 4128), "an iPad mini's: the cap's square")
+check(VDS.backing(made: size(1376, 1032), follows: true) == bk(4128, 4128), "an iPad Pro 13-inch's: the cap's square")
+check(VDS.backing(made: size(2064, 1548), follows: true) == bk(4128, 4128), "…and made at Most Space: still 4128 px each way, holding its upright turn (3096×4128 px)")
+check(VDS.fits(size(2064, 1548), VDS.backing(made: size(1376, 1032), follows: true))
+      && VDS.fits(size(1548, 2064), VDS.backing(made: size(1376, 1032), follows: true))
+      && VDS.fits(size(1548, 2064), VDS.backing(made: size(2064, 1548), follows: true)),
+      "a display made at Standard follows live to Most Space and turns there; one made at Most Space holds its turn")
+check(VDS.backing(made: size(2600, 800), follows: true) == bk(5200, 4128),
       "a display made past the cap: its own pixels that way, the cap the other (\(VDS.backing(made: size(2600, 800), follows: true)))")
 check(VDS.backing(made: size(1920, 1080), follows: false) == bk(3840, 2160), "a chosen size never follows: its own pixels, as every display Sill made")
 check(VDS.backing(made: VDS.Size(widthPt: 1920, heightPt: 1080, scale: 1), follows: false) == bk(1920, 1080), "at 1x: its points")
@@ -737,8 +801,8 @@ check(VDS.cause(roomBefore: cs(1000, 700), room: cs(1000, 1200), panelBefore: cs
       "a window resized taller than wide: not a turn")
 check(VDS.cause(roomBefore: nil, room: roomL, panelBefore: nil, panel: roomL) == .unknown
       && VDS.cause(roomBefore: roomL, room: nil, panelBefore: roomL, panel: cs(1117, 618)) == .unknown, "no room from it: not known")
-check(VDS.Cause.controls(hidden: true).settle == 0 && VDS.Cause.controls(hidden: nil).settle == 0 && VDS.Cause.device.settle == 0,
-      "a tap, another device: at once")
+check(VDS.Cause.controls(hidden: true).settle == 0 && VDS.Cause.controls(hidden: nil).settle == 0 && VDS.Cause.device.settle == 0
+      && VDS.Cause.density.settle == 0, "a tap, another device, a new Desktop Size: at once")
 check(VDS.Cause.room(turned: true).settle == 1 && VDS.Cause.room(turned: false).settle == 1 && VDS.Cause.unknown.settle == 1
       && VDS.Cause.shown.settle == 1 && VDS.Follow.settle == 1, "a turn of the hand, not known, shown again: 1 s steady")
 
@@ -1072,6 +1136,11 @@ check(line(.room(turned: false), .remake, device: "iPad", to: size(1000, 800)) =
       "a space that is no turn, remade")
 check(VDS.followLine("Headless display", device: "iPhone", why: turnCause, from: mini, to: miniUp, step: .inPlace, outcome: .done(ms: 700))
       == "Headless display: iPhone turned; followed in place in 700 ms: 800×1218 pt @2×.", "the headless display's, no rate known")
+check(line(.density, .inPlace, .done(ms: 350), to: size(1720, 1290)) == "Virtual Desktop: iPad mini chose another Desktop Size; followed in place in 350 ms: 1720×1290 pt @2× at 60 Hz.",
+      "a new Desktop Size followed live: \(line(.density, .inPlace, .done(ms: 350), to: size(1720, 1290)) ?? "nil")")
+check(line(.density, .inPlace, .fellBack(.refused, ms: 900), to: size(1720, 1290))
+      == "Virtual Desktop: iPad mini chose another Desktop Size; not followed in place: applySettings: answered NO; back at 1218×800 pt @2× in 900 ms; the next one is made at 1720×1290 pt.",
+      "a Desktop Size refused: back at the size that worked, calmly: \(line(.density, .inPlace, .fellBack(.refused, ms: 900), to: size(1720, 1290)) ?? "nil")")
 check(line(turnCause, .nothing) == nil && line(turnCause, .later) == nil && line(turnCause, .inPlace) == nil && line(turnCause, .inPlace, .wait) == nil,
       "nothing done, or not yet: no line")
 for (f, w) in [(IP.Failure.refused, "applySettings: answered NO"), (.late, "the display did not change in time"),
@@ -1088,7 +1157,7 @@ check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused, Stuck,l
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused"], on: true).line
       == "Test Virtual Desktop: its said display's steps: switch-refused (SILL_TEST_VD_STEPS), not as the probes measured them.", "its line")
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "switch-refused,sideways"], on: true).knobs == VDS.TestKnobs()
-      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "sideways"], on: true).line?.contains("ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated") == true,
+      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "sideways"], on: true).line?.contains("ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, make-fails-N (1 to 20), color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated") == true,
       "an unknown word: ignored whole, said")
 check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "late"], on: false).knobs == VDS.TestKnobs()
       && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "late"], on: false).line?.contains("ignored: it needs a test host's Virtual Desktop") == true,
@@ -1804,6 +1873,30 @@ for _ in 0..<20_000 {
         || shape > 2.0 / Double(f.width) + 2.0 / Double(f.height) + 1e-6 || (f.width + 4) * (f.height + 4) * fps <= budget { fitWrong += 1 }
 }
 check(fitWrong == 0, "20,000 random sizes and budgets: scaled only past the budget, then within it, even, the shape kept, the largest such (\(fitWrong) not)")
+// An iPad's Desktop Size capture cap: More Space and Most Space stream at most the iPad's own screen pixels (its area,
+// its shape kept, each side even), so text stays sharp and the stream is no heavier than the iPad can show.
+let padScreen = VDS.Screen(pixelWidth: 2064, pixelHeight: 2752, scale: 2, phone: false)
+func cap(_ w: Int, _ h: Int, _ f: Double, _ s: VDS.Screen? = padScreen, fps: Int = 120) -> [Int]? {
+    VB.densityCap(width: w, height: h, fps: fps, screen: s, factor: f).map { [$0.width, $0.height] }
+}
+check(cap(3440, 2580, 1.25) == [2752, 2064],
+      "More Space on a 13-inch iPad Pro: capture held to 2752×2064, its own pixels (\(String(describing: cap(3440, 2580, 1.25))))")
+check(cap(4128, 3096, 1.5) == [2752, 2064], "Most Space: also 2752×2064, not heavier than the iPad")
+check(cap(2752, 2064, 1) == nil, "Standard: already its own pixels, no cap")
+check(cap(3440, 2580, 1.5) == [2752, 2064], "Most Space sideways: same cap, turned with the shape")
+let phoneScreen = VDS.Screen(pixelWidth: 1179, pixelHeight: 2556, scale: 3, phone: true)
+check(cap(3440, 2580, 1.5, phoneScreen) == nil, "an iPhone: no Desktop Size cap")
+check(cap(3440, 2580, 1.5, nil) == nil && cap(1, 1, 1.5, fps: 0) == nil, "no screen or no rate: none")
+var capWrong = 0
+for _ in 0..<5000 {
+    let w = Int.random(in: 1600...5000, using: &rng), h = Int.random(in: 1600...5000, using: &rng), fps = [60, 120][Int.random(in: 0...1, using: &rng)]
+    let screen = VDS.Screen(pixelWidth: Int.random(in: 1400...2400, using: &rng), pixelHeight: Int.random(in: 2000...3000, using: &rng), scale: 2, phone: false)
+    guard let cap = VB.densityCap(width: w, height: h, fps: fps, screen: screen, factor: 1.5) else { continue }
+    let shape = abs(Double(cap.width) / Double(cap.height) / (Double(w) / Double(h)) - 1)
+    if cap.width * cap.height * fps > screen.pixelWidth * screen.pixelHeight * fps || cap.width % 2 != 0 || cap.height % 2 != 0
+        || cap.width > w || cap.height > h || shape > 2.0 / Double(cap.width) + 2.0 / Double(cap.height) + 1e-6 { capWrong += 1 }
+}
+check(capWrong == 0, "5,000 random captures under a density cap: within the iPad's pixels, even, the shape kept (\(capWrong) not)")
 // What this Mac's encoder carries, beside a chosen size (Noah's agreed point 2), from what Sill measured at run time.
 check(VB.encoderNote(width: 5504, height: 4128, hz: 120, encoder: VB.Encoder()) == nil, "nothing known: no note")
 check(VB.encoderNote(width: 3840, height: 2160, hz: 60, encoder: VB.Encoder(fps: 80)) == nil, "it carries it: no note")
@@ -3643,6 +3736,87 @@ for run in 0..<2_000 {
     var moved = b2
     check(DWL.bringBack(&moved, area: a, on: &m2) == DWL.BackCount(of: 1, moved: 1), "random \(run): moved on the Mac: left")
 }
+
+// MARK: The screenless Desktop's size loop
+let proPhone = VDS.Screen(pixelWidth: 1179, pixelHeight: 2556, scale: 3, phone: true)
+let pad13Screen = VDS.Screen(pixelWidth: 2064, pixelHeight: 2752, scale: 2, phone: false)
+let phoneFit = HeadlessFit.Target(device: "phone", size: size(589, 1189), screen: proPhone, factor: 1)
+let padFit = HeadlessFit.Target(device: "ipad", size: size(1720, 1290), screen: pad13Screen, factor: 1.25)
+let padTurn = HeadlessFit.Target(device: "ipad", size: size(1290, 1720), screen: pad13Screen, factor: 1.25)
+
+var headless = HeadlessFit(at: 0, fitted: phoneFit)
+check(!headless.needs(phoneFit) && headless.needs(padFit), "the same phone needs no resize; an iPad taking over does")
+headless.finished(padFit, actual: padFit.size, at: 2)
+check(headless.fitted == padFit && headless.changedAt == 2, "successful resize switches the cap to the device whose mode landed")
+check(headless.needs(padTurn) && headless.needs(phoneFit), "rotation and device takeover both change the live target")
+headless.saw(size(1440, 1080))
+check(!headless.needs(padFit) && !headless.needs(padTurn) && headless.needs(phoneFit),
+      "a manually selected size stays through rotation until another device takes over")
+
+// An older operation can finish while another client already owns the desktop. Recording the result
+// never writes to the live target; the next loop still compares against the newer client's viewport.
+headless.finished(phoneFit, actual: phoneFit.size, at: 3)
+check(headless.needs(padTurn), "an older phone operation finishing cannot swallow the newer iPad rotation")
+let intermediate = VDS.Size(widthPt: 2580, heightPt: 3440, scale: 1)
+headless.finished(padTurn, actual: intermediate, at: 5)
+check(headless.fitted == phoneFit, "a passing 1x mode does not replace the last verified capture budget")
+check(!headless.needs(padTurn), "after a refusal the same viewport waits instead of repeating the request")
+check(headless.needs(padFit), "a later target is not blocked by the refusal")
+headless.finished(padFit, actual: phoneFit.size, at: 20)
+check(headless.fitted == phoneFit && !headless.needs(padFit), "catalog timeout and rollback preserve the working size and cap")
+var unlistedFit = HeadlessFit(at: 0, fitted: phoneFit)
+unlistedFit.sent(padFit)
+unlistedFit.finished(padFit, actual: padFit.size, listed: false, at: 2)
+check(unlistedFit.fitted == phoneFit, "an unlisted mode does not replace the working capture's budget")
+unlistedFit.saw(padFit.size)
+check(unlistedFit.fitted == padFit, "the same mode takes the new budget once the catalog lists it")
+
+var interruptedFit = HeadlessFit(at: 0, fitted: padFit)
+interruptedFit.sent(padTurn)
+interruptedFit.saw(padTurn.size)
+check(interruptedFit.fitted == padTurn && interruptedFit.needs(padTurn),
+      "an in-place mode landing after an interruption is not a manual override")
+
+var unlistedCapture = HeadlessFit.Unlisted()
+check(unlistedCapture.deadline(for: phoneFit.size, at: 2) == 17 &&
+      unlistedCapture.deadline(for: phoneFit.size, at: 9) == 17,
+      "the rollback timer follows the captured geometry, not who is asking now")
+unlistedCapture.tried(at: 17)
+check(unlistedCapture.deadline(for: phoneFit.size, at: 18) == 77,
+      "a refused rollback on the only display is tried again without a tight loop")
+check(unlistedCapture.deadline(for: nil, at: 19) == nil &&
+      unlistedCapture.deadline(for: phoneFit.size, at: 21) == 36,
+      "an agreement ends the old wait, so a late landing starts a fresh bounded wait")
+
+let oldPlace = CGRect(x: 0, y: 0, width: 589, height: 1189)
+let newPlace = CGRect(x: 0, y: 0, width: 1720, height: 1290)
+check(HeadlessFit.inputRect(captured: oldPlace.size, live: newPlace) == nil &&
+      HeadlessFit.inputRect(captured: oldPlace.size, live: oldPlace) == oldPlace &&
+      HeadlessFit.inputRect(captured: newPlace.size, live: newPlace) == newPlace,
+      "no absolute input at a mismatched size; a rollback or new capture restores the right rect")
+
+// Tries at making Sill's display for a Mac with no screen after a failed make: after 2, 5, 15 and 30 s, then slowly,
+// about once a minute, while the stand-in is in use. A second device connecting does not reset or cancel them
+// (StreamCoordinator keeps the pending retry); a test host can shorten the pauses (SILL_TEST_HEADLESS_RETRY).
+var retry = HeadlessMakeRetry()
+check(retry.attempt == 0 && retry.next() == 2 && retry.next() == 5 && retry.next() == 15 && retry.next() == 30
+      && retry.next() == 60 && retry.next() == 60 && retry.next() == 60,
+      "a failed make's retries wait 2, 5, 15, 30, then 60 s each while the stand-in is in use")
+var afterConnection = retry
+afterConnection.reset()
+check(afterConnection.attempt == 0 && afterConnection.next() == 2, "a reset starts them over at 2 s")
+check(retry.next() == 60, "without a reset the slow tries go on")
+var customRetry = HeadlessMakeRetry()
+check(customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 0.2 && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 0.3
+      && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 1.5 && customRetry.next(pauses: [0.2, 0.3], slow: 1.5) == 1.5,
+      "a test host's own pauses in order, then its slow one")
+let stepsFails = VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-2"], on: true)
+check(stepsFails.knobs.makeFails == 2 && stepsFails.knobs.makeRefused == false
+      && stepsFails.line?.contains("make-fails-2 (SILL_TEST_VD_STEPS)") == true,
+      "SILL_TEST_VD_STEPS=make-fails-2: a said display whose first two makes fail")
+check(VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-0"], on: true).knobs.makeFails == nil
+      && VDS.testSteps(environment: ["SILL_TEST_VD_STEPS": "make-fails-21"], on: true).knobs.makeFails == nil,
+      "make-fails-N: one to twenty, anything else ignored with its line")
 
 if failures > 0 { print("The same run again: SILL_CHECK_SEED=\(seed) Tests/checks/virtual-desktop/run.sh (and SILL_CHECK_SESSION=<n>: every look of that session)") }
 print("virtual-desktop: \(checks) checks, \(failures) failed (seed \(seed))")
