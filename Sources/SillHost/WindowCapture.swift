@@ -172,6 +172,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The stream a live filter update may be made for. The coordinator holds this exact stream
     /// across the look and the update, never a reference to a newer stream that took its place.
     var filterStream: SCStream? { streamLock.withLock { streams.current } }
+    var isRunning: Bool { streamLock.withLock { streams.current != nil && !streams.isStarting } }
 
     /// In place, never `updateConfiguration`. A rejected or unanswered request leaves the caller
     /// free to restart this stream. A callback after the deadline cannot change that decision.

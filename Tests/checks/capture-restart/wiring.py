@@ -108,39 +108,57 @@ checks = [
      "device: selecting?.device" in body(coordinator, "beginPermissionRetry")
      and "device: requester" in body(coordinator, "makeCaptureTry")
      and "device: connection" in body(coordinator, "bringToDesktop")),
-    ("Elective away structure waits for geometry and a late rate retry rechecks whether it is still needed",
-     "!deferHeadlessRestart()" in body(coordinator, "qualitySecond")
-     and "self.needsRateChange(source)" in body(coordinator, "retryPictureWhenReady")),
-    ("Rate-only route and viewport changes replay from fresh demand",
+    ("Elective format replays ask about display geometry and fresh viewer demand",
+     "deferHeadlessRestart()" in body(coordinator, "deferElectiveRestart")
+     and "self.needsViewerFormatChange(source)" in body(coordinator, "retryPictureWhenReady")),
+    ("Route and viewport changes replay from fresh demand, even after a slow switch",
      "await self.applyViewerFormat()" in body(coordinator, "watchPermission")
      and "await self.applyViewerFormat()" in body(coordinator, "retryPictureWhenReady")
      and "await self.applyViewerFormat()" in body(coordinator, "headlessPump")
-     and "ignoringRate: true" in body(coordinator, "applyPending")
-     and body(coordinator, "select").index("deferHeadlessRestart()")
-         < body(coordinator, "select").index("recordingAccess.settled")),
-    ("Automatic Away quality waits before committing a rate-only proposal",
-     "before.fps != rate && before.scale == Double(nextScale)" in body(coordinator, "qualitySecond")
-     and "if rateOnly, let recordingAccess, recordingAccess.settled != .yes" in body(coordinator, "qualitySecond")
-     and body(coordinator, "qualitySecond").index("recordingAccess.settled")
+     and "Task { @MainActor in await self.applyViewerFormat() }" in body(coordinator, "select")),
+    ("Automatic Away quality asks the common gate before committing a replacement proposal",
+     "if replace, deferElectiveRestart(active, replay: false)" in body(coordinator, "qualitySecond")
+     and body(coordinator, "qualitySecond").index("if replace, deferElectiveRestart")
          < body(coordinator, "qualitySecond").index("awayAuto = next")
-     and "await select(active, rateOnly: rateOnly)" in body(coordinator, "qualitySecond")),
+     and "after.bits > encoder.averageCeiling" in body(coordinator, "qualitySecond")
+     and "self.retryRefusedAverage(on: enc, error: error)" in coordinator),
     ("A live weak Away viewer can soften the one picture shared with a Home viewer",
-     "server.pictureWanted(by: connection)" in body(coordinator, "routesChanged")
+     "server.pictureWanted(id: id)" in body(coordinator, "routesChanged")
      and "devicesAway.contains(true)" in body(read("AwayPolicy"), "wanted")
      and "guard watchingAway.contains(id)" in body(coordinator, "qualitySecond")
      and "viewers.max(by: { lessPressure" in body(coordinator, "qualitySecond")
      and "viewers.count == watchingAway.count" in body(coordinator, "qualitySecond")),
+    ("All watching screens constrain the one shared picture, including Home screens",
+     "let watching = watchingScreens" in body(coordinator, "qualitySecond")
+     and "viewers: watching, displayHz: streamDisplayHz" in body(coordinator, "qualitySecond")
+     and "viewers: watchingScreens, displayHz: windowHz" in body(coordinator, "select")),
     ("A software watchdog stop leaves one demand-based retry, interruptible by picks or hardware return",
      "retryPictureWhenReady(stopped, why: .encoderRetry, encoderReadyAt: MainWork.uptime() + 30)" in body(coordinator, "select")
      and "await select(.none, why: .encoderStopped)" in body(coordinator, "encoderHung")
      and "recovery.encoderReadyAt == nil" in body(coordinator, "handlePick")
      and "self.useSoftwareEncoder && MainWork.uptime() < $0" in body(coordinator, "retryPictureWhenReady")
      and "tryEncoderPictureAgain" not in coordinator
-     and "why: encoderReadyAt == nil ? .captureBack : .encoderRetry, rateOnly: rateOnly" in body(coordinator, "retryPictureWhenReady")),
+     and "why: encoderReadyAt == nil ? .captureBack : .encoderRetry" in body(coordinator, "retryPictureWhenReady")),
     ("No capture restart of the app; recovery checks whether any device wants the picture",
      "server.pictureWanted(by: device)" in body(coordinator, "pictureDemand")
      and "if watching, !waitForEncoder, !self.switching" in body(coordinator, "retryPictureWhenReady")
      and "Reopener" not in body(coordinator, "retryPictureWhenReady")),
+    ("A newly admitted Away viewer counts before its catalog adds the connection",
+     "server.pictureWanted(id: id)" in body(coordinator, "routesChanged")
+     and "connections[id]" not in body(coordinator, "routesChanged")
+     and coordinator.index("self.routesChanged(joined: id") < coordinator.index("self.sendCatalog(to: connection)")
+     and "pictureViewers.contains(id)" in read("StreamServer")),
+    ("If a permission-held pick departs, a stale Desktop source does not suppress recovery",
+     "pendingPermissionPick = hasWorkingPicture ? nil : (.desktop, nil, nil)" in body(coordinator, "dropPicturePick")
+     and "hasWorkingPicture" in coordinator and "capture.isRunning" in coordinator),
+    ("Every elective encoder replacement checks permission and slot before giving up the working picture",
+     "deferElectiveRestart(" in body(coordinator, "select")
+     and "deferElectiveRestart(" in body(coordinator, "qualitySecond")
+     and "deferElectiveRestart(" in body(coordinator, "retryRefusedAverage")
+     and "recordingAccess.settled != .yes" in body(coordinator, "deferElectiveRestart")
+     and "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "deferElectiveRestart")
+     and "deferElectiveRestart(" not in body(coordinator, "encoderHung")),
+
 ]
 failed = [name for name, ok in checks if not ok]
 for name, ok in checks:

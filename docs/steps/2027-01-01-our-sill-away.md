@@ -16,3 +16,19 @@ must pass and the quiet window end before this branch gets a Studio build.
   their priority. There is no separate encoder retry task. A retry starts with a fresh capture.
 - Both remote-door video pacing paths preserve the per-peer transport completion callback, and
   retain video payload accounting and attempt logs. Transport completion is not rendering.
+
+## Final integration review
+
+- Route selection now uses the server's admitted picture viewers by ID before the first
+  catalog, not the coordinator's later list of published connections. The Away-only samples
+  judge congestion, but every watching screen constrains the shared format. The new software-only
+  loopback (`Scripts/away-rate-check/join.py`) checks an Away viewer alone and a VPN viewer
+  joining an already-streaming Home viewer, including the Home format returning on departure.
+- Distinguish the selected source (retained for capture recovery) from a committed, live
+  capture. A departed permission requester cannot lose the remaining viewer's Desktop behind
+  a stale source label. The automatic Desktop, same-source keyframe, queued pick, permission
+  fallback, completed capture retry, and Bring to Desktop paths now use capture liveness.
+- All elective bitrate, rate and scale replacements and refused-live-average restarts share
+  geometry, permission and capture-slot admission. Live bitrate updates need no new slot.
+  Recovery bypasses elective admission. At switch completion, route and requested rate are
+  reconsidered for the current viewers even if no new viewport or route flip is pending.

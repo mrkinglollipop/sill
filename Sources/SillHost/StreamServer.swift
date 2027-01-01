@@ -2890,6 +2890,9 @@ final class StreamServer {
     func pictureWanted(by device: NWConnection?) -> Bool {
         restLock.withLock { device.map { pictureViewers.contains(ObjectIdentifier($0)) } ?? !pictureViewers.isEmpty }
     }
+    func pictureWanted(id: ObjectIdentifier) -> Bool {
+        restLock.withLock { pictureViewers.contains(id) }
+    }
     private func updatePictureRests() {
         let now = !clients.isEmpty && !clients.values.contains { $0.takes.takesPicture }
         let watching = clients.values.filter { $0.takes.takesPicture }
