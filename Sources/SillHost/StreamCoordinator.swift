@@ -306,7 +306,7 @@ package final class StreamCoordinator {
         }
     }
     private var rectCache: (id: CGWindowID, rect: CGRect, at: CFAbsoluteTime)?
-    private var pendingLaunch: String?
+    private var pendingLaunch: (bundleID: String, device: NWConnection?)?
     private var switching = false
     /// The stage generation whose latest catalog look still needs judging. Kept across a switch,
     /// but discarded when that stage is released or replaced.
@@ -3339,7 +3339,7 @@ package final class StreamCoordinator {
             // Open Apps on the Virtual Desktop: there, and nothing picked (VirtualDesktopApps.route), for a device without
             // Bring Windows to the Desktop alone (DesktopBring.launchRoute); else as before.
             if await launchOnVirtualDesktop(req.bundleID, asker: ObjectIdentifier(connection)) { return }
-            launchAsBefore(req.bundleID)
+            launchAsBefore(req.bundleID, device: connection)
         case .bringToDesktop:
             // Bring Windows to the Desktop (DesktopBring): a thumbnail's window or an app's, to the Desktop this device shows.
             guard let req = Wire.decode(BringToDesktop.self, from: message.payload)?.checked() else { LostInputs.count(.undecodable, from: sender); return }
@@ -4849,7 +4849,8 @@ package final class StreamCoordinator {
         // A second device can ask for the Desktop while the screenless Desktop is already playing.
         // That changes its size owner, not what is captured. The follower will restart if its display
         // or size actually changes; until then give the requesting device the current picture.
-        if source == .desktop, active == .desktop, let encoder, captureRestart.phase == .idle,
+        if source == .desktop, active == .desktop, let encoder, !encoder.isDead,
+           capture.filterStream != nil, captureRestart.phase == .idle,
            desktopLife.role == .headless || headlessMaking || headlessRetryTask != nil,
            displayWatch.real == 0, !placeholderStreams, !releasingHeadless,
            !lockReading.locked || (lockReading == .screenLocked && lockAllowed.display && desktopOnItsStop) {
@@ -6049,6 +6050,7 @@ package final class StreamCoordinator {
     }
 
     private func dropPicturePick(from device: NWConnection) {
+        if pendingLaunch?.device === device { pendingLaunch = nil }
         // Do not cancel the recovery itself. Its next pass may owe a new Desktop to
         // another viewer, but must not pass the old connection's pick to that viewer.
         if pictureRecovery?.pick?.device === device {
@@ -10389,11 +10391,11 @@ package final class StreamCoordinator {
 
     /// A launch as it always was (kind 7): Launch Services' copy of the app, else the one the Apps list found, such as an app
     /// on another disk Launch Services never registered (#370); its first window then picked for the device.
-    private func launchAsBefore(_ bundleID: String) {
+    private func launchAsBefore(_ bundleID: String, device: NWConnection?) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
                 ?? catalog.installedAppURL(for: bundleID) else { return }
         gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
-        pendingLaunch = bundleID
+        pendingLaunch = (bundleID, device)
         let config = NSWorkspace.OpenConfiguration()
         // The launch itself takes no focus on the Mac. Its first window is then picked for the
         // device (`windowsChanged`), which in regular mode brings it forward like any pick.
@@ -10599,10 +10601,10 @@ package final class StreamCoordinator {
     }
 
     /// What a kind 54 is without Accessibility or a Desktop: a thumbnail's window picked, an app launched, as before.
-    private func bringAsBefore(_ req: BringToDesktop, device: String, connection: NWConnection? = nil) async {
+    private func bringAsBefore(_ req: BringToDesktop, device: String, connection: NWConnection?) async {
         guard canServePicturePick(.desktop, device: connection) else { return }
         if let id = req.window { await handlePick(.window(id), why: .picked(device: device, fromNothing: active == .none), device: connection) }
-        else if let b = req.app { launchAsBefore(b) }
+        else if let b = req.app { launchAsBefore(b, device: connection) }
     }
 
     /// The Desktop a window comes to now (DesktopBring.target): the Virtual Desktop's stop by its display once made (waited
@@ -11025,11 +11027,13 @@ package final class StreamCoordinator {
         // Locked, with no window streaming: the devices' list has no windows whatever changed, and no
         // launched app's window is picked (LockPolicy).
         if !lockAllowed.windows, !Self.isWindow(active) { return }
-        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending && !catalog.away.contains($0.id) })
-            ?? reach(window: nil, app: pending).flatMap({ id in infos.first { $0.id == id } }) {      // on no screen: in full screen, say
+        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending.bundleID && !catalog.away.contains($0.id) })
+            ?? reach(window: nil, app: pending.bundleID).flatMap({ id in infos.first { $0.id == id } }) {   // on no screen: in full screen, say
             pendingLaunch = nil
-            await select(.window(w.id), bringForward: true, why: .launched)   // launched from the device to use it: a pick
-            return
+            if server.pictureWanted(by: pending.device), canServePicturePick(.window(w.id), device: pending.device) {
+                await handlePick(.window(w.id), why: .launched, device: pending.device)
+                return
+            }
         }
         // Open Apps on the Virtual Desktop: an app waited for has a window on screen now (a pick, where it cannot go there).
         if !desktopLaunches.isEmpty, await desktopLaunchesLooked(Set(infos.map(\.bundleID))) { return }

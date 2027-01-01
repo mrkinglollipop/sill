@@ -48,6 +48,7 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
         // stop may be the only evidence macOS sends, especially for an abandoned audio start.
         let output: AnyObject
         let start: Start
+        let runningFailure: ((Error) -> Void)?
         var waiting = true
         var timedOut = false
         var reportedLate = false
@@ -57,6 +58,7 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
         var lines: [String] = []
         var reply: (Start, Result<Void, Error>)?
         var stop: (Book.Ask, CaptureAsk.Of)?
+        var runningFailure: (((Error) -> Void), Error)?
         var released: Entry?
     }
 
@@ -81,12 +83,13 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
     func pictureStalled() -> Bool { lock.withLock { book.pictureStalled(at: Self.now) } }
 
     func start(_ stream: SCStream, output: AnyObject, lane: Book.Lane, of: CaptureAsk.Of, again: Bool,
-               seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil) throws -> Start {
+               seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil,
+               runningFailure: ((Error) -> Void)? = nil) throws -> Start {
         let (admitted, start) = try lock.withLock {
             guard !book.quitting else { throw CancellationError() }
             let start = Start(seconds: book.startWait(for: lane, base: seconds), what: what, late: late)
             guard let admitted = book.admit(stream, lane: lane, at: Self.now) else { throw Book.Deferred() }
-            entries[admitted.id] = Entry(of: of, stream: stream, output: output, start: start)
+            entries[admitted.id] = Entry(of: of, stream: stream, output: output, start: start, runningFailure: runningFailure)
             return (admitted, start)
         }
         let id = admitted.id
@@ -123,7 +126,7 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
         return accepted
     }
 
-    /// A complete picture before the start callback proves that start succeeded. Only a stream
+    /// A complete picture may be shown before the start callback. Only a stream
     /// still waiting inside its monotonic deadline is adopted; an abandoned stream stays cleanup.
     func completeFrame(_ stream: SCStream) {
         let action: Work? = lock.withLock {
@@ -189,6 +192,7 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
                 }
             }
             if let ask = update.ask { action.stop = (ask, entry.of) }
+            if let error = update.runningFailure, let notify = entry.runningFailure { action.runningFailure = (notify, error) }
         }
         if !book.holds(id) { action.released = entries.removeValue(forKey: id) }
         return action
@@ -197,6 +201,7 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
     private func perform(_ work: Work) {
         work.lines.forEach(write)
         if let (ask, of) = work.stop { send(ask, of: of) }
+        if let (notify, error) = work.runningFailure { notify(error) }
         if let (start, result) = work.reply { start.answer(result) }
         withExtendedLifetime(work.released) {}   // do not release the stream or its delegate under the owner lock
     }

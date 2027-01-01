@@ -99,6 +99,23 @@ checks = [
      and "owner.sampled(stream)" in dio),
 ]
 
+shortcut = method(coordinator, "func handlePick(").split("encoder.requestKeyframe()")[0].rsplit("if source == .desktop", 1)[-1]
+checks += [
+    ("A same-Desktop permission replay only reuses a capture that still runs",
+     "capture.filterStream != nil" in shortcut and "!encoder.isDead" in shortcut),
+    ("A full picture does not count as the start reply or hide a later running failure",
+     "owned[i].answeredStart = true" not in frame_ledger
+     and "runningFailure" in answered
+     and "runningFailure" in owner and "startFailedAfterFrame" in window),
+    ("A launched window is picked only for its original, still-watching connection",
+     "launchAsBefore(b, device: connection)" in method(coordinator, "func bringAsBefore(")
+     and "pendingLaunch = (bundleID, device)" in method(coordinator, "func launchAsBefore(")
+     and "server.pictureWanted(by: pending.device)" in method(coordinator, "func windowsChanged(")
+     and "why: .launched, device: pending.device" in method(coordinator, "func windowsChanged(")),
+    ("A new picture wish clears the old pause only when it can use a normal slot",
+     "if !atCapacity(.picture) { backoffs[.picture] = nil }" in demand
+     and "if full && !atCapacity(lane) { backoffs[lane]?.until = now }" in ledger),
+]
 failed = [name for name, ok in checks if not ok]
 for name, ok in checks:
     print(("ok: " if ok else "FAIL: ") + name)

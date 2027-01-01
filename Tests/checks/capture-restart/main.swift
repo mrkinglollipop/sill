@@ -871,12 +871,26 @@ do {
     check(byFrame.sampled(framedID).ask == nil, "an incomplete sample is not a stop")
     check((try? byFrame.frameCompleted(framedID, at: 3).result?.get()) != nil,
           "a complete frame before the start callback counts as a successful start")
-    check(byFrame.startAnswered(framedID, error: sck(-3805), at: 7).result == nil,
-          "a later start failure does not rewrite the frame-proven start")
-    check(byFrame.abandon(framedID, error: CancellationError(), at: 8).ask?.stream === framed,
-          "a frame-proven start is stopped like any running capture")
+    let failedAfterFrame = byFrame.startAnswered(framedID, error: sck(-3805), at: 7)
+    eq(failedAfterFrame.runningFailure.map { ($0 as NSError).code }, -3805, "a late start failure ends the still-current picture")
+    check(failedAfterFrame.result == nil && failedAfterFrame.ask?.stream === framed,
+          "failure after a frame does not re-answer the wait and still stops the recording")
+    check(!byFrame.acceptsSamples(framed), "no frames go through after the late failure")
     _ = byFrame.answered(framedID, attempt: 1, error: sck(-3808), at: 8.1)
-    eq(byFrame.open, 0, "a frame-proven start counts as started, so −3808 confirms its stop")
+    eq(byFrame.open, 0, "−3808 after the actual failure can confirm the stop")
+
+    var frameThenStop = L()
+    let stoppedFrame = Stream(), stoppedFrameID = issued(stoppedFrame, .picture, in: &frameThenStop)
+    _ = frameThenStop.frameCompleted(stoppedFrameID, at: 3)
+    check(frameThenStop.abandon(stoppedFrameID, error: CancellationError(), at: 4).ask != nil,
+          "a frame-proven start is stopped like any running capture")
+    _ = frameThenStop.answered(stoppedFrameID, attempt: 1, error: sck(-3808), at: 4.1)
+    eq(frameThenStop.open, 1, "a picture alone does not make −3808 definitive")
+    check(frameThenStop.startAnswered(stoppedFrameID, error: nil, at: 4.4).runningFailure == nil,
+          "a successful later start reply does not change a stopped picture")
+    guard frameThenStop.due(at: 4.7).first?.attempt == 2 else { fatalError("stop after actual start answer not retried") }
+    _ = frameThenStop.answered(stoppedFrameID, attempt: 2, error: sck(-3808), at: 4.8)
+    eq(frameThenStop.open, 0, "−3808 after the actual start reply confirms the stop")
 
     var lateFrame = L()
     let lateStream = Stream(), lateID = issued(lateStream, .picture, in: &lateFrame)
@@ -913,6 +927,18 @@ do {
     eq(demandWait.startWait(for: .picture, base: 10), 20, "the timeout raises the next wait")
     demandWait.pictureDemand(false, at: 11)
     eq(demandWait.startWait(for: .picture, base: 10), 10, "the end of the picture wish resets its wait")
+
+    check(demandWait.canStart(.picture, at: 11), "a new wish can use a free slot without the old pause")
+
+    var bothBusy = L()
+    let busyOne = issued(Stream(), .picture, in: &bothBusy)
+    _ = bothBusy.abandon(busyOne, error: timeout, at: 10)
+    let busyTwo = issued(Stream(), .picture, in: &bothBusy, at: 10.5)
+    _ = bothBusy.abandon(busyTwo, error: timeout, at: 20.5)
+    bothBusy.pictureDemand(false, at: 21)
+    check(!bothBusy.canStart(.picture, at: 21), "a new wish cannot break the pause with both slots occupied")
+    _ = bothBusy.startAnswered(busyTwo, error: sck(-3805), at: 21.1)
+    check(bothBusy.canStart(.picture, at: 21.1), "the new wish can proceed as soon as a real slot frees")
 
     var c = L()
     let c1 = Stream(), kc = issued(c1, .picture, in: &c)

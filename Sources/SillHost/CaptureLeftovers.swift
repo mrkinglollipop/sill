@@ -56,6 +56,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
 
     struct Update {
         var result: Result<Void, Error>?
+        var runningFailure: Error?
         var ask: Ask?
         var lines: [String] = []
     }
@@ -135,6 +136,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
         } else {
             pictureDemandSince = nil
             startTimeouts[.picture] = 0
+            if !atCapacity(.picture) { backoffs[.picture] = nil }
         }
     }
 
@@ -212,7 +214,14 @@ struct CaptureLeftovers<Stream: AnyObject> {
         owned[i].answeredStart = true
         if full && !atCapacity(entry.lane) { backoffs[entry.lane]?.until = now }
         switch entry.stage {
-        case .running, .stopping:
+        case .running:
+            // A frame let this stream run before the actual reply. A later failure must
+            // end that picture; keep ownership until macOS confirms the recording stopped.
+            guard let error else { return Update() }
+            var update = stop(i, because: "the start failed after sending samples; stopping it")
+            update.runningFailure = error
+            return update
+        case .stopping:
             return Update()
         case .starting:
             if let error {
@@ -238,15 +247,14 @@ struct CaptureLeftovers<Stream: AnyObject> {
         }
     }
 
-    /// A complete frame before macOS answers the start proves the start succeeded. Only a
-    /// stream still starting is adopted; one already given up on stays abandoned for cleanup.
+    /// A complete frame can be shown before macOS answers the start. Only a stream still
+    /// starting is adopted; the actual reply still decides start failure and stop ordering.
     mutating func frameCompleted(_ id: Int, at now: Double) -> Update {
         guard let i = owned.firstIndex(where: { $0.id == id }), !owned[i].answeredStart,
               case .starting = owned[i].stage else { return Update() }
         let entry = owned[i]
         if entry.lane == .picture { lastPictureProgress = now }
         owned[i].sampled = true
-        owned[i].answeredStart = true
         owned[i].stage = .running
         backoffs[entry.lane] = nil
         startTimeouts[entry.lane] = 0

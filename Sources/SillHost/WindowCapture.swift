@@ -105,7 +105,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.publishing = false
         }
         do {
-            let start = try owner.start(stream, output: self, lane: .picture, of: of, again: again, seconds: Self.startAnswer, what: "a start")
+            let start = try owner.start(stream, output: self, lane: .picture, of: of, again: again,
+                                        seconds: Self.startAnswer, what: "a start", runningFailure: { [weak self, weak stream] error in
+                if let stream { self?.startFailedAfterFrame(stream, error: error) }
+            })
             try await start.wait()
         } catch {
             streamLock.withLock {
@@ -282,7 +285,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    private func startFailedAfterFrame(_ stream: SCStream, error: Error) {
+        endStream(stream, error: error, confirmedStop: false)
+    }
+
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        endStream(stream, error: error, confirmedStop: true)
+    }
+
+    private func endStream(_ stream: SCStream, error: Error, confirmedStop: Bool) {
         // Taken under the lock: the current stream's stop, the stop of the one being started (which fails its start, for
         // the switch that awaits it to decide), or one of a stream already replaced or stopped.
         let stop: CaptureStart<SCStream>.Stop = streamLock.withLock {
@@ -303,11 +314,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         print("Capture stream stopped (\(which)): \(error) — \((error as NSError).userInfo)")
         switch stop {
         case .replaced:
-            owner.stopped(stream, error: error)
+            if confirmedStop { owner.stopped(stream, error: error) }
         case .starting(let fail):
-            fail(error)
+            // A late failed start is already owned for cleanup; commit reads the error above.
+            if confirmedStop { fail(error) }
         case .running:
-            owner.stopped(stream, error: error)
+            if confirmedStop { owner.stopped(stream, error: error) }
             onStopped?(error)
         }
     }
