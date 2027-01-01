@@ -23202,6 +23202,7 @@
         }
       }
     },
+    "At the %@ edge" : {},
     "Autocorrect and Suggestions" : {
       "localizations" : {
         "de" : {
@@ -28411,6 +28412,7 @@
         }
       }
     },
+    "Close Screens" : {},
     "Close settings" : {
       "localizations" : {
         "de" : {
@@ -48229,6 +48231,7 @@
         }
       }
     },
+    "Lists the Mac’s displays and switches to the one tapped." : {},
     "Live Activities" : {
       "localizations" : {
         "de" : {
@@ -50083,6 +50086,7 @@
         }
       }
     },
+    "Menu open" : {},
     "Menus" : {
       "localizations" : {
         "de" : {
@@ -51348,6 +51352,10 @@
         }
       }
     },
+    "Move to Bottom Edge" : {},
+    "Move to Left Edge" : {},
+    "Move to Right Edge" : {},
+    "Move to Top Edge" : {},
     "Move to where %@ has a better signal." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -57866,6 +57874,8 @@
         }
       }
     },
+    "Opens Keyboard, Apps, Screens and Settings." : {},
+    "Opens Settings." : {},
     "Opens Sill’s page in the Settings app, where you choose its language. If Language isn’t there, first add a second language in the Settings app under General › Language & Region." : {
       "localizations" : {
         "de" : {
@@ -58438,6 +58448,7 @@
         }
       }
     },
+    "Opens the app list." : {},
     "Opens the emoji picker." : {
       "localizations" : {
         "de" : {
@@ -70000,6 +70011,7 @@
         }
       }
     },
+    "Screens" : {},
     "Screenshot" : {
       "localizations" : {
         "de" : {
@@ -73210,6 +73222,8 @@
         }
       }
     },
+    "Show" : {},
+    "Show All Controls" : {},
     "Show Controls" : {
       "localizations" : {
         "de" : {
@@ -74833,6 +74847,7 @@
         }
       }
     },
+    "Shown" : {},
     "Shows all the figures." : {
       "localizations" : {
         "de" : {
@@ -75041,6 +75056,7 @@
         }
       }
     },
+    "Shows or hides the keyboard." : {},
     "Shows the Mac’s desktop." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -75199,6 +75215,7 @@
         }
       }
     },
+    "Shows this display." : {},
     "Shows what’s in Settings on this %@." : {
       "localizations" : {
         "de" : {
@@ -75833,6 +75850,7 @@
         }
       }
     },
+    "Sill controls" : {},
     "Sill couldn’t make the Sill Folder on %@, so nothing syncs." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -91863,6 +91881,7 @@
         }
       }
     },
+    "This Mac has one display." : {},
     "This Mac locked." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -92125,6 +92144,7 @@
         }
       }
     },
+    "This display is showing." : {},
     "This iPad has no English dictionary yet, so there are no words to suggest." : {
       "localizations" : {
         "de" : {

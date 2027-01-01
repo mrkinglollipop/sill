@@ -826,5 +826,368 @@ check(CaptureRestart.lockStops(nil, locked: true, lockScreenStreams: true), "not
 check(!CaptureRestart.lockStops(.window(3), locked: false, lockScreenStreams: false) && !CaptureRestart.lockStops(.desktop, locked: false, lockScreenStreams: false),
       "unlocked: nothing stopped")
 
+// MARK: Every stream Sill gives up on (CaptureLeftovers)
+
+do {
+    typealias L = CaptureLeftovers<Stream>
+    let timeout = AnswerWithin.NoAnswer(what: "a start", seconds: 10)
+    func sck(_ code: Int) -> Error { NSError(domain: L.errorDomain, code: code) }
+    func nserr(_ domain: String, _ code: Int) -> Error { NSError(domain: domain, code: code) }
+    func issued(_ stream: Stream, _ lane: L.Lane, in book: inout L, at time: Double = 0) -> Int {
+        guard let id = book.admit(stream, lane: lane, at: time)?.id else {
+            check(false, "a slot should be available at \(time)")
+            return -1
+        }
+        check(book.issue(id), "an admitted stream can issue its original start")
+        return id
+    }
+    func running(_ stream: Stream, _ lane: L.Lane, in book: inout L) -> Int {
+        let id = issued(stream, lane, in: &book)
+        check((try? book.startAnswered(id, error: nil, at: 0.1).result?.get()) != nil, "a normal start succeeds")
+        return id
+    }
+    func error(_ update: L.Update) -> Error? {
+        if case .failure(let error) = update.result { return error }
+        return nil
+    }
+
+    eq(L.notRunning(sck(-3808)), true, "SCStreamErrorDomain −3808 says the stream wasn't running")
+    eq(L.notRunning(sck(-3805)), false, "another SCStream error is not that")
+    eq(L.notRunning(nserr("X", -3808)), false, "another domain's −3808 is not that")
+    eq(L.delays.first, 0.5, "the first pause is 0.5 s")
+    eq(L.delays, [0.5, 1, 2, 4, 8, 15, 30], "the pauses grow and stop growing at 30 s")
+
+    var original = L()
+    let first = Stream(), firstID = issued(first, .picture, in: &original)
+    check(original.acceptsSamples(first), "the original stream can deliver its first complete picture while awaiting start")
+    check(original.sampled(firstID).ask == nil, "a first frame on the original stream is not a stop")
+    check((try? original.startAnswered(firstID, error: nil, at: 7).result?.get()) != nil,
+          "the original 7-second start succeeds")
+    eq(original.open, 0, "an original start is not a leftover")
+
+    var c = L()
+    let c1 = Stream(), kc = issued(c1, .picture, in: &c)
+    let abandoned = c.abandon(kc, error: timeout, at: 10)
+    check(error(abandoned) is AnswerWithin.NoAnswer, "wait ends at ten seconds")
+    check(abandoned.ask == nil, "no speculative stop before start evidence")
+    eq(c.open, 1, "30-second start remains owned once abandoned")
+    check(!c.acceptsSamples(c1), "no sample delivered after abandonment")
+    let late = c.startAnswered(kc, error: nil, at: 30)
+    check(late.result == nil && late.ask?.stream === c1 && late.ask?.attempt == 1, "30-second success stops; never transferred to a caller")
+    check(late.lines.first?.contains("that abandoned start answered; stopping it") == true, "late start is logged as a stop")
+    let badStop = c.answered(kc, attempt: 1, error: sck(-3805), at: 30.1)
+    eq(badStop, ["Capture: stopping the stream failed (SCStreamErrorDomain -3805); trying again in 0.5 s (1 stream still open)."], "failed stop said with how many open")
+    eq(c.nextDue, 30.1 + 0.5, "retry due after 0.5 s")
+    check(c.due(at: 30.59).isEmpty, "not due early")
+    let retry = c.due(at: 30.6)
+    check(retry.count == 1 && retry.first?.attempt == 2 && retry.first?.stream === c1, "retry numbered for the same capture")
+    check(c.answered(kc, attempt: 2, error: sck(-3808), at: 30.7).first?.hasSuffix("no streams still open).") == true, "−3808 after a proven start confirms")
+    eq(c.open, 0, "confirmed: nothing left")
+
+    for samplesFirst in [false, true] {
+        var ledger = L()
+        let stream = Stream(), id = issued(stream, .picture, in: &ledger)
+        if samplesFirst { _ = ledger.sampled(id) }
+        let givenUp = ledger.abandon(id, error: timeout, at: 10)
+        let ask = samplesFirst ? givenUp.ask : ledger.sampled(id).ask
+        check(ask?.stream === stream, "samples without a start answer trigger stop (before timeout: \(samplesFirst))")
+        check(!ledger.acceptsSamples(stream), "the abandoned sample does not go to the encoder")
+        check(ledger.sampled(id).ask == nil, "repeated samples do not issue repeated stops")
+        _ = ledger.answered(id, attempt: 1, error: sck(-3808), at: 11)
+        eq(ledger.open, 1, "early −3808 does not prove a pending start won't run")
+        check(ledger.startAnswered(id, error: nil, at: 30).result == nil, "a later completion never goes to a waiter")
+        _ = ledger.answered(id, attempt: 1, error: sck(-3808), at: 30)
+        eq(ledger.open, 1, "a delayed −3808 from before the start answer still cannot settle it")
+        guard let next = ledger.due(at: 30).first else { check(false, "ambiguous stop is retried"); continue }
+        _ = ledger.answered(id, attempt: next.attempt, error: sck(-3808), at: 31)
+        eq(ledger.open, 0, "once start answered, −3808 can discharge cleanup")
+    }
+
+    var capacity = L()
+    let stuck1 = issued(Stream(), .picture, in: &capacity)
+    _ = capacity.abandon(stuck1, error: timeout, at: 10)
+    check(!capacity.canStart(.picture, at: 10.49), "an unanswered start backs off before retry")
+    let second = capacity.admit(Stream(), lane: .picture, at: 10.5)
+    eq(second?.lines, ["Capture: starting a new stream; 1 stream still open."],
+       "a fresh start says how many abandoned streams it leaves owned")
+    let stuck2 = second?.id ?? -1
+    check(capacity.issue(stuck2), "the fresh start goes ahead without adopting the older stream")
+    _ = capacity.abandon(stuck2, error: timeout, at: 20.5)
+    let sound = issued(Stream(), .audio, in: &capacity, at: 21)
+    _ = capacity.abandon(sound, error: timeout, at: 23)
+    capacity.pictureDemand(true, at: 0)
+    var probes: [Double] = []
+    for second in 30...180 {
+        let time = Double(second)
+        guard let start = capacity.admit(Stream(), lane: .picture, at: time) else { continue }
+        probes.append(time)
+        check(capacity.issue(start.id), "an overflow probe issues")
+        if second < 180 {
+            _ = capacity.abandon(start.id, error: timeout, at: time + 10)
+        } else {
+            _ = capacity.startAnswered(start.id, error: nil, at: time)
+        }
+    }
+    eq(probes, [36, 66, 126], "two unanswered starts allow spaced picture probes")
+    check(capacity.canStart(.picture, at: 186), "a recovered Mac can be probed after three minutes")
+    let recovered = issued(Stream(), .picture, in: &capacity, at: 186)
+    check(capacity.startAnswered(recovered, error: nil, at: 186).result != nil, "the recovered Mac starts the picture")
+    check(!capacity.canStart(.picture, at: 400), "overflow probes do not replace a working picture")
+    eq(capacity.open, 6, "the working picture is not counted among earlier streams")
+    check(capacity.canStart(.audio, at: 38), "sound gets an independent fresh try after its unanswered start")
+    let audioProbe = issued(Stream(), .audio, in: &capacity, at: 38)
+    _ = capacity.startAnswered(audioProbe, error: nil, at: 39)
+    check(!capacity.canStart(.audio, at: 600), "overflow probes do not replace the working sound")
+
+    var silent = L()
+    silent.pictureDemand(true, at: 0)
+    var attempts = 0
+    for second in 0...600 {
+        let time = Double(second)
+        if let start = silent.admit(Stream(), lane: .picture, at: time) {
+            check(silent.issue(start.id), "silent service's probe is issued")
+            _ = silent.abandon(start.id, error: timeout, at: time + 10)
+            attempts += 1
+        }
+        if second == 299 { check(!silent.pictureStalled(at: time), "silence has not yet lasted five minutes under pressure") }
+        if second == 300 { check(silent.pictureStalled(at: time), "five minutes of picture silence with demand is worth logging") }
+    }
+    eq(attempts, 12, "a silent service gets sparse attempts over ten minutes, not a permanent lockout")
+    eq(silent.open, attempts, "every earlier unanswered request remains accounted for")
+    silent.pictureDemand(false, at: 601)
+    check(!silent.pictureStalled(at: 601), "loss of demand clears the warning timer")
+    silent.pictureDemand(true, at: 605)
+    _ = silent.startAnswered(1, error: sck(-3805), at: 900)
+    check(!silent.pictureStalled(at: 905), "an answer during demand restarts the silence clock")
+
+    // The lock screen may stream, but with no display it gets one scheduled check,
+    // then waits for a display change rather than re-entering selection on each failure.
+    var missingDisplay = R()
+    let onLockScreen = R.Context(devices: 1, locked: R.lockStops(.desktop, locked: true, lockScreenStreams: true), quitting: false)
+    let noDisplay = missingDisplay.stopped(.interrupted, code: nil, wanted: .desktop, what: "the lock screen",
+                                           context: onLockScreen, at: 0)
+    var desktopTries = 1
+    var next = noDisplay.tryIn
+    for tick in 1...240 {
+        let time = Double(tick) / 4
+        if let due = next, time >= due,
+           missingDisplay.due(plan: missingDisplay.plan, context: onLockScreen, at: time).tryNumber != nil {
+            desktopTries += 1
+            next = missingDisplay.tried(.noDisplay, context: onLockScreen, at: time).tryIn.map { time + $0 }
+        }
+    }
+    eq(desktopTries, 2, "one initial lock selection and one scheduled check in a minute with no display")
+    eq(missingDisplay.phase, .waitingForDisplay, "display arrival, not failed lock correction, wakes the retry")
+
+    var slot = L()
+    let firstSlot = issued(Stream(), .picture, in: &slot, at: 0)
+    _ = slot.abandon(firstSlot, error: timeout, at: 10)
+    let secondSlot = issued(Stream(), .picture, in: &slot, at: 11)
+    _ = slot.abandon(secondSlot, error: timeout, at: 21)
+    _ = slot.startAnswered(secondSlot, error: sck(-3805), at: 22)
+    check(slot.canStart(.picture, at: 22), "a real free slot is used without waiting for a probe")
+
+    var backedOff = L()
+    for (i, pause) in L.delays.enumerated() {
+        let time = Double(i) * 100
+        let id = issued(Stream(), .picture, in: &backedOff, at: time)
+        _ = backedOff.abandon(id, error: timeout, at: time + 10)
+        _ = backedOff.startAnswered(id, error: sck(-3805), at: time + 10.01)
+        check(!backedOff.canStart(.picture, at: time + 10 + pause - 0.01), "start backoff grows to \(pause) s")
+        check(backedOff.canStart(.picture, at: time + 10 + pause), "start allowed when its backoff expires")
+    }
+
+    for cause in ["pick", "lock", "disconnect"] {
+        var interrupted = L()
+        let stream = Stream(), id = issued(stream, .picture, in: &interrupted)
+        check(error(interrupted.abandon(id, error: CancellationError(), at: 1)) is CancellationError, "\(cause) ends wait immediately")
+        check(!interrupted.acceptsSamples(stream), "\(cause) detaches the samples")
+        check(interrupted.startAnswered(id, error: nil, at: 7).ask != nil, "success after \(cause) goes to cleanup")
+        let ended = interrupted.stopped(id, error: sck(-3821), at: 7.01)
+        check(ended.lines.first?.contains("macOS reported the abandoned stream stopped") == true && interrupted.open == 0,
+              "a delegate stop immediately after a late success settles cleanup")
+    }
+
+    var neverIssued = L()
+    let notSent = neverIssued.admit(Stream(), lane: .picture, at: 0)!.id
+    _ = neverIssued.abandon(notSent, error: CancellationError(), at: 0)
+    check(!neverIssued.issue(notSent) && neverIssued.held == 0, "cancel before dispatch does not send or retain a start")
+
+    // A deliberate supersession can use the second picture slot at once. A stop that
+    // arrived just before that pick still belongs to the pending start, not the new pick.
+    var superseded: CaptureStart<Stream> = CaptureStart()
+    let endedWhileWaiting = Stream()
+    superseded.began(endedWhileWaiting, fail: { _ in })
+    _ = superseded.stopped(endedWhileWaiting, sck(-3821))
+    check(superseded.taken() === endedWhileWaiting, "a new pick takes a pending start even after its delegate stop")
+    var userPick = L()
+    let canceled = issued(Stream(), .picture, in: &userPick)
+    _ = userPick.abandon(canceled, error: CancellationError(), at: 1)
+    check(userPick.canStart(.picture, at: 1), "a different pick can immediately use the spare slot")
+
+    // A stop that never answers: growing pauses, counted open throughout; a late success settles it.
+    var d = L()
+    let d1 = Stream()
+    let did = running(d1, .audio, in: &d)
+    let kept = d.abandon(did, error: CancellationError(), at: 0)
+    eq(kept.lines, ["Audio: keeping a stream until macOS confirms its stop (1 stream still open)."], "a stop handed to the owner, said")
+    eq(kept.ask!.attempt, 1, "first stop attempt")
+    var t = 3.0
+    var ask = kept.ask!
+    var waits: [TimeInterval] = []
+    for attempt in 1...8 {
+        let lines = d.timedOut(ask.id, attempt: ask.attempt, at: t)
+        let want = L.delays[min(attempt - 1, L.delays.count - 1)]
+        waits.append(want)
+        check(lines.count == 1 && lines[0].contains("did not answer stopping the stream in 3 s; trying again in \(L.words(want)) (1 stream still open)"),
+              "stop \(attempt) unanswered: try again in \(L.words(want)), still open")
+        eq(d.open, 1, "still held after stop \(attempt) did not answer")
+        eq(d.nextDue ?? -1, t + want, "next retry after \(L.words(want))")
+        t += want
+        let due = d.due(at: t)
+        eq(due.count, 1, "retry \(attempt + 1) due")
+        ask = due.first!
+        eq(ask.attempt, attempt + 1, "retry numbered \(attempt + 1)")
+    }
+    eq(waits, [0.5, 1, 2, 4, 8, 15, 30, 30], "pauses grow to 30 s and stay there")
+    let lateSuccess = d.answered(ask.id, attempt: ask.attempt - 1, error: nil, at: t + 0.1)
+    check(lateSuccess.count == 1 && lateSuccess[0].contains("no streams still open"), "a late success from an older attempt still confirms the stop")
+    eq(d.open, 0, "confirmed by the late answer: let go")
+
+    // A stop error from the wrong domain for −3808 is a failure, not confirmation; a stale failure is ignored.
+    var e = L()
+    let e1 = Stream()
+    let eid = running(e1, .picture, in: &e)
+    let ke = e.abandon(eid, error: CancellationError(), at: 0).ask!
+    let wrongDomain = e.answered(ke.id, attempt: 1, error: nserr("X", -3808), at: 0.1)
+    check(wrongDomain.count == 1 && wrongDomain[0].contains("X -3808") && wrongDomain[0].contains("trying again in 0.5 s"), "another domain's −3808 is a failed stop")
+    let ke2 = e.due(at: 0.6).first!
+    eq(e.answered(ke.id, attempt: 1, error: nserr("X", 1), at: 0.7), [], "a stale failure from stop 1 says nothing after stop 2 was asked")
+    eq(e.timedOut(ke.id, attempt: ke2.attempt, at: 3.6), ["Capture: macOS did not answer stopping the stream in 3 s; trying again in 1 s (1 stream still open)."], "stop 2 unanswered: next in 1 s")
+    eq(e.open, 1, "still open")
+
+    // Quit while still waiting, after timeout, with samples but no answer, or while stopping.
+    for mode in ["pending", "timed out", "sampling", "running", "stopping"] {
+        var book = L()
+        let stream = Stream(), id = issued(stream, .picture, in: &book)
+        if mode == "timed out" { _ = book.abandon(id, error: timeout, at: 10) }
+        if mode == "sampling" { _ = book.sampled(id) }
+        if mode == "running" || mode == "stopping" { _ = book.startAnswered(id, error: nil, at: 7) }
+        if mode == "stopping" {
+            _ = book.abandon(id, error: CancellationError(), at: 8)
+            _ = book.answered(id, attempt: 1, error: sck(-3805), at: 8.1)
+            eq(book.nextDue, 8.6, "retry queued before quit")
+        }
+        let quit = book.beginQuit(at: 11).first!.update
+        if mode == "pending" || mode == "sampling" { check(error(quit) is CancellationError, "quit ends an active wait (\(mode))") }
+        if mode == "pending" || mode == "timed out" {
+            check(quit.ask == nil, "quit keeps a sample-less pending start without a premature stop (\(mode))")
+            check(book.startAnswered(id, error: nil, at: 11.1).ask?.attempt == 1, "a quit-time late success is stopped")
+        } else {
+            eq(quit.ask?.attempt, mode == "stopping" ? 2 : 1, "quit stops the proven recording (\(mode))")
+        }
+        check(!book.acceptsSamples(stream), "no samples during quit (\(mode))")
+        let failure = book.answered(id, attempt: mode == "stopping" ? 2 : 1, error: sck(-3805), at: 11.2)
+        check(failure.first?.contains("failed while Sill is quitting") == true, "failure during quit says no more tries (\(mode))")
+        eq(book.nextDue, nil, "no retry during quit")
+        check(book.due(at: 100).isEmpty, "no new stop retries after quitting")
+        check(book.admit(Stream(), lane: .picture, at: 11.3) == nil, "no new starts during quit")
+        eq(book.quitFinished(), ["Capture: Sill quit with 1 stream still open."], "quit reports unconfirmed streams (\(mode))")
+        check(book.held == 0 && book.admit(Stream(), lane: .picture, at: 20) == nil, "quit never reopens admission")
+    }
+    var clean = L()
+    _ = clean.beginQuit(at: 0)
+    eq(clean.quitFinished(), ["Capture: every capture stream stopped before Sill quit."], "an empty quit reports all stopped")
+}
+
+// MARK: Real owner and asynchronous callback plumbing (only the macOS endpoints are fakes)
+
+do {
+    let output = Box()
+    let owner = CaptureLeftoverOwner(write: output.add)
+    let stream = SCStream()
+    let start = try owner.start(stream, output: stream, lane: .picture, of: .picture, again: false, seconds: 10, what: "a start")
+    check(stream.startAsked.wait(timeout: .now() + 5) == .success, "owner sent the original start")
+    check(owner.sampled(stream), "receiving a first frame while starting does not lose it")
+    stream.answerStart()
+    try await start.wait()
+    owner.abandon(stream)
+    check(stream.stopAsked.wait(timeout: .now() + 5) == .success, "owner asks an ordinary stop")
+    stream.answerStop()
+    check(output.all.contains { $0.contains("macOS stopped") && $0.contains("no streams still open") }, "ordinary stop is logged only after confirmation")
+} catch { check(false, "ordinary owner cycle: \(error)") }
+
+do {
+    let output = Box(), owner = CaptureLeftoverOwner(write: { _ in })
+    let stream = SCStream()
+    let start = try owner.start(stream, output: stream, lane: .picture, of: .picture, again: false, seconds: 0.5, what: "a start",
+                                late: { _ in output.add("late") })
+    check(stream.startAsked.wait(timeout: .now() + 5) == .success, "pending call was actually sent before timeout")
+    do {
+        try await start.wait()
+        check(false, "an unanswered call timed out")
+    } catch { check(error is AnswerWithin.NoAnswer, "the actual timer ends a wait when macOS does not answer") }
+    check(!owner.sampled(stream), "sample output from a timed-out stream is refused")
+    check(stream.stopAsked.wait(timeout: .now() + 5) == .success, "the sample alone causes a stop")
+    stream.answerStart()
+    stream.answerStart()
+    eq(output.all, ["late"], "the real owner's delayed callback reports lateness once")
+    owner.stopped(stream, error: Stopped(code: 9))
+    owner.beginQuit(within: 0.25)
+    owner.finishQuit()
+} catch { check(false, "unanswered owner cycle: \(error)") }
+
+do {
+    let output = Box(), owner = CaptureLeftoverOwner(write: { _ in })
+    let stream = SCStream()
+    let start = try owner.start(stream, output: stream, lane: .picture, of: .picture, again: false, seconds: 10, what: "a start",
+                                late: { _ in output.add("late") })
+    check(stream.startAsked.wait(timeout: .now() + 5) == .success, "start sent before a superseding action")
+    owner.abandon(stream)
+    do {
+        try await start.wait()
+        check(false, "the original waiter should be canceled")
+    } catch { check(error is CancellationError, "a superseding action resumes the real wait without an OS answer") }
+    stream.answerStart()
+    check(stream.stopAsked.wait(timeout: .now() + 5) == .success, "success of the canceled start is stopped, not reused")
+    check(output.all.isEmpty, "an early answer to a canceled start is not called late")
+    stream.answerStop()
+} catch { check(false, "superseded owner cycle: \(error)") }
+
+do {
+    let output = Box()
+    let owner = CaptureLeftoverOwner(write: output.add)
+    let waiting = SCStream(), running = SCStream()
+    let blockStop = DispatchSemaphore(value: 0), blockFlush = DispatchSemaphore(value: 0)
+    running.stopBlocked = blockStop
+    HostLog.shared.holdFlush(blockFlush)
+    defer { blockStop.signal(); blockFlush.signal() }
+    let runningStart = try owner.start(running, output: running, lane: .picture, of: .picture, again: false, seconds: 10, what: "a start")
+    check(running.startAsked.wait(timeout: .now() + 5) == .success, "running slot sent")
+    running.answerStart()
+    try await runningStart.wait()
+    let pending = try owner.start(waiting, output: waiting, lane: .picture, of: .picture, again: false, seconds: 10, what: "a start")
+    check(waiting.startAsked.wait(timeout: .now() + 5) == .success, "unanswered slot sent")
+    owner.beginQuit()
+    check(running.stopAsked.wait(timeout: .now() + 5) == .success, "quit dispatches a stop even if macOS blocks the invocation")
+    do {
+        try await pending.wait()
+        check(false, "quit cancels the pending wait")
+    } catch { check(error is CancellationError, "quit cancels the pending wait") }
+    check(waiting.stopAsked.wait(timeout: .now()) == .timedOut, "quit does not ask an unproven stream to stop")
+    waiting.answerStart()
+    check(waiting.stopAsked.wait(timeout: .now() + 5) == .success, "success during quit still gets a stop")
+    waiting.answerStop()
+    do {
+        _ = try owner.start(SCStream(), output: waiting, lane: .audio, of: .picture, again: false, seconds: 10, what: "sound")
+        check(false, "quit seals both lanes before stopping")
+    } catch { check(error is CancellationError, "quit seals both lanes before stopping") }
+    let before = uptime()
+    owner.beginQuit(within: 0.25)
+    owner.finishQuit()
+    check(uptime() - before < 2, "quit's single budget includes an unanswered blocked stop and blocked flush")
+    check(output.all.contains { $0.contains("Sill quit with 1 stream still open") }, "quit reports the unconfirmed stop")
+} catch { check(false, "quit owner cycle: \(error)") }
+
 print("\(passes) ok, \(failures) FAIL")
 exit(failures == 0 ? 0 : 1)

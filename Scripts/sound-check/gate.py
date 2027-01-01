@@ -166,7 +166,7 @@ def late():
     finally:
         host.stop()
     said, starts = answered_late(host), host.times(START)
-    gate("late: the late answer is in the log, once", len(said) == 1 and bool(re.search(r"answered a sound start 2(\.\d)? s late; that capture was stopped", said[0])), said)
+    gate("late: the late answer is in the log, once", len(said) == 1 and bool(re.search(r"answered a sound start 2(\.\d)? s late; macOS says it started", said[0])), said)
     gate("late: tried again 10 s after the first start, once", len(starts) == 2 and 9.9 < starts[1] - starts[0] < 11.5, [round(t - starts[0], 2) for t in starts])
     gate("late: no sound from the first, and from the second it comes", d.count(AUDIO, t0, starts[-1]) == 0 and d.count(AUDIO, t0 + 12.5, t0 + 15) > 150,
          (d.count(AUDIO, t0, starts[-1]), d.count(AUDIO, t0 + 12.5, t0 + 15)))
@@ -186,7 +186,7 @@ def hung():
     finally:
         host.stop()
     said = answered_late(host)
-    gate("hung: the late answer is in the log, once", len(said) == 1 and bool(re.search(r"answered a sound start 12(\.\d)? s late; that capture was stopped", said[0])), said)
+    gate("hung: the late answer is in the log, once", len(said) == 1 and bool(re.search(r"answered a sound start 12(\.\d)? s late; macOS says it started", said[0])), said)
     gate("hung: not tried again, and no sound", len(host.times(START)) == 1 and d.count(AUDIO, t0, t0 + 28) == 0, len(host.times(START)))
     gate("hung: the device's settings still say why", bool(d.notes) and d.notes[-1][1] == NOTE, d.notes[-3:])
 

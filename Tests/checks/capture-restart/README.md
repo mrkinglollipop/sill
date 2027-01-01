@@ -4,4 +4,6 @@
 
 Also a stop at every moment of a capture's start (CaptureStart, #645, #646): before macOS answers it fails the wait, between the answer and the coordinator's commit it fails the commit, after it is the running stream's; a stream replaced, taken or given up on; 20,000 random orders in which every stop is heard exactly once; and in the coordinator's text, one commit for its one start, the start counted and `active` set with nothing awaited between.
 
-**Compiles:** `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift` and `Sources/SillHost/CaptureStart.swift` with swiftc (Foundation only); reads `Sources/SillHost/StreamCoordinator.swift`
+Also checks the capture owner: the original 7 s start, a 30 s late success, up to ten minutes of unanswered starts and repeat device requests, separate picture/sound limits, growing start and stop pauses, samples before or after timeout, a system stop immediately after a late successful start, cancellation and the bounded quit. The actual asynchronous owner is compiled against fake framework endpoints; `wiring.py` verifies the coordinator and screen/audio sample paths without making a real recording.
+
+**Compiles:** `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift`, `Sources/SillHost/CaptureStart.swift` and `Sources/SillHost/CaptureLeftovers.swift` and `CaptureLeftoverOwner.swift` (with fake ScreenCaptureKit and log endpoints); reads `Sources/SillHost/StreamCoordinator.swift`

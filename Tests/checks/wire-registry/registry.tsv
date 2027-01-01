@@ -120,6 +120,7 @@ number	PenInput.generation	1	0.7.0	main
 number	Pinch.generation	1	0.7.0	main	
 number	QuantumIdentity.generation	1	claimed	#666 pqc-identity	
 number	SillProtocol.current	1	0.3.0	main	
+number	SourceRequest.generation	1	claimed	leftover-captures	An older host receives the plain source JSON.
 number	SpecialKey.generation	1	main	main	
 number	StatsWire.generation	1	main	main	
 number	SyncPolicy.current	2	main	main	
@@ -530,6 +531,8 @@ field	RunningStream.width	Int	0.3.0	main	floor
 field	SignedMacInfo.info	String	0.3.0	main	floor
 field	SignedMacInfo.key	String	0.3.0	main	floor
 field	SignedMacInfo.sig	String	0.3.0	main	floor
+field	SourceRequest.automatic	Bool?	claimed	leftover-captures	skipped
+field	SourceRequest.source	StreamSource	claimed	leftover-captures	skipped
 field	StatsAsk.stop	Bool?	main	main	skipped
 field	StreamSettings.bitrate	Int	0.3.0	main	floor
 field	StreamSettings.captureScale	Double	0.3.0	main	floor
@@ -646,6 +649,7 @@ field	WindowList.pinch	Int?	0.7.0	main	skipped
 field	WindowList.pqIdentity	Int?	claimed	#666 pqc-identity	skipped
 field	WindowList.protocol	Int?	0.3.0	main	floor
 field	WindowList.recordings	Int?	0.7.0	main	skipped
+field	WindowList.sourceRequest	Int?	claimed	leftover-captures	skipped
 field	WindowList.specialKeys	Int?	main	main	skipped
 field	WindowList.stats	Int?	main	main	skipped
 field	WindowList.sync	Int?	main	main	skipped

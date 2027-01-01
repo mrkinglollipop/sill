@@ -29,6 +29,8 @@ struct CaptureStart<Stream: AnyObject> {
     /// The start that has not been committed: its stream, how to fail the wait for it, and its stop, if one came.
     private var pending: (stream: Stream, fail: (Error) -> Void, stopped: Error?)?
 
+    var isStarting: Bool { pending != nil }
+
     /// `stream` is about to be asked to start.
     mutating func began(_ stream: Stream, fail: @escaping (Error) -> Void) {
         current = stream
@@ -61,6 +63,8 @@ struct CaptureStart<Stream: AnyObject> {
     /// The caller stops what runs or starts: the stream to stop, if there is one.
     mutating func taken() -> Stream? {
         defer { current = nil; pending = nil }
-        return current
+        // A delegate stop can clear current before the superseding action gets its turn.
+        // Taking that pending identity still interrupts the switch and keeps the next pick.
+        return current ?? pending?.stream
     }
 }

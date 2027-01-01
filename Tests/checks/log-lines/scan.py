@@ -13,6 +13,9 @@ def check(right, what):
     print(("ok: " if right else "FAIL: ") + what)
 
 CAPTURE = "Sources/SillHost/WindowCapture.swift"
+# Every stream Sill gives up on is stopped, and its retries asked, by the leftover owner alone (WindowCapture.swift's
+# askStop), so no stop goes around the ask's line and its answer's.
+OWNER = "CaptureLeftoverOwner.swift"
 # TEST ONLY: a synthetic host's capture of a display (SILL_TEST_SYNTHETIC_DISPLAY).
 TESTS = {"Sources/SillHost/SyntheticCapture.swift"}
 asks = re.compile(r"(?<!func )\b(startCapture|stopCapture)\b\s*(\(|\{)")
@@ -23,8 +26,13 @@ for name, call, what in (("askStart", "startCapture", "again ? .restart : .start
     order = [body[0].find(s) for s in ("CaptureAsks.shared.ask(CaptureAsk(what: " + what + ", of: of))", call + " { error in",
                                        "CaptureAsks.shared.answered(ask, error)", "answer(error)")] if body else [-1]
     check(-1 not in order and order == sorted(order), f"{name}: the ask's line, the ask, the answer's line, then the answer")
-check(len(re.findall(r"\.askStart\(", at("WindowCapture.swift"))) == 1 and len(re.findall(r"\.askStop\(", at("WindowCapture.swift"))) == 2, "the picture's start, its stop, and the stop of one that started late")
-check(len(re.findall(r"\.askStart\(", at("AudioCapture.swift"))) == 1 and len(re.findall(r"\.askStop\(", at("AudioCapture.swift"))) == 2, "the sound's three")
+check(len(re.findall(r"\.askStart\(", at(OWNER))) == 1 and "owner.start(stream, output: self, lane: .picture" in at("WindowCapture.swift"), "the picture's start goes through askStart")
+check("owner.start(stream, output: self, lane: .audio" in at("AudioCapture.swift"), "the sound's start goes through askStart")
+check(len(re.findall(r"\.askStop\(", at("WindowCapture.swift"))) == 0
+      and len(re.findall(r"\.askStop\(", at("AudioCapture.swift"))) == 0
+      and len(re.findall(r"\.askStop\(", at(OWNER))) == 1,
+      "the picture's stop, the sound's stop, and the late one all go through the leftover owner's askStop")
+check("print(" not in at(OWNER) and "HostLog.shared.append" in at(OWNER), "the leftover owner's lines go to Sill's log alone")
 check("again: restartOf == source)" in at("StreamCoordinator.swift"), "a restart is told from a start")
 
 sends = [(r, m[0]) for r in rels for m in re.finditer(r"(?<!func )\bsendTextFocus\((?!to: connection\)).*", code[r])]

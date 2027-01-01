@@ -203,6 +203,9 @@ device keeps working with Macs from the first public build on, or each says why
   most; a device that leaves it out (every one before it, or one that does not know) counts as 120, as every device did. An older
   host skips the key and makes its display as it did. No kind and no hello field: a screen changes during a session (an iPad's
   window dragged to an external display), and the viewport is what follows it.
+- For kind 6, `WindowList.sourceRequest` 1 advertises `SourceRequest`: a new device may wrap its source as
+  `{"source":…,"automatic":true|false}`. An older host is sent the original source alone. A new host still decodes that
+  original source; if it is the Desktop and another pick or recovery is owed, the ambiguous old request yields.
 - An iPad's Desktop Size (2026-12-31, `DesktopDensity`; branch `ipad-more-space`): kind 9's optional `desktopSpace` (`"more"`
   or `"most"`; Standard leaves the key out), set on the iPad itself and sent with every viewport. A host that reads it
   gives an iPad's Virtual Desktop, and its display for a Mac with no screen, that many times the points each way in the
