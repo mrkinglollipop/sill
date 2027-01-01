@@ -14,27 +14,38 @@ protocol AudioSource: AnyObject {
     func start() async throws
     /// Returns once no chunk is in flight.
     func stop() async
+    /// Sill is quitting: hand the running stream to the leftover owner to stop before the process ends.
+    func stopAtQuit()
 }
 
 /// A source's own failure, in its own words (the test tone's refused start); any other error is the system's
 /// and is shown with its domain and code.
 protocol AudioSourceFailure: Error, CustomStringConvertible {}
 
+extension AudioSource {
+    /// Sill is quitting: a real capture hands its running stream to the leftover owner to stop before the process ends.
+    func stopAtQuit() {}
+}
+
 /// How a source asks macOS for its start, waited for `answer` at most: `AnswerWithin.NoAnswer` when nothing came by then,
-/// which leaves the sound off (`AudioNoAnswer`). An answer after that is said in the log, as a picture start's is, a
-/// capture that started late is stopped (`stopLate`), never left running, and `late` hears how many seconds late it was.
+/// which leaves the sound off (`AudioNoAnswer`). An answer after that is said in the log, as a picture start's is: its
+/// result goes to `stopLate` so the capture stops that stream and keeps it until macOS confirms the stop
+/// (`CaptureLeftovers`); never left running. `late` hears it and how many seconds late it was.
 enum AudioStart {
     static let answer: TimeInterval = 2
 
-    static func ask(late: ((TimeInterval) -> Void)?, _ call: (@escaping (Error?) -> Void) -> Void, stopLate: @escaping () -> Void) async throws {
+    static func ask(late: ((Result<Void, Error>, TimeInterval) -> Void)?,
+                    _ call: (@escaping (Error?) -> Void) -> Void,
+                    stopLate: @escaping (Result<Void, Error>) -> Void) async throws {
         try await AnswerWithin.wait(seconds: answer, what: "a sound start") { (answer: @escaping (Result<Void, Error>) -> Void) in
             call { error in if let error { answer(.failure(error)) } else { answer(.success(())) } }
         } late: { result, behind in
             var started = false
-            if case .success = result { started = true; stopLate() }
+            if case .success = result { started = true }
             print("Audio: macOS answered a sound start \(AnswerWithin.words((behind * 10).rounded() / 10)) late; "
-                  + (started ? "that capture was stopped." : "it had failed."))
-            late?(behind)
+                  + (started ? "macOS says it started." : "it had failed."))
+            stopLate(result)
+            late?(result, behind)
         }
     }
 }
@@ -221,8 +232,15 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
         if worker == nil { scheduleRetry() }   // else `run`'s end arms it
     }
 
-    /// Sill is quitting: said now, while the process still runs (the stop itself may not come before
-    /// it ends, and needs nothing: the process's end takes the capture with it).
+    /// Sill is quitting: hand the running capture stream to the leftover owner to stop before the process ends, without
+    /// saying anything (the CLI's default exit keeps its bytes on stdout).
+    @MainActor
+    func handOverForQuit() {
+        source?.stopAtQuit()
+    }
+
+    /// Sill is quitting: the stream that runs goes to the leftover owner to stop (handOverForQuit), then the
+    /// source's end is said while the process still runs.
     @MainActor
     func shutdown() {
         retryTask?.cancel()
@@ -231,6 +249,7 @@ final class AudioPipeline: @unchecked Sendable {   // main-actor state, and stat
             stopSaid = true
             print("Audio stopped: Sill is quitting.")
         }
+        handOverForQuit()
         requested = Request(key: .none, reason: "Sill is quitting", make: { _ in .failed("quitting") })
         wanted = .none
         status = nil

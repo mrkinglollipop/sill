@@ -10,6 +10,7 @@ os.makedirs(OUT, exist_ok=True)
 RULE = "Sources/SillHost/CaptureRestart.swift"
 WAIT = "Sources/SillHost/AnswerWithin.swift"
 START = "Sources/SillHost/CaptureStart.swift"
+LEFT = "Sources/SillHost/CaptureLeftovers.swift"
 COORD = "Sources/SillHost/StreamCoordinator.swift"   # read by the check, not compiled
 RETRIED = "        case .person, .permission: return false\n        case .system, .interrupted, .gone, .noAnswer, .other: return true\n"
 FIRST_TRY = "        return Decision(deselect: !Self.restartsInPlace(cause), tryIn: delay,\n"
@@ -114,9 +115,29 @@ MUTANTS = [
     (COORD, "S14 the coordinator does not commit the start", "            try capture.commit()\n", ""),
     (COORD, "S15 something awaited between the commit and active", "            try capture.commit()\n", "            try capture.commit()\n            await catalog.refreshWindows()\n"),
     (COORD, "S16 the start counted before it holds", "            try capture.commit()\n            captureRestartStarted()\n", "            captureRestartStarted()\n            try capture.commit()\n"),
+    # Every stream Sill gives up on (CaptureLeftovers)
+    (LEFT, "L1 notRunning ignores the domain", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.code == Self.notRunningCode\n"),
+    (LEFT, "L2 notRunning ignores the code", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.domain == Self.errorDomain\n"),
+    (LEFT, "L3 a stop failure taken for stopped", "        if error == nil || Self.notRunning(error!) {\n", "        if true {\n"),
+    (LEFT, "L4 −3808 does not confirm the stop", "        if error == nil || Self.notRunning(error!) {\n", "        if error == nil {\n"),
+    (LEFT, "L5 no grace for a still-wanted start", "                           stage: .awaitingStart(graceUntil: now + Self.lateGrace, claimed: false)))\n", "                           stage: .awaitingStart(graceUntil: now, claimed: false)))\n"),
+    (LEFT, "L6 a start after the grace still waits", "            return !claimed && until > now\n", "            return !claimed\n"),
+    (LEFT, "L7 another key waits for it", "            guard entry.key == key, case .awaitingStart(let until, let claimed) = entry.stage else { return false }\n", "            guard case .awaitingStart(let until, let claimed) = entry.stage else { return false }\n"),
+    (LEFT, "L8 a claimed failure not given back", "            return (claimed ? .failed(error) : .dropped, [line])\n", "            return (.dropped, [line])\n"),
+    (LEFT, "L9 a still-wanted late answer stopped not used", "        if claimed {\n            owned.remove(at: i)\n", "        if false {\n            owned.remove(at: i)\n"),
+    (LEFT, "L10 an unwanted late answer used", "            return (.used(entry.stream), [line])\n", "            return (.dropped, [line])\n"),
+    (LEFT, "L11 failed stops do not wait longer", "        delays[min(max(attempts - 1, 0), delays.count - 1)]\n", "        delays[0]\n"),
+    (LEFT, "L12 a failed stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): stopping the stream failed", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): stopping the stream failed"),
+    (LEFT, "L13 an unanswered stop not retried", "        owned[i].stage = .stopping(attempts: attempts, next: now + delay)\n        return [\"\\(entry.tag): macOS did not answer", "        owned[i].stage = .stopping(attempts: attempts, next: nil)\n        return [\"\\(entry.tag): macOS did not answer"),
+    (LEFT, "L14 a confirmed stop still held", "        if error == nil || Self.notRunning(error!) {\n            owned.remove(at: i)\n", "        if error == nil || Self.notRunning(error!) {\n"),
+    (LEFT, "L15 a stale failure retries", "        guard attempt == attempts, next == nil else { return [] }\n", ""),
+    (LEFT, "L16 quitting still retries", "        guard !quitting else { return nil }\n", ""),
+    (LEFT, "L17 quitting does not stop an unanswered start", "            case .awaitingStart:\n                owned[i].stage = .stopping(attempts: 1, next: nil)\n                asks.append(Ask(id: owned[i].id, stream: owned[i].stream, attempt: 1))\n", "            case .awaitingStart:\n                break\n"),
+    (LEFT, "L18 quitting forgets how many were open", "        let count = owned.count\n", "        let count = 0\n"),
+    (LEFT, "L19 a new start while open says nothing", "        owned.isEmpty ? [] : [\"\\(tag): starting a new stream; \\(Self.openWords(owned.count)).\"]\n", "        []\n"),
 ]
 if sys.argv[1:]: MUTANTS = [m for m in MUTANTS if m[1].startswith(tuple(sys.argv[1:]))]
-FILES = (RULE, WAIT, START, COORD)
+FILES = (RULE, WAIT, START, LEFT, COORD)
 orig = {p: open(os.path.join(ROOT, p)).read() for p in FILES}
 caught = 0
 for path, name, old, new in MUTANTS:

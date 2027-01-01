@@ -5674,7 +5674,7 @@ package final class StreamCoordinator {
             stillCapture.start(width: width, height: height)
         } else if let filter {
             capture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            try await capture.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
+            try await capture.start(filter: filter, source: source, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
                                     showsCursor: false, sourceRect: sourceRect,
                                     scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), hdr: hdr,
                                     of: captureOf(source, staged: sourceRect != nil && asItIs == nil), again: restartOf == source)
@@ -7332,10 +7332,11 @@ package final class StreamCoordinator {
     /// before AppKit exits): every key and button a device holds down on the Mac goes up (a modifier
     /// left down would outlive Sill: the Mac's next click a ⌘-click), every connected device hears why
     /// (kind 22 "quit", at most 0.1 s), then a window Sill sized goes back to its own frame
-    /// (`restoreFits`), the staged window home, display gone. Capture and encoder need no stop; the
-    /// process is about to end. The CLI without --virtual-display lets go of the keys, puts a sized
-    /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
-    /// by liveness.
+    /// (`restoreFits`), the staged window home, display gone. The capture streams that run or were
+    /// given up on are stopped and confirmed for at most 1.5 s (`CaptureLeftoverOwner`), and how many
+    /// were still open is logged; the encoder needs no stop. The CLI without --virtual-display lets go
+    /// of the keys, puts a sized window back and dies of the signal with no goodbye
+    /// (`releaseKeysForExit`): its devices notice by liveness.
     package func shutdownForExit() {
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
@@ -7348,7 +7349,9 @@ package final class StreamCoordinator {
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
         pendingStageCaptureRefresh = nil
-        audio.shutdown()   // "Audio stopped: Sill is quitting."
+        capture.handOverForQuit()
+        audio.shutdown()   // "Audio stopped: Sill is quitting." (and its stream goes to the leftover owner to stop)
+        CaptureLeftoverOwner.shared.stopAllForQuit(within: 1.5)   // stops every held stream and confirms how many, before exit
         restoreFits(keeping: nil)
         restoreMain()        // the arrangement as it was (macOS also puts back an app-only change when Sill exits)
         endLidAwake()
@@ -9321,6 +9324,9 @@ package final class StreamCoordinator {
         nativeTouch.quit()
         macKeys.quit()
         injector.releaseAll()
+        capture.handOverForQuit()
+        audio.handOverForQuit()
+        CaptureLeftoverOwner.shared.stopAllForQuit(within: 0.5)   // confirmation before the watchdog ends the process
         restoreFits(keeping: nil)
     }
 

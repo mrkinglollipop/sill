@@ -136,9 +136,9 @@ final class SyntheticAudio: AudioSource, @unchecked Sendable {   // its state is
         if n <= answers.count, answers[n - 1] > 0 {
             let after = answers[n - 1]
             print("Test audio: start \(n) of the tone is answered \(after.isFinite ? "after \(Self.seconds(after)) s" : "never") (SILL_TEST_AUDIO_ANSWER).")
-            try await AudioStart.ask(late: onAnsweredLate) { answer in
+            try await AudioStart.ask(late: { [onAnsweredLate = self.onAnsweredLate] _, behind in onAnsweredLate?(behind) }) { answer in
                 if after.isFinite { queue.asyncAfter(deadline: .now() + after) { answer(nil) } }
-            } stopLate: {}
+            } stopLate: { _ in }
         }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             queue.async { [self] in

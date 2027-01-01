@@ -4,4 +4,6 @@
 
 Also a stop at every moment of a capture's start (CaptureStart, #645, #646): before macOS answers it fails the wait, between the answer and the coordinator's commit it fails the commit, after it is the running stream's; a stream replaced, taken or given up on; 20,000 random orders in which every stop is heard exactly once; and in the coordinator's text, one commit for its one start, the start counted and `active` set with nothing awaited between.
 
-**Compiles:** `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift` and `Sources/SillHost/CaptureStart.swift` with swiftc (Foundation only); reads `Sources/SillHost/StreamCoordinator.swift`
+And every stream Sill gives up on (CaptureLeftovers): a late start held until macOS answers, used if a still-wanted start claims it within 3 s, else stopped; a stop that fails once or never answers retried with pauses of 0.5, 1, 2, 4, 8, 15 and 30 s; SCStreamErrorDomain −3808 read as "wasn't running" (another domain's is not); every line's count of streams still open; a new start while one is open said and not waiting; quit in the middle asking a stop for each, scheduling no more retries, saying how many were still open and letting them go.
+
+**Compiles:** `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift`, `Sources/SillHost/CaptureStart.swift` and `Sources/SillHost/CaptureLeftovers.swift` with swiftc (Foundation only); reads `Sources/SillHost/StreamCoordinator.swift`

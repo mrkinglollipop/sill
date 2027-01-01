@@ -764,5 +764,170 @@ check(CaptureRestart.lockStops(nil, locked: true, lockScreenStreams: true), "not
 check(!CaptureRestart.lockStops(.window(3), locked: false, lockScreenStreams: false) && !CaptureRestart.lockStops(.desktop, locked: false, lockScreenStreams: false),
       "unlocked: nothing stopped")
 
+// MARK: Every stream Sill gives up on (CaptureLeftovers)
+
+do {
+    typealias L = CaptureLeftovers<Stream, String>
+    func sck(_ code: Int) -> Error { NSError(domain: L.errorDomain, code: code, userInfo: nil) }
+    func nserr(_ domain: String, _ code: Int) -> Error { NSError(domain: domain, code: code, userInfo: nil) }
+    func answerWords(_ a: L.StartAnswer, _ s: Stream) -> String {
+        switch a {
+        case .used(let u): return u === s ? "used" : "used another"
+        case .failed: return "failed"
+        case .stopNow(let ask): return "stopNow \(ask.attempt)"
+        case .dropped: return "dropped"
+        }
+    }
+
+    eq(L.notRunning(sck(-3808)), true, "SCStreamErrorDomain −3808 says the stream wasn't running")
+    eq(L.notRunning(sck(-3805)), false, "another SCStream error is not that")
+    eq(L.notRunning(nserr("X", -3808)), false, "another domain's −3808 is not that")
+    eq(L.delays.first ?? -1, 0.5, "the first pause after a failed stop is 0.5 s")
+    check(L.delays == L.delays.sorted() && (L.delays.last ?? -1) == 30 && L.delays.count == 7, "the pauses grow and stop growing at 30 s")
+    eq(L.lateGrace, 3, "a still-wanted start gets 3 s more")
+
+    // A late start whose stop fails once, then confirms; counts and truthful lines throughout.
+    var b = L()
+    let a = Stream()
+    let k = b.keepAwaitingStart(a, key: "desk", tag: "Capture", at: 0)
+    eq(k.lines, ["Capture: keeping a stream whose start Sill stopped waiting for until macOS answers (1 stream still open)."], "late start held, open count said")
+    eq(b.open, 1, "one stream open")
+    eq(b.holds(k.id), true, "it is held")
+    eq(b.claim("desk", at: 0.5), .wait(id: k.id, for: 2.5), "a still-wanted start within the grace waits for it")
+    let failed = b.startAnswered(k.id, error: nil, at: 0.6)
+    eq(answerWords(failed.answer, a), "used", "still wanted: the late answer is used")
+    eq(failed.lines, ["Capture: that stream’s start answered after Sill stopped waiting and is still wanted; using it (no streams still open)."], "used, said")
+    eq(b.open, 0, "used: nothing left open")
+    var b2 = L()
+    let a2 = Stream()
+    let k2 = b2.keepAwaitingStart(a2, key: "desk", tag: "Capture", at: 0)
+    _ = b2.claim("desk", at: 0.5)
+    let ans = b2.startAnswered(k2.id, error: nserr("X", 1), at: 0.6)
+    eq(answerWords(ans.answer, a2), "failed", "still wanted but its start failed: the error goes to the waiting start")
+    eq(ans.lines, ["Capture: that stream’s start answered after Sill stopped waiting and failed (X 1); nothing to stop (no streams still open)."], "failed start, said")
+    eq(b2.open, 0, "failed start: nothing held")
+
+    // Not wanted (grace passed or another key): the late answer is stopped; stop fails once then macOS says it wasn't running.
+    var c = L()
+    let c1 = Stream()
+    let kc = c.keepAwaitingStart(c1, key: "desk", tag: "Capture", at: 0)
+    eq(c.claim("other", at: 0.5), .none, "another capture does not wait for it")
+    eq(c.claim("desk", at: 0 + L.lateGrace + 0.01), .none, "nor a start after the grace")
+    eq(c.starting("Capture"), ["Capture: starting a new stream; 1 stream still open."], "a new start while one is open says how many")
+    eq(c.starting("Capture"), ["Capture: starting a new stream; 1 stream still open."], "and still says it")
+    let late = c.startAnswered(kc.id, error: nil, at: 3)
+    eq(answerWords(late.answer, c1), "stopNow 1", "unwanted late start: stop asked")
+    eq(late.lines, ["Capture: that stream’s start answered after Sill stopped waiting; stopping it (1 stream still open)."], "stopping it, said")
+    let badStop = c.answered(kc.id, attempt: 1, error: sck(-3805), at: 3.1)
+    eq(badStop, ["Capture: stopping the stream failed (SCStreamErrorDomain -3805); trying again in 0.5 s (1 stream still open)."], "a failed stop: said with how many open")
+    eq(c.nextDue ?? -1, 3.1 + 0.5, "the next stop is 0.5 s later")
+    eq(c.open, 1, "still held after the failed stop")
+    check(c.due(at: 3.59).isEmpty, "not due yet")
+    let retry = c.due(at: 3.6)
+    eq(retry.count, 1, "the retry is due")
+    eq(retry.first?.attempt ?? -1, 2, "it is stop 2")
+    eq(retry.first?.stream === c1, true, "of the same stream")
+    eq(c.answered(kc.id, attempt: 2, error: sck(-3808), at: 3.7),
+       ["Capture: macOS says the stream Sill had given up on wasn’t running (SCStreamErrorDomain -3808; no streams still open)."],
+       "−3808 confirms it wasn't running and lets it go, said")
+    eq(c.open, 0, "nothing left open")
+
+    // A stop that never answers: growing pauses, counted open throughout; a late success settles it.
+    var d = L()
+    let d1 = Stream()
+    let kept = d.keepStopping(d1, tag: "Audio", at: 0)
+    eq(kept.lines, ["Audio: keeping a stream until macOS confirms its stop (1 stream still open)."], "a stop handed to the owner, said")
+    eq(kept.ask.attempt, 1, "first stop attempt")
+    var t = 3.0
+    var ask = kept.ask
+    var waits: [TimeInterval] = []
+    for attempt in 1...8 {
+        let lines = d.timedOut(ask.id, attempt: ask.attempt, at: t)
+        let want = L.delays[min(attempt - 1, L.delays.count - 1)]
+        waits.append(want)
+        check(lines.count == 1 && lines[0].contains("did not answer stopping the stream in 3 s; trying again in \(L.words(want)) (1 stream still open)"),
+              "stop \(attempt) unanswered: try again in \(L.words(want)), still open")
+        eq(d.open, 1, "still held after stop \(attempt) did not answer")
+        eq(d.nextDue ?? -1, t + want, "next retry after \(L.words(want))")
+        t += want
+        let due = d.due(at: t)
+        eq(due.count, 1, "retry \(attempt + 1) due")
+        ask = due.first!
+        eq(ask.attempt, attempt + 1, "retry numbered \(attempt + 1)")
+    }
+    eq(waits, [0.5, 1, 2, 4, 8, 15, 30, 30], "pauses grow to 30 s and stay there")
+    let lateSuccess = d.answered(ask.id, attempt: ask.attempt - 1, error: nil, at: t + 0.1)
+    check(lateSuccess.count == 1 && lateSuccess[0].contains("no streams still open"), "a late success from an older attempt still confirms the stop")
+    eq(d.open, 0, "confirmed by the late answer: let go")
+
+    // A stop error from the wrong domain for −3808 is a failure, not confirmation; a stale failure is ignored.
+    var e = L()
+    let e1 = Stream()
+    let ke = e.keepStopping(e1, tag: "Capture", at: 0).ask
+    let wrongDomain = e.answered(ke.id, attempt: 1, error: nserr("X", -3808), at: 0.1)
+    check(wrongDomain.count == 1 && wrongDomain[0].contains("X -3808") && wrongDomain[0].contains("trying again in 0.5 s"), "another domain's −3808 is a failed stop")
+    let ke2 = e.due(at: 0.6).first!
+    eq(e.answered(ke.id, attempt: 1, error: nserr("X", 1), at: 0.7), [], "a stale failure from stop 1 says nothing after stop 2 was asked")
+    eq(e.timedOut(ke.id, attempt: ke2.attempt, at: 3.6), ["Capture: macOS did not answer stopping the stream in 3 s; trying again in 1 s (1 stream still open)."], "stop 2 unanswered: next in 1 s")
+    eq(e.open, 1, "still open")
+
+    // Two open streams: every line counts both, and each settles on its own.
+    var f = L()
+    let f1 = Stream(), f2 = Stream()
+    let kf = f.keepAwaitingStart(f1, key: "desk", tag: "Capture", at: 0)
+    let askF = f.keepStopping(f2, tag: "Audio", at: 0).ask
+    eq(f.open, 2, "two open")
+    check(f.starting("Capture") == ["Capture: starting a new stream; 2 streams still open."], "a new start says two are open")
+    check(f.answered(askF.id, attempt: 1, error: nil, at: 0.1).first?.hasSuffix("1 stream still open).") == true, "one confirmed: one still open")
+    eq(f.open, 1, "one open")
+    let fLate = f.startAnswered(kf.id, error: nil, at: 0.2)
+    eq(f.open, 1, "the late start now stopping: still one open")
+    if case .stopNow(let fAsk1) = fLate.answer {
+        check(f.timedOut(fAsk1.id, attempt: 1, at: 3.0).first?.hasSuffix("1 stream still open).") == true, "its stop unanswered: still one open")
+        let fAsk2 = f.due(at: 3.5).first!
+        check(f.answered(fAsk2.id, attempt: fAsk2.attempt, error: sck(-3808), at: 3.6).first?.hasSuffix("no streams still open).") == true, "the last one confirmed: none still open")
+        eq(f.open, 0, "none open")
+    } else {
+        check(false, "the late start's stop was asked")
+    }
+
+    // Quit in the middle: every open stream is stopped now, no retry is scheduled, and what remained open is said.
+    var g = L()
+    let g1 = Stream(), g2 = Stream()
+    _ = g.keepAwaitingStart(g1, key: "desk", tag: "Capture", at: 0)
+    let gAsk = g.keepStopping(g2, tag: "Capture", at: 0).ask
+    _ = g.answered(gAsk.id, attempt: 1, error: sck(-3805), at: 1.9)       // scheduled retry at 2.4
+    eq(g.nextDue ?? -1, 1.9 + 0.5, "a retry is scheduled before the quit")
+    let quit = g.beginQuit(tag: "Capture", at: 2)
+    eq(quit.lines, ["Capture: Sill is quitting with 2 streams still open; stopping them."], "quitting says how many are open")
+    eq(quit.asks.count, 2, "both open streams get a stop now")
+    check(quit.asks.contains { $0.stream === g1 } && quit.asks.contains { $0.stream === g2 }, "both streams are asked to stop")
+    eq(g.nextDue, nil, "no retry scheduled while quitting")
+    check(g.due(at: 100).isEmpty, "nothing becomes due while quitting")
+    let one = g.answered(quit.asks[0].id, attempt: quit.asks[0].attempt, error: nil, at: 2.05)
+    check(one.first?.hasSuffix("1 stream still open).") == true, "one stopped during the quit: one still open")
+    let two = g.answered(quit.asks[1].id, attempt: quit.asks[1].attempt, error: sck(-3805), at: 2.1)
+    check(two.count == 1 && two[0].contains("failed while Sill is quitting") && two[0].hasSuffix("1 stream still open)."), "a failure during the quit tries no more")
+    eq(g.nextDue, nil, "still no retry scheduled")
+    check(g.timedOut(quit.asks[1].id, attempt: quit.asks[1].attempt, at: 5).first?.contains("did not answer stopping the stream while Sill is quitting") == true,
+          "an unanswered stop during the quit is said")
+    eq(g.quitFinished(at: 6), ["Capture: Sill quit with 1 stream still open."], "the quit says how many were still open")
+    eq(g.open, 0, "and lets them go")
+    var h = L()
+    eq(h.beginQuit(tag: "Capture", at: 0).lines, ["Capture: Sill is quitting; no capture streams were still open."], "quitting with none open says so")
+    eq(h.quitFinished(at: 1), ["Capture: every capture stream stopped before Sill quit."], "and says all stopped")
+
+    // Claim timed out: the late start stays open and is stopped when it answers; a new start goes ahead meanwhile.
+    var i = L()
+    let i1 = Stream()
+    let ki = i.keepAwaitingStart(i1, key: "desk", tag: "Capture", at: 0)
+    eq(i.claim("desk", at: 0.25), .wait(id: ki.id, for: 2.75), "claim waits up to the grace")
+    eq(i.claimTimedOut(ki.id, at: 2), ["Capture: the late start still hasn’t answered; starting a new stream while it stays open (1 stream still open)."], "claim timed out: said, it stays open")
+    eq(i.open, 1, "still held after the claim timed out")
+    eq(i.starting("Capture"), ["Capture: starting a new stream; 1 stream still open."], "the new start goes ahead, count said")
+    eq(answerWords(i.startAnswered(ki.id, error: nil, at: 6).answer, i1), "stopNow 1", "when the old start answers it is stopped")
+    eq(i.open, 1, "until confirmed")
+}
+
 print("\(passes) ok, \(failures) FAIL")
 exit(failures == 0 ? 0 : 1)

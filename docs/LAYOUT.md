@@ -473,8 +473,12 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   is connected, so macOS's question about a removable volume never comes at
   launch, and only when they changed; pure, `Tests/checks/installed-apps`),
   `WindowCapture` (ScreenCaptureKit; its line names the scale it captures at;
-  a start and a stop waited for at most 5 and 3 s, a stop during a start failing
-  that start, no frame of a stream given up on used), `CaptureStart` (whose stream it is and whether its start
+  a start waited for at most 5 s, a stop during a start failing that start, no frame of a stream given up on used;
+  a start that does not answer and every stop are kept by `CaptureLeftoverOwner`), `CaptureLeftoverOwner` and
+  `CaptureLeftovers` (every stream Sill gives up on: held until macOS confirms the stop or says it wasn't running,
+  −3808; stops retried after 0.5, 1, 2, 4, 8, 15 and every 30 s; a still-wanted picture start used if it answers
+  within 3 s of the 5 s wait; how many are still open in every line; stopped and counted at Sill's quit; pure rule,
+  `Tests/checks/capture-restart`), `CaptureStart` (whose stream it is and whether its start
   holds: a stop at any moment of a start is that start's failure or, once the coordinator has committed it in the turn
   it takes the stream for running, a running stream's; #645, notlikki's #646; pure, `Tests/checks/capture-restart`), `StreamRate` (the rate a stream runs at and what holds it under
   the rate its devices ask: the Frame Rate setting, the refresh rate of the display it shows, a window's in regular
@@ -1049,8 +1053,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   note; `prepare`, AAC-ELD's codec loaded once off `sill.audio` when Send Audio
   is on), `AudioCapture` (ScreenCaptureKit's audio-only stream of one app, on
   Sill's virtual display while its window is staged there, else on the main
-  display (`appAudioDisplay`, #365), or of every app but Sill's, bounded start
-  and stop, the running stream under a lock; never run by a test),
+  display (`appAudioDisplay`, #365), or of every app but Sill's, bounded start;
+  a start that does not answer and every stop kept by `CaptureLeftoverOwner`, the
+  running stream under a lock; never run by a test),
   `SyntheticAudio` (a synthetic host's test tone; the TEST ONLY
   `SILL_TEST_AUDIO_CHUNK`, `SILL_TEST_AUDIO_PAUSE`, `SILL_TEST_AUDIO_SILENT` and
   `SILL_TEST_AUDIO_END`, a start that ends by itself or fails, and

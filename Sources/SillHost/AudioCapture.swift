@@ -43,8 +43,6 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     private var clockWarned = false
     private var layoutWarned = false
 
-    static let stopAnswer: TimeInterval = 2
-
     init(filter: SCContentFilter, queue: DispatchQueue, of: CaptureAsk.Of) {
         self.filter = filter
         self.of = of
@@ -52,6 +50,7 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
     }
 
     func start() async throws {
+        CaptureLeftoverOwner.shared.starting(tag: "Audio")
         let config = SCStreamConfiguration()
         config.capturesAudio = true
         config.sampleRate = 48_000
@@ -67,21 +66,34 @@ final class AudioCapture: NSObject, AudioSource, SCStreamOutput, SCStreamDelegat
         try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
         streamLock.withLock { current = stream }
+        let late = PendingLateStartAnswer { id, error in CaptureLeftoverOwner.shared.startAnswered(id, error: error) }
         do {
-            try await AudioStart.ask(late: onAnsweredLate) { [of] answer in stream.askStart(of, again: false, answer) } stopLate: { [of] in stream.askStop(of) { _ in } }
+            try await AudioStart.ask(late: { [onAnsweredLate = self.onAnsweredLate] _, behind in onAnsweredLate?(behind) },
+                                     { [of] answer in stream.askStart(of, again: false, answer) },
+                                     stopLate: { result in late.answer(result) })
         } catch {
             _ = take(stream)
+            if error is AnswerWithin.NoAnswer {
+                let id = CaptureLeftoverOwner.shared.keepAwaitingStart(stream, of: of, key: nil, tag: "Audio")
+                late.attach(id)
+            }
             throw error
         }
     }
 
     func stop() async {
         guard let stream = take() else { return }
-        try? await AnswerWithin.wait(seconds: Self.stopAnswer, what: "a sound stop") { [of] (answer: @escaping (Result<Void, Error>) -> Void) in
-            stream.askStop(of) { _ in answer(.success(())) }
-        }
+        // The stop is asked and retried by the leftover owner, not waited for here (CaptureLeftovers); a new start is not
+        // held up by a stop that is slow or unanswered.
+        CaptureLeftoverOwner.shared.keepStopping(stream, of: of, tag: "Audio")
         // stopCapture returning does not mean the handler queue has drained.
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { c.resume() } }
+    }
+
+    /// Sill is quitting: the stream that runs (if any) goes to the leftover owner to stop before the process ends.
+    func stopAtQuit() {
+        guard let stream = take() else { return }
+        CaptureLeftoverOwner.shared.keepStopping(stream, of: of, tag: "Audio")
     }
 
     // MARK: SCStreamOutput, SCStreamDelegate (on `queue`, and ScreenCaptureKit's own queue)
