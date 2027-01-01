@@ -25,13 +25,21 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
     private var firstNoAt: Double?
     private var startedAt: Double = -.infinity
     private var answeredAt: Double = -.infinity
+    private var unreportedDenial: String?
     private var refusalHandler: ((Bool, String) -> Void)?
     private var answerHandler: ((ScreenRecordingPermission) -> Void)?
 
     // Copied under the lock, called outside it. The host logs refusals; the menu updates its row.
     package var onRefusal: ((Bool, String) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return refusalHandler }
-        set { lock.lock(); refusalHandler = newValue; lock.unlock() }
+        set {
+            lock.lock()
+            refusalHandler = newValue
+            let pending = unreportedDenial
+            if newValue != nil { unreportedDenial = nil }
+            lock.unlock()
+            if let pending { newValue?(true, pending) }
+        }
     }
 
     package var onAnswer: ((ScreenRecordingPermission) -> Void)? {
@@ -98,13 +106,16 @@ package final class ScreenRecordingAccess: @unchecked Sendable {
         if allowed {
             confirmed = .yes
             firstNoAt = nil
+            unreportedDenial = nil
         } else if confirmed != .no {
             if firstNoAt == nil {
                 firstNoAt = answeredAt
                 if confirmed == .yes { refusal = false }
                 confirmNo(after: answeredAt, activity: activity)
             } else {
-                if confirmed == .yes { refusal = true }
+                refusal = true
+                // The menu can start preflight before the coordinator installs its log handler.
+                if refusalHandler == nil { unreportedDenial = activity }
                 confirmed = .no
                 firstNoAt = nil
             }

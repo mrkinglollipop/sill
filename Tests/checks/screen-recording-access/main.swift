@@ -105,6 +105,7 @@ do {
     let service = Service([false, false, true])
     let access = service.access()
     let coldAnswer = DispatchSemaphore(value: 0)
+    let coldDenial = DispatchSemaphore(value: 0)
     access.onAnswer = { _ in coldAnswer.signal() }
     _ = access.permission(); service.started(); service.release.signal()
     check(coldAnswer.wait(timeout: .now() + 2) == .success, "the first-ever false answered")
@@ -112,6 +113,10 @@ do {
     service.advance(to: 1)
     _ = access.permission(); service.started(); service.release.signal()
     eventually(.no, { access.snapshot }, "two cold refusals confirm denial")
+    access.onRefusal = { confirmed, _ in if confirmed { coldDenial.signal() } }
+    check(coldDenial.wait(timeout: .now() + 2) == .success, "cold denial reaches the install even if the host subscribes late")
+    access.onRefusal = { confirmed, _ in if confirmed { coldDenial.signal() } }
+    check(coldDenial.wait(timeout: .now()) == .timedOut, "subscribing again does not repeat the confirmed refusal")
     service.advance(to: 2)
     eq(access.freshPermission(since: 2), .checking, "locking starts a fresh probe rather than reading the cached no")
     service.started()

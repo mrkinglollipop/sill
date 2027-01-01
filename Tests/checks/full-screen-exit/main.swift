@@ -332,7 +332,7 @@ check("each of a window's three failed starts is tried again", host.components(s
 check("a try looks at the windows afresh, and the lock is asked after every wait", within("private func startWindowAgain(", "private func startPipeline(", host,
       ["await catalog.refreshWindows()", "if !lockAllowed.windows { await lockedMidSwitch(.window(id)); return }", "await catalog.resolveWindow(id: id)",
        "if !lockAllowed.windows { await lockedMidSwitch(.window(id)); return }", "try await startPipeline(", "active = .none"]))
-check("a pick meanwhile is kept", host.contains("if let r = restartOf ?? startingAgain, source != r"))
+check("a pick meanwhile is kept", host.contains("if oldTry || (restartOf ?? startingAgain).map({ source != $0"))
 
 print("\(passes) passed, \(fails) failed; \(cameBack) back, \(closed) closed, \(putAway) put away, \(hid) hidden, \(atOnce) tabs at once, \(tabs) in time")
 exit(fails == 0 ? 0 : 1)

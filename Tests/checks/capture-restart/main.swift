@@ -644,6 +644,32 @@ do {
     let path = ProcessInfo.processInfo.environment["SILL_CHECK_COORDINATOR"] ?? "Sources/SillHost/StreamCoordinator.swift"
     let code = ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: false)
         .map { line in line.range(of: "//").map { String(line[..<$0.lowerBound]) } ?? String(line) }.joined(separator: "\n")
+    func body(_ name: String, before next: String) -> String {
+        guard let start = code.range(of: name),
+              let end = code.range(of: next, range: start.upperBound..<code.endIndex) else { return "" }
+        return String(code[start.lowerBound..<end.lowerBound])
+    }
+    let select = body("func select(_ source:", before: "switching = true")
+    let hung = body("private func encoderHung(", before: "private func enterSoftwareFallback(")
+    check(select.contains("rateOnly: Bool = false") && select.contains("if rateOnly,") &&
+          hung.contains("await select(active)") && !hung.contains("rateOnly: true"),
+          "a busy permission service never holds back recovery of a hung encoder at a lower rate")
+
+    let refusedStart = body("private func beginPermissionRetry(", before: "private func needsRateChange(")
+    let captureDecision = body("private func applyCaptureDecision(", before: "private func waitForSwitch(")
+    check(refusedStart.contains("await applyCaptureDecision(decision, duringStart: true)") &&
+          refusedStart.contains("active = .none") &&
+          captureDecision.contains("if !duringStart, decision.deselect") &&
+          refusedStart.contains("await lockedMidSwitch(source)"),
+          "permission refusal during a locked window start clears the source without waiting for its own switch")
+
+    let fallback = body("private func startWindowAgain(", before: "private func startPipeline(")
+    let firstCheck = fallback.range(of: "== .permission")
+    let slideGuard = fallback.range(of: "guard let wait = FullScreenExit.Again.wait(")
+    check(firstCheck != nil && slideGuard != nil && firstCheck!.lowerBound < slideGuard!.lowerBound &&
+          fallback.contains("await beginPermissionRetry(for: .window(id), error: error)"),
+          "a permission refusal on the first fallback enters capture recovery before the slide-only guard")
+
     let commits = code.components(separatedBy: "try capture.commit()")
     eq(code.components(separatedBy: "try await capture.start(").count - 1, 1, "the coordinator starts the capture in one place")
     eq(commits.count - 1, 1, "and commits it in one place")

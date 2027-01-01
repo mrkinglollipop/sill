@@ -1479,7 +1479,7 @@ package final class StreamCoordinator {
                 // A 120 Hz device left a 60 Hz one behind: come down to its rate. The restart takes
                 // the flip too (select's commit), so a device that leaves costs one.
                 if self.active != .none, self.catalog.clientCount > 1, self.streamRate(for: self.active) != self.fps {
-                    await self.select(self.active)
+                    await self.select(self.active, rateOnly: !flipped)
                 } else if flipped {
                     await self.applyPending()
                 }
@@ -1500,7 +1500,7 @@ package final class StreamCoordinator {
                     self.unwatched.insert(id)
                 }
                 self.lookAtVirtualDesktop()
-                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps { await self.select(self.active) }
+                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps { await self.select(self.active, rateOnly: true) }
                 self.paceDevices()
             }
         }
@@ -2298,7 +2298,10 @@ package final class StreamCoordinator {
         guard restartNeeded(for: new, away: away) else { pendingConfig = nil; adopt(new, away: away); return }
         // A restart, not a pick. Turning the virtual display off still brings the staged window
         // forward as it comes home: select's commit decides that, from the value it actually takes.
-        await select(active)   // committed inside select
+        var withoutRequestedRate = new
+        withoutRequestedRate.maxFPS = config.maxFPS
+        let rateOnly = new.maxFPS != config.maxFPS && !restartNeeded(for: withoutRequestedRate, away: away)
+        await select(active, rateOnly: rateOnly)   // committed inside select
     }
 
     /// Home or away (docs/remote-bundle-plan.md §5.4): a device registered (`joined`, before its
@@ -4006,7 +4009,7 @@ package final class StreamCoordinator {
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps || (active == .desktop && headlessRaise(wanted: effectiveFPS) != nil) {
-            await select(active); return
+            await select(active, rateOnly: true); return
         }
         // In the Mac's full screen its picture has the Mac's shape, whatever the device's (FullScreenPick).
         if asItIs != nil { return }
@@ -4554,7 +4557,8 @@ package final class StreamCoordinator {
     ///
     /// `why`: the reason a change of source is logged with (SourceChange, #532); a caller that gives none is named by
     /// its function (`caller`).
-    func select(_ source: StreamSource, bringForward: Bool = false, why: SourceChange.Why? = nil, caller: String = #function) async {
+    func select(_ source: StreamSource, bringForward: Bool = false, why: SourceChange.Why? = nil,
+                rateOnly: Bool = false, caller: String = #function) async {
         guard !switching, !shuttingDown else { return }
         var source = source
         var why = why ?? .other(caller: caller)
@@ -4565,7 +4569,7 @@ package final class StreamCoordinator {
         }
         // Keep a working picture at its old rate during an unsettled check. An optional rate change
         // is not a pick, a lock transition, or recovery of a capture already lost.
-        if !inCaptureRestartTry, !bringForward, source == active, source != .none, !placeholderStreams,
+        if rateOnly, source == active, source != .none, !placeholderStreams,
            catalog.clientCount > 0, !lockReading.locked, encoder != nil,
            let recordingAccess, recordingAccess.settled != .yes, needsRateChange(source) {
             pendingPermissionRate = source
@@ -5030,8 +5034,7 @@ package final class StreamCoordinator {
                 // The same limited retry as a stopped capture (CaptureRestart's 0.25, 1, 2, 4, 8 and 15 s), waiting
                 // only on a confirmed denial before trying ScreenCaptureKit again. A try already
                 // inside CaptureRestart reports its own failure there.
-                if !inCaptureRestartTry { await beginPermissionRetry(for: source, error: error) }
-                active = .none
+                await beginPermissionRetry(for: source, error: error)
             } else if virtualDisplay, stage.isStaged, let w = picked {
                 // The display filter failed to start: send the window home and stream it there.
                 print("Capture on the virtual display failed: \(error); retrying with the real window.")
@@ -5399,7 +5402,7 @@ package final class StreamCoordinator {
                                     title: locked ? "Locked" : title, kind: kind, picture: locked ? .placeholder : .display)
         } catch {
             let ns = error as NSError
-            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission, !inCaptureRestartTry {
+            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission {
                 catalog.noteCaptureRefused("starting the Desktop again", error: error)
                 await beginPermissionRetry(for: .desktop, error: error)
             } else {
@@ -5412,13 +5415,22 @@ package final class StreamCoordinator {
     /// Plans CaptureRestart's limited retry after a capture start was refused for permission. A confirmed denial
     /// holds the try (makeCaptureTry); an unanswered preflight does not stop recovery.
     private func beginPermissionRetry(for source: StreamSource, error: Error) async {
-        guard let wanted = Self.restartWanted(source), catalog.clientCount > 0 else { return }
         let ns = error as NSError
-        let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
-        let decision = captureRestart.stopped(cause, code: CaptureRestart.codeWords(domain: ns.domain, code: ns.code),
-                                              wanted: wanted, what: captureWords(source), context: captureContext(for: wanted),
-                                              at: restartClock, permissionAllowed: true)
-        await applyCaptureDecision(decision)
+        if !inCaptureRestartTry, let wanted = Self.restartWanted(source), catalog.clientCount > 0 {
+            let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
+            let decision = captureRestart.stopped(cause, code: CaptureRestart.codeWords(domain: ns.domain, code: ns.code),
+                                                  wanted: wanted, what: captureWords(source), context: captureContext(for: wanted),
+                                                  at: restartClock, permissionAllowed: true)
+            await applyCaptureDecision(decision, duringStart: true)
+        }
+        // The switch already stopped its old pipeline. Never wait for this switch to end or
+        // select recursively; return the staged window and let the lock's placeholder follow.
+        if case .window = source {
+            if !lockAllowed.windows { await lockedMidSwitch(source); return }
+            if stage.isStaged { await stage.releaseHome() }
+            if !lockAllowed.windows { await lockedMidSwitch(source); return }
+        }
+        active = .none
     }
 
     private func needsRateChange(_ source: StreamSource) -> Bool {
@@ -5442,7 +5454,7 @@ package final class StreamCoordinator {
                    !self.switching, recordingAccess.settled == .yes {
                     self.pendingPermissionRate = nil
                     self.permissionWatch = nil
-                    if self.active == source, self.needsRateChange(source) { await self.select(source) }
+                    if self.active == source, self.needsRateChange(source) { await self.select(source, rateOnly: true) }
                     return
                 }
                 _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
@@ -5463,6 +5475,11 @@ package final class StreamCoordinator {
         defer { startingAgain = nil }
         while !shuttingDown {
             let e = error as NSError
+            if CaptureRestart.cause(domain: e.domain, code: e.code) == .permission {
+                catalog.noteCaptureRefused("starting a window again", error: error)
+                await beginPermissionRetry(for: .window(id), error: error)
+                return
+            }
             guard let wait = FullScreenExit.Again.wait(tries: tries, passes: FullScreenExit.Again.passes(domain: e.domain, code: e.code),
                                                        open: Self.liveBounds(of: id) != nil,
                                                        picked: pickArrivedWhileSwitching != nil || deselectWhenSettled) else { break }
@@ -5483,13 +5500,6 @@ package final class StreamCoordinator {
                                         width: pixels.width, height: pixels.height, describe: describe, title: title, kind: .window, picture: .window)
                 return
             } catch let next {
-                let ns = next as NSError
-                if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission, !inCaptureRestartTry {
-                    catalog.noteCaptureRefused("starting a window again", error: next)
-                    await beginPermissionRetry(for: .window(id), error: next)
-                    active = .none
-                    return
-                }
                 error = next
                 tries += 1
             }
@@ -6128,11 +6138,11 @@ package final class StreamCoordinator {
 
     /// What the rule decided: its line, the menu's words, nothing selected (after a switch under way), a try due, and
     /// the displays looked at while it waits for a change of them.
-    private func applyCaptureDecision(_ decision: CaptureRestart.Decision) async {
+    private func applyCaptureDecision(_ decision: CaptureRestart.Decision, duringStart: Bool = false) async {
         let plan = captureRestart.plan
         if let line = decision.line { print(line) }
         showCaptureNote()
-        if decision.deselect, active != .none, await waitForSwitch(),
+        if !duringStart, decision.deselect, active != .none, await waitForSwitch(),
            captureRestart.plan == plan, active != .none, !shuttingDown {
             await select(.none, why: .captureStopped)
         }

@@ -1000,7 +1000,7 @@ final class WindowCatalog {
             guard CatalogLook.takesThumbnailSlot(unchangedStatic: unchangedStatic, used: staticThisPass,
                                                  limit: Self.staticThumbnailsPerPass) else { continue }
             if unchangedStatic { staticThisPass += 1 }
-            thumbStamps[w.windowID] = (info, now, CACurrentMediaTime())
+            let takenAt = CACurrentMediaTime()
             let sf = min(box.width / w.frame.width, box.height / w.frame.height)
             let config = SCStreamConfiguration()
             config.width = max(2, Int(w.frame.width * sf))
@@ -1015,13 +1015,18 @@ final class WindowCatalog {
                 refused += 1
                 if firstRefusal == nil { firstRefusal = error }
                 // One more try at the next pass; if that also fails, the stamp just set backs off to the interval.
-                if thumbRetries.insert(w.windowID).inserted { thumbStamps.removeValue(forKey: w.windowID) }
+                if thumbRetries.insert(w.windowID).inserted {
+                    thumbStamps.removeValue(forKey: w.windowID)
+                } else {
+                    thumbStamps[w.windowID] = (info, now, takenAt)
+                }
                 continue
             }
             // An old or cancelled pass must not publish pixels after a newer census replaced its list.
             guard !Task.isCancelled, connection == lastConnectionAt, census == appliedSeq, !withholding,
                   ScreenRecordingAccess.shared.snapshot != .no else { return }
             guard let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
+            thumbStamps[w.windowID] = (info, now, takenAt)
             thumbRetries.remove(w.windowID)
             let last = pictures.updateValue(jpeg, forKey: w.windowID)
             pictureInfo[w.windowID] = Self.pictureIdentity(info)
