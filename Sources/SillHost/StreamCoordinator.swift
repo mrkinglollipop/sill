@@ -6075,7 +6075,7 @@ package final class StreamCoordinator {
     }
 
     private func giveDesktopToWatchingDevice() {
-        if let id = desktopAsker, let current = connections[id], server.pictureWanted(by: current) { return }
+        if let id = headlessDevice, let current = connections[id], server.pictureWanted(by: current) { return }
         desktopAsker = connections.first(where: { server.pictureWanted(by: $0.value) })?.key
     }
 
@@ -6111,7 +6111,7 @@ package final class StreamCoordinator {
                     if let pick, let device = demand.device {
                         await self.handlePick(demand.source, why: pick.why, caller: pick.caller, device: device)
                     } else {
-                        if demand.source == .desktop { self.giveDesktopToWatchingDevice() }
+                        if demand.source == .desktop, !rateOnly { self.giveDesktopToWatchingDevice() }
                         await self.select(demand.source, why: .captureBack, rateOnly: rateOnly)
                     }
                     return

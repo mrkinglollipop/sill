@@ -1146,12 +1146,14 @@ def run_fitinput(out):
         paused = h.wait_for(r"^Test capture: waiting before the test pattern starts", start + 6, start + 14)
         b_start = h.now() + 0.1
         b = client(h, out, label + "-taps", 9,
-                   ["none", "--no-select", "--tap=0.5,0.5@0.8", "--tap=0.5,0.5@6.0"], start=b_start)
+                   ["none", "--no-select", "--tap=0.5,0.5@0.8", "--key=4@1.7", "--tap=0.5,0.5@6.0"], start=b_start)
         new = h.wait_for(r"^Test input: Desktop position geometry published", paused or b_start, b_start + 7)
         b.join(); a.join()
         taps = r"^Test input: left mouse down"
         verdict(paused is not None and new is not None and not h.all(taps, b_start, new),
                 f"no absolute tap landed before the replacement picture: waiting {paused}, new picture {new}")
+        verdict(new is not None and bool(h.all(r"^Test input: key 0 down", b_start, new)),
+                "the non-positional key still reached the host during the replacement wait")
         verdict(new is not None and len(h.all(taps, new)) == 1,
                 f"a tap landed after the new encoder showed its picture: {h.all(taps, new or 0)}")
     finally:
