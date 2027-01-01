@@ -13,16 +13,19 @@ typealias F = StreamFrameRate
 // MARK: What a device asks for, on each route
 
 for route: RemoteRoute in [.vpn("Tailscale"), .vpn(nil), .internet] {
-    eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: route), 60, "\(route.phrase): defaults to 60 fps on a 120 Hz screen")
+    eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: route), 120, "\(route.phrase): defaults to 120 fps on a 120 Hz screen")
+    eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: route, highFrameRateAway: false), 60, "\(route.phrase): honors a saved off choice")
+    eq(F.wanted(screenMaximum: 120, lowPowerMode: true, route: route), 60, "\(route.phrase): Low Power Mode holds the default to 60 fps")
+    eq(F.wanted(screenMaximum: 60, lowPowerMode: false, route: route), 60, "\(route.phrase): the default respects a 60 Hz screen")
     eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: route, highFrameRateAway: true), 120, "\(route.phrase): requests 120 fps with High Frame Rate Away")
-    eq(F.wanted(screenMaximum: 120, lowPowerMode: true, route: route, highFrameRateAway: true), 60, "\(route.phrase): Low Power Mode limits the opt-in to 60 fps")
-    eq(F.wanted(screenMaximum: 60, lowPowerMode: false, route: route, highFrameRateAway: true), 60, "\(route.phrase): the opt-in respects a 60 Hz screen")
+    eq(F.wanted(screenMaximum: 120, lowPowerMode: true, route: route, highFrameRateAway: true), 60, "\(route.phrase): Low Power Mode limits the switch to 60 fps")
+    eq(F.wanted(screenMaximum: 60, lowPowerMode: false, route: route, highFrameRateAway: true), 60, "\(route.phrase): the switch respects a 60 Hz screen")
 }
 eq(F.wanted(screenMaximum: 120, lowPowerMode: false), 120, "home: requests the full screen rate by default")
 eq(F.wanted(screenMaximum: 120, lowPowerMode: true), 60, "home: Low Power Mode limits the rate to 60 fps")
 eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: .address), 120, "by address: requests the full screen rate by default")
 eq(F.wanted(screenMaximum: 144, lowPowerMode: false, route: .internet, highFrameRateAway: true), 120, "High Frame Rate Away: never requests more than 120 fps")
-check("off unless turned on, under its own name", !F.highFrameRateAwayDefault && F.highFrameRateAwayKey == "Sill.highFrameRateAway")
+check("on unless turned off, under the same name", F.highFrameRateAwayDefault && F.highFrameRateAwayKey == "Sill.highFrameRateAway")
 
 // Every route, screen and switch against the rule said again: 60 when Low Power Mode is on, or away with the switch off; else
 // the screen's, 120 at most; never above the screen's.
@@ -49,7 +52,7 @@ for own in [30, 60, 80, 120] {
     eq(F.wanted(screenMaximum: 120, lowPowerMode: false, own: own), own, "Frame Rate \(own) on a 120 Hz screen: \(own)")
     eq(F.wanted(screenMaximum: 120, lowPowerMode: true, own: own), min(own, 60), "... in Low Power Mode: 60 at most")
     eq(F.wanted(screenMaximum: 60, lowPowerMode: false, own: own), min(own, 60), "... on a 60 Hz screen: 60 at most")
-    eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: .internet, own: own), min(own, 60), "... away: 60 at most")
+    eq(F.wanted(screenMaximum: 120, lowPowerMode: false, route: .internet, own: own), own, "... away: respects the device’s own rate")
 }
 for limit in [30, 60, 80, 120] { for pick in [30, 60, 80, 120] {
     let p = F.picked(pick, limit: limit)
@@ -129,7 +132,7 @@ eq(reason(.address, true, 120, 120), nil, "by address: as at home")
 
 eq(F.awayTitle, "High Frame Rate Away", "the title")
 eq(F.awayFootnote(device: "iPhone"),
-   "Away from home, this iPhone asks for up to 120 fps instead of 60. Your Mac’s Frame Rate and Low Power Mode still hold it.", "the footnote")
+   "On by default. Away from home, this iPhone asks for up to 120 fps instead of 60. Your Mac’s Frame Rate and Low Power Mode still hold it.", "the footnote")
 let steady = " On a slow or unsteady connection, the picture can stutter or lag more than at 60 fps."
 eq(F.awayWarning(bitrate: 4_000_000),
    "Uses up to twice the data, which counts toward a phone plan: 3.6 GB an hour instead of 1.8 at Low quality." + steady, "the warning at Low, the quality away from home unless changed")

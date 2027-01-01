@@ -63,4 +63,108 @@ check(AutoAwayQuality.rateSteps(top: 120, screens: [120, 120], canUse80: false) 
 let changed = AutoAwayQuality(limits: .init(bitsPer60: limits.bitsPer60, scale: limits.scale, rates: [60, 30]), keeping: rule)
 check(changed.choice.fps <= 60 && changed.choice.scale <= rule.choice.scale && changed.choice.bits <= rule.choice.bits,
       "a lower rate requested during congestion preserves the spatial and bitrate limits")
+
+// MARK: Item 3 - real capture activity and video bytes, still pictures left out
+
+let repaintShort = AutoBitrate.Second(link: .init(sent: 27, withheld: 3, taken: 300_000, waiting: 12_000, heard: true),
+                                      ageMs: 330, carriedKbps: 300, cameKbps: nil, crossed: true,
+                                      capturedFrames: 30, videoBytes: 300_000)
+var repaintRule = AutoAwayQuality(limits: limits)
+let repaintStart = repaintRule.choice
+var repaintMoved = false
+for _ in 0..<6 {
+    if let move = repaintRule.close(repaintShort, keyframe: 10_000), move.from != move.to { repaintMoved = true }
+}
+check(repaintMoved && repaintRule.choice.bits < repaintStart.bits,
+      "a 30 fps repaint on a 120 fps stream counts as motion, not a fixed third of the rate")
+
+let stillSample = AutoBitrate.Second(link: .init(sent: 12, withheld: 108, taken: 300_000, waiting: 12_000, heard: true),
+                                     ageMs: 330, carriedKbps: 300, cameKbps: nil, crossed: true,
+                                     capturedFrames: 0, videoBytes: 300_000)
+var stillRule = AutoAwayQuality(limits: limits)
+let stillStart = stillRule.choice
+for _ in 0..<20 { _ = stillRule.close(stillSample, keyframe: 10_000) }
+check(stillRule.choice == stillStart,
+      "a still picture (no captured frames) is left out even when frames are withheld")
+
+var videoUsed = AutoBitrate(top: 4_000_000, floor: 750_000, starting: 1_000_000)
+let audioHeavy = AutoBitrate.Second(link: .init(sent: 60, withheld: 0, taken: 5_000_000, waiting: 0, heard: true),
+                                    ageMs: 80, carriedKbps: nil, cameKbps: nil,
+                                    capturedFrames: 60, videoBytes: 10_000)
+var videoClimbed = false
+for _ in 0..<10 {
+    if let move = videoUsed.close(audioHeavy, load: .init(fps: 60, keyframe: 0, running: 1_000_000)), move.to > move.from {
+        videoClimbed = true
+    }
+}
+check(!videoClimbed && videoUsed.bits == 1_000_000,
+      "audio and catalog bytes alone are not proof the picture used its bitrate")
+
+// MARK: Item 4 - requested rate changes keep the congestion ceiling
+
+var rateHold = AutoAwayQuality(limits: limits)
+var reached60 = false
+for _ in 0..<200 {
+    _ = rateHold.close(short, keyframe: 10_000)
+    if rateHold.choice.fps == 60 { reached60 = true; break }
+}
+let heldAt60 = rateHold.choice
+check(reached60 && heldAt60.fps == 60, "a weak link holds the stream at 60 fps under a 120 fps request")
+let lowLimits = AutoAwayQuality.Limits(bitsPer60: limits.bitsPer60, scale: limits.scale, rates: [60, 30])
+let lowPower = AutoAwayQuality(limits: lowLimits, keeping: rateHold)
+check(lowPower.choice.fps == 60 && lowPower.limits == lowLimits,
+      "a temporary 60 fps request keeps the held choice and the explicit settings")
+let rateBack = AutoAwayQuality(limits: limits, keeping: lowPower)
+check(rateBack.choice.fps == 60,
+      "requesting 120 fps again keeps the congestion frame-rate ceiling")
+check(rateBack.choice.scale <= heldAt60.scale && rateBack.choice.bits <= heldAt60.bits,
+      "the restored choice does not add picture size or bits in the same move")
+
+var healthyRate = AutoAwayQuality(limits: limits, protectOpening: true)
+let lowHealthy = AutoAwayQuality(limits: lowLimits, keeping: healthyRate)
+let backHealthy = AutoAwayQuality(limits: limits, keeping: lowHealthy)
+check(backHealthy.choice.fps == 120, "a temporary lower request alone does not become a congestion rate hold")
+
+let slowCarrier = AutoBitrate.Second(link: .init(sent: 100, withheld: 20, taken: 300_000, waiting: 12_000, heard: true),
+                                     ageMs: 330, carriedKbps: 6_000, cameKbps: nil, crossed: true,
+                                     capturedFrames: 120, videoBytes: 300_000)
+let bitrateLimits = AutoAwayQuality.Limits(bitsPer60: 4_000_000, scale: 1, rates: [120, 60])
+var bitrateHold = AutoAwayQuality(limits: bitrateLimits)
+for _ in 0..<2 { _ = bitrateHold.close(slowCarrier, keyframe: 0) }
+let heldBits = bitrateHold.choice.bits
+check(heldBits > 4_000_000 && heldBits < 8_000_000, "a slow link holds the bitrate between the 60 and 120 fps tops")
+let lowBitsLimits = AutoAwayQuality.Limits(bitsPer60: 4_000_000, scale: 1, rates: [60, 30])
+let lowBits = AutoAwayQuality(limits: lowBitsLimits, keeping: bitrateHold)
+check(lowBits.choice.bits == 4_000_000 && lowBits.choice.fps == 60,
+      "a temporary 60 fps request caps the stream at its 4 Mbps top")
+let restoredBits = AutoAwayQuality(limits: bitrateLimits, keeping: lowBits)
+check(restoredBits.choice.bits == heldBits && restoredBits.choice.fps == 120,
+      "requesting 120 fps again restores the held bitrate ceiling, not the temporary top")
+let tighter = AutoAwayQuality(limits: .init(bitsPer60: 2_000_000, scale: 1, rates: [120, 60]), keeping: restoredBits)
+check(tighter.choice.bits == 4_000_000 && tighter.limits.bitsPer60 == 2_000_000,
+      "a lower explicit bitrate ceiling still caps the preserved hold")
+
+// Only acknowledged opening traffic may buy the larger first bitrate step.
+let startupLimits = AutoAwayQuality.Limits(bitsPer60: 8_000_000, scale: 1, rates: [60])
+let startupMotion = AutoBitrate.Second(link: .init(sent: 60, withheld: 0, taken: 200_000, waiting: 0, heard: true),
+                                      ageMs: 80, carriedKbps: nil, cameKbps: nil,
+                                      capturedFrames: 60, videoBytes: 180_000)
+var startupFast = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+var startupPlain = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+var startupWeak = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+for _ in 0..<3 {
+    _ = startupFast.close(startupMotion, keyframe: 2_600, openingHasRoom: true)
+    _ = startupPlain.close(startupMotion, keyframe: 2_600)
+    _ = startupWeak.close(startupMotion, keyframe: 2_600, openingHasRoom: false)
+}
+check(startupFast.choice == .init(bits: 3_500_000, scale: 1, fps: 60),
+      "a proven 4 Mbps opening takes a 3.5 Mbps step without changing cadence or size")
+check(startupWeak.choice == startupPlain.choice && startupPlain.choice.bits == 1_600_000,
+      "a weak or unmeasured opening stays on the ordinary ladder")
+var startupStill = startupMotion
+startupStill.capturedFrames = 0
+var startupStillRule = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+for _ in 0..<3 { _ = startupStillRule.close(startupStill, keyframe: 2_600, openingHasRoom: true) }
+check(startupStillRule.choice.bits == 1_600_000, "early startup ACKs alone cannot raise a still picture")
+
 exit(failures == 0 ? 0 : 1)

@@ -161,7 +161,7 @@ WIRING = [
     ("W4 does not interrupt on last disconnect", "StreamCoordinator", "                    self.capture.cancelPendingStart()\n", ""),
     ("W5 never flushes a still frame", "WindowCapture", "self?.flushPendingFrame(for: stream)", "()"),
     ("W6 drops the abandoned audio output receiver", "CaptureLeftoverOwner", "Entry(of: of, stream: stream, output: output", "Entry(of: of, stream: stream, output: stream"),
-    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(demand.source, why: .captureBack, rateOnly: rateOnly)", "return"),
+    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(demand.source, why: encoderReadyAt == nil ? .captureBack : .encoderRetry, rateOnly: rateOnly)", "return"),
     ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
     ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
@@ -178,7 +178,7 @@ WIRING = [
 
     ("W17 forgets whose picture was deferred", "StreamCoordinator", "device: selecting?.device, why: selecting?.why",
      "device: nil, why: selecting?.why"),
-    ("W18 probes even when no device takes the picture", "StreamCoordinator", "if watching, !self.switching", "if !self.switching"),
+    ("W18 probes even when no device takes the picture", "StreamCoordinator", "if watching, !waitForEncoder, !self.switching", "if !waitForEncoder, !self.switching"),
     ("W19 blocks an owed rollback during the replacement start", "StreamCoordinator",
      "guard headlessFitCanRun || mismatch else", "guard headlessFitCanRun else"),
     ("W20 lets a new capture forget the last committed geometry", "StreamCoordinator",
@@ -204,6 +204,16 @@ WIRING = [
 
     ("W28 input geometry opens before the peer takes its keyframe", "StreamServer",
      "if error == nil { onTaken?() }", "if error != nil { onTaken?() }"),
+
+    ("W29 a slot replay commits a stale rate", "StreamCoordinator",
+     "} else if rateOnly {\n                        await self.applyViewerFormat()",
+     "} else if rateOnly {\n                        await self.select(source, rateOnly: true)"),
+    ("W30 automatic quality skips permission", "StreamCoordinator",
+     "if rateOnly, let recordingAccess, recordingAccess.settled != .yes",
+     "if false, let recordingAccess, recordingAccess.settled != .yes"),
+    ("W31 Home vetoes the weaker stream", "AwayPolicy", "devicesAway.contains(true)", "devicesAway.allSatisfy { $0 }"),
+    ("W32 a watchdog retry must wait even when hardware returns", "StreamCoordinator",
+     "self.useSoftwareEncoder && MainWork.uptime() < $0", "MainWork.uptime() < $0"),
 
 ]
 if sys.argv[1:]:

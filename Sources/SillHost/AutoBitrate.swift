@@ -36,6 +36,14 @@ struct AutoBitrate: Equatable {
         var queued = 0
         /// Whether the device acknowledged anything in it.
         var crossed = true
+        /// New frames the source captured into the encoder this second: real repaints, not a still
+        /// picture's re-encoded keyframe. Nil when the caller does not report capture activity.
+        var capturedFrames: Int? = nil
+        /// Video bytes (frame payloads and parameter sets) the connection acknowledged this second,
+        /// without audio, files or control traffic. Nil when the caller does not report them.
+        var videoBytes: Int? = nil
+        /// Existing startup picture and catalog traffic proved room on this receiver's route.
+        var openingHasRoom = false
     }
 
     /// How old the usual picture was, from the device's report. That age is by two clocks, and one of them may be wrong by a second. The round trip
@@ -85,12 +93,28 @@ struct AutoBitrate: Equatable {
     /// The longest nothing is encoded, in seconds, and the shortest worth it.
     static let mostPause = 3.0, leastPause = 0.1
 
+    /// Whether a second has enough real picture activity to judge. With capture counts supplied,
+    /// any newly captured frame counts, even below a third of the stream's rate; without them the
+    /// old third-of-the-rate rule stands. Still pictures produce no captured frames.
+    static func hasActivity(_ s: Second, fps: Int) -> Bool {
+        let offered = s.link.sent + s.link.withheld
+        guard offered > 0 else { return false }
+        if let captured = s.capturedFrames { return captured > 0 }
+        return 3 * offered >= fps
+    }
+
+    /// The picture's bytes the connection took: video-only where reported, otherwise every byte
+    /// it took (the old reading, which could include audio or catalog traffic).
+    static func pictureBytes(_ s: Second) -> Int { s.videoBytes ?? s.link.taken }
+
     // MARK: What it holds
 
     /// The Quality's bits a second, and what this device gets of them.
     private(set) var top: Int
-    private let floor: Int
+    private var floor: Int
     private(set) var bits: Int
+    /// The congestion-chosen ceiling in bits, kept across a temporary lower requested top.
+    private var held: Int?
     private var recent: [Bool] = []
     private var ages: [Int] = []
     private var good = 0, dragged = 0
@@ -105,6 +129,7 @@ struct AutoBitrate: Equatable {
         self.top = max(1, top)
         self.floor = max(1, floor)
         bits = min(self.top, max(self.floor, starting ?? self.top))
+        held = bits < self.top ? bits : nil
     }
 
     /// It gives this device fewer bits than the Quality has.
@@ -142,15 +167,14 @@ struct AutoBitrate: Equatable {
             return nil
         }
         // A picture that hardly changes says nothing.
-        let offered = s.link.sent + s.link.withheld
-        guard offered > 0, 3 * offered >= load.fps, s.crossed, s.link.heard else { return nil }
+        guard Self.hasActivity(s, fps: load.fps), s.crossed, s.link.heard else { return nil }
         let bad = late || LinkJudge.isShort(s.link)
         recent = (recent + [bad]).suffix(Self.down.of)
         let ran = min(bits, load.running)
         dragged = over > Self.dragsBy ? dragged + 1 : 0
         if bad || dragged > 0 {
             good = 0
-        } else if Double(s.link.taken) * 8 >= Self.used * Double(bits), ran >= bits {
+        } else if Double(Self.pictureBytes(s)) * 8 >= Self.used * Double(bits), ran >= bits {
             good += 1
         }
         if recent.filter({ $0 }).count >= Self.down.bad || (holds && dragged >= Self.dragsFor) { return isLate(s, load, ran: ran) }
@@ -202,19 +226,39 @@ struct AutoBitrate: Equatable {
     private mutating func step(to new: Int, _ why: Why) -> Move {
         let from = bits
         bits = new
+        if new < top {
+            held = new
+        } else if let was = held, was <= top {
+            held = nil
+        }
         recent = []; good = 0; dragged = 0
         if case .trying = why {} else { before = nil }
         return Move(from: from, to: new, why: why)
     }
 
+    /// The startup probe measures headroom without adding traffic; all later changes still
+    /// depend on the usual receiver feedback and down-step rule.
+    mutating func openWithRoom(upTo limit: Int) -> Bool {
+        let next = min(top, limit)
+        guard next > bits else { return false }
+        _ = step(to: next, .room)
+        return true
+    }
+
     /// The stream started again for something else (a window picked, a turn): what it knows stays, and the next seconds do not count.
     mutating func restarted() { unsettled = Self.settles; longer = 0 }
 
-    /// The same Quality at another frame rate asks for `new` in all: at the top it stays there, else what it holds stays, under the new top.
-    mutating func follow(top new: Int) {
-        guard new > 0, new != top else { return }
-        bits = holds ? min(bits, new) : new
-        top = new
+    /// The same Quality at another frame rate asks for `new` in all: at the top it stays there, else
+    /// what it holds stays under the new top, and a held ceiling above a temporarily lower top is
+    /// remembered for when the top rises again.
+    mutating func follow(top new: Int, floor newFloor: Int? = nil) {
+        guard new > 0 else { return }
+        if let newFloor { floor = max(1, newFloor) }
+        guard new != top || newFloor != nil else { return }
+        top = max(1, new)
+        let low = min(top, floor)
+        bits = min(top, max(low, held ?? top))
+        if let was = held, was < low { held = bits }
         before = nil
     }
 

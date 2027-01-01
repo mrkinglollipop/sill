@@ -1022,22 +1022,22 @@ do {
     eq(AwayPolicy.wanted(devicesAway: [true], current: false), true, "one device, away: the away quality")
     eq(AwayPolicy.wanted(devicesAway: [false], current: true), false, "one device, at home: the home quality")
     eq(AwayPolicy.wanted(devicesAway: [true, true], current: false), true, "two away: the away quality")
-    eq(AwayPolicy.wanted(devicesAway: [true, false], current: true), false, "one away, one at home: the home quality")
-    eq(AwayPolicy.wanted(devicesAway: [false, true, true], current: true), false, "any at home brings the home quality")
+    eq(AwayPolicy.wanted(devicesAway: [true, false], current: false), true, "one away viewer starts the shared stream at protected quality")
+    eq(AwayPolicy.wanted(devicesAway: [false, true, true], current: true), true, "a home viewer does not push the shared stream above the away link")
 }
 
 do {
     var c = standard
     c.bitrate = 40_000_000
     eq(AwayPolicy.awayLine(c),
-       "Away from home: every connected device is away; streaming at Low · Standard (4 Mbps per 60 fps, points). The home quality stays Pro · Retina.",
+       "Away from home: a device away from home is watching; streaming at Low · Standard (4 Mbps per 60 fps, points). The home quality stays Pro · Retina.",
        "the away line")
     eq(AwayPolicy.homeLine(c, endpoint: "fe80::1c2d:3e4f:5a6b:7c8d%en0.51447"),
        "Home quality again: a device connected at home (fe80::1c2d:3e4f:5a6b:7c8d%en0.51447); streaming at Pro · Retina.",
        "the home line")
     c.awayBitrate = 25_000_000; c.awayCaptureScale = 2; c.bitrate = 12_000_000; c.captureScale = 1
     eq(AwayPolicy.awayLine(c),
-       "Away from home: every connected device is away; streaming at High · Retina (25 Mbps per 60 fps, Retina). The home quality stays 12 Mbps · Standard.",
+       "Away from home: a device away from home is watching; streaming at High · Retina (25 Mbps per 60 fps, Retina). The home quality stays 12 Mbps · Standard.",
        "the away line at High · Retina, home at a hand-set 12 Mbps")
 }
 

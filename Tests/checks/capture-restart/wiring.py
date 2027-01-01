@@ -109,11 +109,37 @@ checks = [
      and "device: requester" in body(coordinator, "makeCaptureTry")
      and "device: connection" in body(coordinator, "bringToDesktop")),
     ("Elective away structure waits for geometry and a late rate retry rechecks whether it is still needed",
-     "guard !deferHeadlessRestart() else { return }" in body(coordinator, "qualitySecond")
+     "!deferHeadlessRestart()" in body(coordinator, "qualitySecond")
      and "self.needsRateChange(source)" in body(coordinator, "retryPictureWhenReady")),
+    ("Rate-only route and viewport changes replay from fresh demand",
+     "await self.applyViewerFormat()" in body(coordinator, "watchPermission")
+     and "await self.applyViewerFormat()" in body(coordinator, "retryPictureWhenReady")
+     and "await self.applyViewerFormat()" in body(coordinator, "headlessPump")
+     and "ignoringRate: true" in body(coordinator, "applyPending")
+     and body(coordinator, "select").index("deferHeadlessRestart()")
+         < body(coordinator, "select").index("recordingAccess.settled")),
+    ("Automatic Away quality waits before committing a rate-only proposal",
+     "before.fps != rate && before.scale == Double(nextScale)" in body(coordinator, "qualitySecond")
+     and "if rateOnly, let recordingAccess, recordingAccess.settled != .yes" in body(coordinator, "qualitySecond")
+     and body(coordinator, "qualitySecond").index("recordingAccess.settled")
+         < body(coordinator, "qualitySecond").index("awayAuto = next")
+     and "await select(active, rateOnly: rateOnly)" in body(coordinator, "qualitySecond")),
+    ("A live weak Away viewer can soften the one picture shared with a Home viewer",
+     "server.pictureWanted(by: connection)" in body(coordinator, "routesChanged")
+     and "devicesAway.contains(true)" in body(read("AwayPolicy"), "wanted")
+     and "guard watchingAway.contains(id)" in body(coordinator, "qualitySecond")
+     and "viewers.max(by: { lessPressure" in body(coordinator, "qualitySecond")
+     and "viewers.count == watchingAway.count" in body(coordinator, "qualitySecond")),
+    ("A software watchdog stop leaves one demand-based retry, interruptible by picks or hardware return",
+     "retryPictureWhenReady(stopped, why: .encoderRetry, encoderReadyAt: MainWork.uptime() + 30)" in body(coordinator, "select")
+     and "await select(.none, why: .encoderStopped)" in body(coordinator, "encoderHung")
+     and "recovery.encoderReadyAt == nil" in body(coordinator, "handlePick")
+     and "self.useSoftwareEncoder && MainWork.uptime() < $0" in body(coordinator, "retryPictureWhenReady")
+     and "tryEncoderPictureAgain" not in coordinator
+     and "why: encoderReadyAt == nil ? .captureBack : .encoderRetry, rateOnly: rateOnly" in body(coordinator, "retryPictureWhenReady")),
     ("No capture restart of the app; recovery checks whether any device wants the picture",
      "server.pictureWanted(by: device)" in body(coordinator, "pictureDemand")
-     and "if watching, !self.switching" in body(coordinator, "retryPictureWhenReady")
+     and "if watching, !waitForEncoder, !self.switching" in body(coordinator, "retryPictureWhenReady")
      and "Reopener" not in body(coordinator, "retryPictureWhenReady")),
 ]
 failed = [name for name, ok in checks if not ok]

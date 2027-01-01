@@ -609,7 +609,8 @@ package final class StreamCoordinator {
     /// TEST ONLY: the end of a scripted admission hold; real capture uses CaptureLeftoverOwner.
     private var testPictureSlotAfter: CFAbsoluteTime = 0
     private var pictureRecovery: (source: StreamSource, rateOnly: Bool,
-                                  pick: (why: SourceChange.Why?, caller: String, device: NWConnection?)?, task: Task<Void, Never>)?
+                                  pick: (why: SourceChange.Why?, caller: String, device: NWConnection?)?,
+                                  encoderReadyAt: TimeInterval?, task: Task<Void, Never>)?
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -1548,19 +1549,12 @@ package final class StreamCoordinator {
                     print(RecordingNotice.text(line, device: self.deviceName(connection)))
                 }
                 self.status.update { $0.devices.removeAll { $0.id == id } }
-                // The last device at home left devices away behind: the away quality, at once.
-                let flipped = self.routesChanged(joined: nil, endpoint: nil)
+                // Reconsider quality for the picture the remaining devices watch.
+                self.routesChanged(joined: nil, endpoint: nil)
                 // Darken this Mac's screen: the last session that darkens leaving starts its wait (a dropped connection's
                 // the old cover, run 9).
                 self.darkenSessions(departure: departure)
-                // A 120 Hz device left a 60 Hz one behind: come down to its rate. The restart takes
-                // the flip too (select's commit), so a device that leaves costs one.
-                if self.active != .none, self.catalog.clientCount > 1, self.streamRate(for: self.active) != self.fps,
-                   !flipped || !self.deferHeadlessRestart() {
-                    await self.select(self.active, rateOnly: !flipped)
-                } else if flipped {
-                    await self.applyPending()
-                }
+                await self.applyViewerFormat()
                 self.paceDevices()
                 self.headlessPump()  // another route of the same paired device may already be here
             }
@@ -1572,17 +1566,19 @@ package final class StreamCoordinator {
                 guard let self else { return }
                 if !takes { self.dropPicturePick(from: connection) }
                 let id = ObjectIdentifier(connection)
-                guard let v = self.viewports[id], takes == self.unwatched.contains(id) else { return }
+                guard self.connections[id] === connection, takes == self.unwatched.contains(id) else { return }
                 if takes {
                     self.unwatched.remove(id)
                 } else {
-                    self.screensLeft.left(Self.screenHz(v), asks: v.fps ?? 60, at: CFAbsoluteTimeGetCurrent(), hold: self.desktopLife.graceSeconds)
+                    if let v = self.viewports[id] {
+                        self.screensLeft.left(Self.screenHz(v), asks: v.fps ?? 60,
+                                              at: CFAbsoluteTimeGetCurrent(), hold: self.desktopLife.graceSeconds)
+                    }
                     self.unwatched.insert(id)
                 }
+                self.routesChanged(joined: nil, endpoint: nil)
                 self.lookAtVirtualDesktop()
-                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps {
-                    await self.select(self.active, rateOnly: true)
-                }
+                await self.applyViewerFormat()
                 self.paceDevices()
             }
         }
@@ -2378,6 +2374,17 @@ package final class StreamCoordinator {
         return true
     }
 
+    /// Recompute a route/viewport change against the viewers that are here now. A pending
+    /// home/away flip and an FPS change belong to the same selection, not two restarts.
+    private func applyViewerFormat() async {
+        guard !switching, !shuttingDown else { return }
+        if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) {
+            await applyPending()
+        } else if active != .none, server.pictureWanted(by: nil), needsRateChange(active) {
+            await select(active, rateOnly: true)
+        }
+    }
+
     /// Takes what waits for the pipeline: settings (`pendingConfig`), and a flip between the home and
     /// the away quality (`awayWanted` against `awayRunning`) unless it waits for a joined device's
     /// first viewport (`flipWait`), which then brings both in one restart. At once when nothing
@@ -2393,22 +2400,23 @@ package final class StreamCoordinator {
         guard !deferHeadlessRestart() else { return } // keep the settings pending while the old picture is working
         // A restart, not a pick. Turning the virtual display off still brings the staged window
         // forward as it comes home: select's commit decides that, from the value it actually takes.
-        var withoutRequestedRate = new
-        withoutRequestedRate.maxFPS = config.maxFPS
-        let rateOnly = new.maxFPS != config.maxFPS && !restartNeeded(for: withoutRequestedRate, away: away)
+        let rateOnly = !restartNeeded(for: new, away: away, ignoringRate: true)
         await select(active, rateOnly: rateOnly)   // committed inside select
     }
 
-    /// Home or away (docs/remote-bundle-plan.md §5.4): a device registered (`joined`, before its
-    /// catalog) or one left (nil). The away quality becomes the target once every connected device
-    /// is away, the home one once any is at home; with nobody connected the flag stays (AwayPolicy).
-    /// A flip prints its line; one from a device that joined waits for that device's first viewport
-    /// (`flipAwaits`), one from a device that left is the caller's to apply. Returns whether it
-    /// flipped.
+    /// Home or away quality for the shared picture: a device registered (`joined`, before its
+    /// catalog), stopped or started watching, or left (nil). A watching away device gives the
+    /// shared picture the away quality; other connections do not make its link carry home quality.
+    /// A flip from a join waits for that device's first viewport (`flipAwaits`); one from the change
+    /// of an existing session is the caller's to apply. Returns whether the target flipped.
     @discardableResult
     private func routesChanged(joined: ObjectIdentifier?, endpoint: String?) -> Bool {
         let before = awayWanted
-        awayWanted = AwayPolicy.wanted(devicesAway: routes.values.map(\.isAway), current: awayWanted)
+        let viewers = routes.filter { id, _ in
+            guard !revoked.contains(id), let connection = connections[id] else { return false }
+            return server.pictureWanted(by: connection)
+        }
+        awayWanted = AwayPolicy.wanted(devicesAway: viewers.values.map(\.isAway), current: awayWanted)
         let flipped = awayWanted != before
         if flipped {
             print(awayWanted ? AwayPolicy.awayLine(target) : AwayPolicy.homeLine(target, endpoint: endpoint ?? "a device"))
@@ -2460,20 +2468,20 @@ package final class StreamCoordinator {
     /// stayed at 9.6 Mbps for 5 s and across a keyframe, against 28 Mbps for a session made at 40;
     /// lowered from 40 to 8 it dropped 41 of the next 60 frames). Only the software encoder and
     /// low-latency rate control follow a live change.
-    private func restartNeeded(for new: HostConfig, away: Bool) -> Bool {
+    private func restartNeeded(for new: HostConfig, away: Bool, ignoringRate: Bool = false) -> Bool {
         guard active != .none else { return false }
         let wanted = StreamRate.ruling(asked: streamAsked, limit: new.maxFPS, software: nil, displayHz: nil).rate
         let nominal = useSoftwareEncoder ? min(wanted, softwareMost) : wanted
         let sameAwayQuality = away && awayRunning && new.awayBitrate == config.awayBitrate
-            && new.awayCaptureScale == config.awayCaptureScale && new.maxFPS == config.maxFPS
+            && new.awayCaptureScale == config.awayCaptureScale && (ignoringRate || new.maxFPS == config.maxFPS)
         if awayChoice != nil, away && awayRunning, !sameAwayQuality { return true }
         if !away, awayRunning, streamBitrate != configuredStreamBitrate { return true }
         let effective = sameAwayQuality ? min(nominal, awayHeldFPS ?? nominal) : nominal
-        if active == .desktop, new.headlessDisplay, headlessRaise(wanted: effective) != nil { return true }
+        if !ignoringRate, active == .desktop, new.headlessDisplay, headlessRaise(wanted: effective) != nil { return true }
         let newFPS = streamRate(for: active, wanted: effective)
         let pair = new.effective(away: away)
         let newScale = sameAwayQuality ? captureScale : useSoftwareEncoder ? min(pair.captureScale, 1.0) : pair.captureScale
-        if newFPS != fps || newScale != captureScale { return true }
+        if (!ignoringRate && newFPS != fps) || newScale != captureScale { return true }
         if pair.bitrate != bitrate || new.prioritizeSpeed != config.prioritizeSpeed { return true }
         if new.virtualDisplay != config.virtualDisplay, case .window = active { return true }
         // Fill the Picture: the window streaming is sized again (StageFill), as it comes up or goes back to its bars.
@@ -3102,11 +3110,13 @@ package final class StreamCoordinator {
     }
 
     /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
-    /// preference, is ever changed. Nothing steps while a home device shares the stream.
+    /// preference, is ever changed. A watching home device can share the resulting picture.
     private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
-        guard awayRunning, awayWanted, active != .none, let encoder, !encoder.isDead, !placeholderStreams, !switching,
+        guard let encoder else { return }
+        let captured = encoder.takeCapturedForLink()
+        guard awayRunning, awayWanted, active != .none, !encoder.isDead, !placeholderStreams, !switching,
               !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
-              !status.snapshot.devices.contains(where: \.recording) else { return }
+              !status.snapshot.devices.contains(where: \.recording), !deferHeadlessRestart() else { return }
         if !awayAverageRefused, let error = encoder.averageError {
             // Also catches a refusal on the stream's first picture, before the encoder was installed.
             awayAverageRefused = true
@@ -3114,37 +3124,63 @@ package final class StreamCoordinator {
             await select(active)
             return
         }
+        let watchingAway = awayViewers
         let viewers = reads.compactMap { connection, read, keyframe -> (ObjectIdentifier, AutoBitrate.Second, Int)? in
             let id = ObjectIdentifier(connection)
-            guard routes[id]?.isAway == true, !unwatched.contains(id) else { return nil }
-            return (id, read, keyframe)
+            guard watchingAway.contains(id) else { return nil }
+            var sample = read
+            sample.capturedFrames = captured
+            return (id, sample, keyframe)
         }
         guard let (who, sample, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
         let top = ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
-        let limits = awayLimits(top: top, viewers: viewers.map(\.0), displayHz: streamDisplayHz)
+        let limits = awayLimits(top: top, viewers: watchingAway, displayHz: streamDisplayHz)
         let before = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: fps)
         let retained = awayAuto.flatMap { $0.limits == limits ? $0 : nil }
         var next = retained ?? AutoAwayQuality(limits: limits, keeping: awayAuto)
-        let move = next.close(sample, keyframe: keyframe)
+        // A strong viewer cannot spend headroom for another viewer that has not proven it.
+        // An away viewer absent from this sweep (a clipboard image, for example) is not proof.
+        let openingHasRoom = viewers.count == watchingAway.count && viewers.allSatisfy { _, reading, _ in
+            reading.openingHasRoom && reading.link.heard && reading.crossed && !LinkJudge.isShort(reading.link)
+                && reading.ageMs.map { $0 <= AutoBitrate.bestMost } == true
+        }
+        let move = next.close(sample, keyframe: keyframe, openingHasRoom: openingHasRoom)
         // Do not interrupt a fresh touch for a structural trial. The source gate keeps the
         // queue in check while it waits, and a bitrate-only step needs no such pause.
         if move?.to.scale != move?.from.scale || move?.to.fps != move?.from.fps {
             let now = CFAbsoluteTimeGetCurrent()
             if touching.values.contains(where: { now - $0.at < 1 }) { return }
         }
-        guard !deferHeadlessRestart() else { return }
+        let rate = streamRate(for: active, wanted: min(nominalFPS, next.heldFPS ?? nominalFPS))
+        let cap = useSoftwareEncoder ? min(CGFloat(1), config.awayCaptureScale) : config.awayCaptureScale
+        let nextScale = CaptureScale.effective(knob: min(cap, CGFloat(next.choice.scale)), displayScale: streamDisplayScale)
+        let rateOnly = before.fps != rate && before.scale == Double(nextScale)
+        // Do not commit a stale quality sample during the permission wait. The next sweep
+        // recalculates the proposal for the remaining away viewers.
+        if rateOnly, let recordingAccess, recordingAccess.settled != .yes {
+            _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
+            return
+        }
+        if rateOnly, capture.filterStream != nil, !CaptureLeftoverOwner.shared.canStartPicture() { return }
         awayAuto = next
-        let after = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: streamRate(for: active))
+        let after = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: rate)
         guard before != after else { return }
         func words(_ q: AutoAwayQuality.Choice) -> String {
             "\(LinkJudge.mbps(kbps: q.bits / 1000)) Mbps, \(CaptureScale.times(q.scale)), \(q.fps) fps"
         }
         print("Away quality: \(words(before)) → \(words(after)) for \(deviceName(id: who)) (\(move?.why ?? "display or viewport changed")).")
         if before.scale != after.scale || before.fps != after.fps || awayAverageRefused || after.bits > encoder.averageCeiling {
-            await select(active)
+            await select(active, rateOnly: rateOnly)
         } else {
             encoder.setAverage(after.bits)
             status.update { $0.stream?.mbps = max(1, (after.bits + 500_000) / 1_000_000) }
+        }
+    }
+
+    private var awayViewers: [ObjectIdentifier] {
+        routes.keys.filter { id in
+            guard routes[id]?.isAway == true, !revoked.contains(id), let connection = connections[id] else { return false }
+            return server.pictureWanted(by: connection)
         }
     }
 
@@ -3509,8 +3545,8 @@ package final class StreamCoordinator {
             // The streamed window went back to its own size: the stream restarts at it now, as after a
             // fit (`applyViewportToActiveWindow`), not at the catalog's next look up to 2 s later.
             if restored { await catalog.refreshWindows() }
-            await applyViewportToActiveWindow(retryStage: panelChanged)
             if flipWaited { await applyPending() }
+            await applyViewportToActiveWindow(retryStage: panelChanged)
         case .pairingWanted:
             // "Show your pairing code" (Pair This iPad…): only from a device near the Mac (the home
             // door, from loopback, this network or peer-to-peer Wi-Fi), once per 30 s per connection.
@@ -4794,7 +4830,7 @@ package final class StreamCoordinator {
         if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
             print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
         }
-        if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly {
+        if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly, recovery.encoderReadyAt == nil {
             // The host already owes this source a start. Preserve the pick (including bringing
             // a window forward), but do not do another display/filter look while the gate is shut.
             if let device, recovery.pick?.device !== device { CaptureLeftoverOwner.shared.pictureDemand(false) }
@@ -4850,7 +4886,8 @@ package final class StreamCoordinator {
         // That changes its size owner, not what is captured. The follower will restart if its display
         // or size actually changes; until then give the requesting device the current picture.
         if source == .desktop, active == .desktop, let encoder, !encoder.isDead,
-           capture.filterStream != nil, captureRestart.phase == .idle,
+           synthetic ? syntheticCapture.isRunning : capture.filterStream != nil,
+           captureRestart.phase == .idle,
            desktopLife.role == .headless || headlessMaking || headlessRetryTask != nil,
            displayWatch.real == 0, !placeholderStreams, !releasingHeadless,
            !lockReading.locked || (lockReading == .screenLocked && lockAllowed.display && desktopOnItsStop) {
@@ -4897,7 +4934,7 @@ package final class StreamCoordinator {
         // Keep a working picture at its old rate during an unsettled check. An optional rate change
         // is not a pick, a lock transition, or recovery of a capture already lost.
         if rateOnly, source == active, source != .none, !placeholderStreams,
-           catalog.clientCount > 0, !lockReading.locked, encoder != nil,
+           catalog.clientCount > 0, !lockReading.locked, encoder?.isDead == false,
            let recordingAccess, recordingAccess.settled != .yes, needsRateChange(source) {
             pendingPermissionRate = source
             watchPermission()
@@ -4920,7 +4957,9 @@ package final class StreamCoordinator {
         if source != active || bringForward { stageHold = nil }
         selecting = (source, why, device)
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
-        restartOf = (source == active && source != .none) ? source : nil
+        let encoderStoppedSource = why == .encoderStopped ? active : nil
+        // The ordinary switch tail queues a new pick while the failed encoder stops.
+        restartOf = (source == active && source != .none) ? source : encoderStoppedSource
         defer {
             switching = false
             let retryStage = viewportSizeChangedWhileSwitching
@@ -4955,6 +4994,11 @@ package final class StreamCoordinator {
                 // from appearing, without producing a capture-start error. Keep the pick in that case too.
                 pendingPermissionPick = (source, why, device)
                 watchPermission()
+            }
+            if let stopped = encoderStoppedSource, pick == nil, pendingPermissionPick == nil,
+               active == .none, !captureContext(for: Self.restartWanted(stopped)).locked,
+               !shuttingDown, server.pictureWanted(by: nil) {
+                retryPictureWhenReady(stopped, why: .encoderRetry, encoderReadyAt: MainWork.uptime() + 30)
             }
             if let pick, pick != active || stageHold?.blocksStaging == true {
                 // The pick's own select fits the latest viewport. Run after it has started, the
@@ -5077,8 +5121,7 @@ package final class StreamCoordinator {
         windowHz = nil
         if case .window(let id) = source, !virtualDisplay { windowHz = Self.displayHz(under: id) }
         if awayRunning, awayAuto == nil, source != .none {
-            let viewers = routes.keys.filter { !unwatched.contains($0) }
-            let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: viewers, displayHz: windowHz)
+            let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: awayViewers, displayHz: windowHz)
             awayAuto = AutoAwayQuality(limits: limits, protectOpening: true)
         }
         fps = streamRate(for: source)
@@ -5949,7 +5992,8 @@ package final class StreamCoordinator {
     }
 
     private func needsRateChange(_ source: StreamSource) -> Bool {
-        streamRate(for: source) != fps || (pendingConfig.map { $0.maxFPS != maxFPS } ?? false)
+        if awayWanted != awayRunning, flipWait == nil, restartNeeded(for: pendingConfig ?? config, away: awayWanted) { return true }
+        return streamRate(for: source) != fps || (pendingConfig.map { $0.maxFPS != maxFPS } ?? false)
             || (source == .desktop && headlessRaise(wanted: effectiveFPS) != nil)
     }
 
@@ -5971,7 +6015,7 @@ package final class StreamCoordinator {
                    !self.switching, recordingAccess.settled == .yes {
                     self.pendingPermissionRate = nil
                     self.permissionWatch = nil
-                    if self.active == source, self.needsRateChange(source) { await self.select(source, rateOnly: true) }
+                    if self.active == source, self.needsRateChange(source) { await self.applyViewerFormat() }
                     return
                 }
                 _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
@@ -6092,18 +6136,23 @@ package final class StreamCoordinator {
     }
 
     private func retryPictureWhenReady(_ source: StreamSource, rateOnly: Bool = false,
-                                       device: NWConnection? = nil, why: SourceChange.Why? = nil) {
+                                       device: NWConnection? = nil, why: SourceChange.Why? = nil,
+                                       encoderReadyAt: TimeInterval? = nil) {
         cancelPictureRecovery()
         let revision = selectionRevision
         let pick = device == nil ? nil : (why, #function, device)
-        print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
-        pictureRecovery = (source, rateOnly, pick, Task { @MainActor [weak self] in
+        if encoderReadyAt == nil {
+            print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
+        }
+        pictureRecovery = (source, rateOnly, pick, encoderReadyAt, Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.shuttingDown, self.catalog.clientCount > 0,
                       self.selectionRevision == revision, !rateOnly || self.active == source else { break }
                 let pick = self.pictureRecovery?.pick
                 let wanted = self.pictureRecovery?.source ?? source
                 if rateOnly, !self.needsRateChange(source) { break }
+                if encoderReadyAt != nil, self.active != .none || self.captureContext(for: Self.restartWanted(wanted)).locked { break }
+                let waitForEncoder = encoderReadyAt.map { self.useSoftwareEncoder && MainWork.uptime() < $0 } ?? false
                 let demand = self.pictureDemand(wanted, device: pick?.device)
                 let watching = demand != nil
                 if !rateOnly { CaptureLeftoverOwner.shared.pictureDemand(watching) }
@@ -6111,15 +6160,19 @@ package final class StreamCoordinator {
                     self.saidCaptureStalled = true
                     print("Capture: macOS has not answered a picture start for five minutes; Sill will keep trying while a device wants the picture.")
                 }
-                if watching, !self.switching, self.restartClock >= self.testPictureSlotAfter,
+                if watching, !waitForEncoder, !self.switching, self.restartClock >= self.testPictureSlotAfter,
                    CaptureLeftoverOwner.shared.canStartPicture(), let demand {
                     self.pictureRecovery = nil
-                    print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
+                    if encoderReadyAt == nil {
+                        print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
+                    }
                     if let pick, let device = demand.device {
                         await self.handlePick(demand.source, why: pick.why, caller: pick.caller, device: device)
+                    } else if rateOnly {
+                        await self.applyViewerFormat()
                     } else {
-                        if demand.source == .desktop, !rateOnly { self.giveDesktopToWatchingDevice() }
-                        await self.select(demand.source, why: .captureBack, rateOnly: rateOnly)
+                        if demand.source == .desktop { self.giveDesktopToWatchingDevice() }
+                        await self.select(demand.source, why: encoderReadyAt == nil ? .captureBack : .encoderRetry, rateOnly: rateOnly)
                     }
                     return
                 }
@@ -6191,11 +6244,23 @@ package final class StreamCoordinator {
         let shown = hdrShown(source) ?? HDRPolicy.Shown.none
         let encoderCeiling = awayChoice != nil && !awayAverageRefused
             ? min(configuredStreamBitrate, max(4_000_000, streamBitrate * 3)) : streamBitrate
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: encoderCeiling, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder, hdr: hdr, room: shown.said,
-                                  layers: DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps))
+        let layers = DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps)
+        func makeEncoder(ceiling: Int, initialAverage: Int?) throws -> HEVCEncoder {
+            try HEVCEncoder(width: width, height: height, fps: fps, bitrate: ceiling, prioritizeSpeed: prioritizeSpeed,
+                            software: useSoftwareEncoder, hdr: hdr, room: shown.said,
+                            layers: layers, initialAverage: initialAverage)
+        }
+        let enc: HEVCEncoder
+        do {
+            enc = try makeEncoder(ceiling: encoderCeiling, initialAverage: streamBitrate)
+        } catch HEVCEncoder.EncoderError.initialAverage(let error) {
+            // Never publish a stream whose protected opening rate was refused. Make the
+            // low average its ceiling too, as for an encoder that refused a live change.
+            awayAverageRefused = true
+            print("Away quality: encoder refused the starting bitrate (\(error)); using the same bitrate as its ceiling.")
+            enc = try makeEncoder(ceiling: streamBitrate, initialAverage: nil)
+        }
         if awayRunning, !awayAverageRefused {
-            enc.setAverage(streamBitrate)
             enc.onAverageRefused = { [weak self, weak enc] error in
                 Task { @MainActor in
                     guard let self, let enc, self.encoder === enc, self.awayRunning, !self.awayAverageRefused else { return }
@@ -6249,7 +6314,7 @@ package final class StreamCoordinator {
         guard canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
-            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
+            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts, repaint: false) }
             stillCapture.start(width: width, height: height)
         } else if let filter {
             guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
@@ -9870,7 +9935,7 @@ package final class StreamCoordinator {
             // Recompute, rather than replay, the optional format changes that were held.
             if self.headlessFitCanRun, !self.holdHeadlessRestart {
                 self.headlessRestartHeld = false
-                await self.applyPending()
+                await self.applyViewerFormat()
                 await self.applyViewportToActiveWindow(retryStage: false)
                 self.lookAtHDR()
             }
@@ -10199,7 +10264,7 @@ package final class StreamCoordinator {
             return
         }
         print("Desktop: the Virtual Desktop is at \(hz) Hz now; restarting at \(rate) fps (was \(fps)" + (rate == fps ? ", unevenly" : "") + ").")
-        await select(.desktop)
+        await select(.desktop, rateOnly: !uneven)
     }
 
     /// Whether `size` is the device it is for's own pixels (an iPhone's, VirtualDesktopSize.pixelForPixel), for the follow's line.
@@ -10783,6 +10848,7 @@ package final class StreamCoordinator {
             softwareRestarts += 1
             guard softwareRestarts <= 3 else {
                 print("Software encoder hung too; stopping the stream.")
+                captureRestartPicked(.none)
                 await select(.none, why: .encoderStopped)
                 return
             }
@@ -12623,12 +12689,4 @@ package final class StreamCoordinator {
         }
         recordingLines[id] = lines
     }
-}
-
-extension ClientRoute {
-    /// Away from home: the remote door from a VPN, the internet or a relay on this Mac
-    /// (AwayPolicy.isAway). Its Quality and Resolution picks set the away quality, which runs while
-    /// every connected device is away. Here, not beside ClientRoute in StreamServer.swift, which the
-    /// pacing harness compiles without the coordinator's files.
-    var isAway: Bool { AwayPolicy.isAway(remoteDoor: isRemote, origin: origin) }
 }
