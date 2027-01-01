@@ -293,6 +293,7 @@ struct EdgeTabLayer: View {
             .onChange(of: panelOpen) { _, open in if open { wake() } }
         }
         .coordinateSpace(name: Self.space)
+        .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { if overlayOpen { dismiss() } }
     }
 

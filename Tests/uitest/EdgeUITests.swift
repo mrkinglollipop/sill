@@ -59,20 +59,39 @@ final class EdgeUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
+    /// The tab's 44 pt touch target: the compact (not full-screen) element carrying its identifier or label.
+    private func tabIfAny(_ app: XCUIApplication) -> XCUIElement? {
+        let queries = [
+            app.descendants(matching: .any).matching(identifier: "SillEdgeTab"),
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sill controls")),
+        ]
+        for q in queries {
+            let n = min(q.count, 8)
+            for i in 0..<n {
+                let e = q.element(boundBy: i)
+                guard e.exists else { continue }
+                let f = e.frame
+                if f.width > 0, f.width <= 80, f.height > 0, f.height <= 80 { return e }
+            }
+        }
+        return nil
+    }
+
     private func tab(_ app: XCUIApplication) -> XCUIElement {
-        let byID = app.descendants(matching: .any).matching(identifier: "SillEdgeTab").firstMatch
-        if byID.exists { return byID }
-        return element(app, "Sill controls")
+        if let found = tabIfAny(app) { return found }
+        return app.buttons.matching(identifier: "SillEdgeTab").firstMatch
     }
 
     private func waitForTab(_ app: XCUIApplication, timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(tab(app).waitForExistence(timeout: timeout), "the Edge tab did not appear", file: file, line: line)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline && tabIfAny(app) == nil { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertNotNil(tabIfAny(app), "the Edge tab did not appear", file: file, line: line)
     }
 
     private func assertTabGone(_ app: XCUIApplication, timeout: TimeInterval = 3, file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline && tab(app).exists { Thread.sleep(forTimeInterval: 0.1) }
-        XCTAssertFalse(tab(app).exists, "the Edge tab is still on the screen when it should be gone", file: file, line: line)
+        while Date() < deadline && tabIfAny(app) != nil { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertNil(tabIfAny(app), "the Edge tab is still on the screen when it should be gone", file: file, line: line)
     }
 
     private func assertPictureUnchanged(_ app: XCUIApplication, _ before: String, _ what: String,
