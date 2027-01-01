@@ -93,7 +93,10 @@ M = [
     ("K7 one in the Dock streams as any", W, "infos = newListed.filter { $0.minimized != true }", "infos = newListed"),
     ("K8 the devices' list without them", H, "windows: catalog.listed,", "windows: catalog.infos,"),
     ("K9 minimized while it streams: nothing", H, "if catalog.minimized[id] != nil { missingPolls = 0; await select(.desktop, why: .minimized); return }", ""),
-    ("K10 a later pick loses", H, "guard await bringOutOfDock(id), picks == mine else { return }", "guard await bringOutOfDock(id) else { return }"),
+    ("K10 a later pick loses", H, "guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }",
+     "guard await bringOutOfDock(id), catalog.clientCount > 0, !shuttingDown else { return }"),
+    ("K10b a pending pick survives the last viewer", H, "guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }",
+     "guard await bringOutOfDock(id), picks == mine, !shuttingDown else { return }"),
     # The way (Noah's option A).
     ("N1 taken onto Sill's display (what was)", P, "        if fullScreen, !onSills { return .asItIs }\n", ""),
     ("N2 as it is only with Virtual Display on", P, "if fullScreen, !onSills { return .asItIs }", "if fullScreen, !onSills, stages { return .asItIs }"),
