@@ -58,8 +58,10 @@ uploaded to Apple.
   - bad new app 9003 (stays alive, never listens) with default 20 s timeout:
     automatic rollback to 9002, old app listening, unreachable **20,626 ms**;
   - manual `rollback-mac` over plain SSH: 9002 -> 9001, unreachable **452 ms**;
-  - guard pause marker, staged swap, health markers, log check and last-install
-    record all exercised. A first bad-swap attempt failed before swapping when
+  - staged swap, health markers, log check and last-install record exercised.
+    The guard pause marker was not exercised in the stand-in runs, to leave the
+    live guard state untouched; the swap uses it only around the real install.
+    A first bad-swap attempt failed before swapping when
     process lookup (`ps`) timed out under the Studio's then load average of
     about 840; process lookup was changed to `pgrep` and the final runs passed.
 - **Restart look-only check:** FileVault is Off, automatic login is configured
