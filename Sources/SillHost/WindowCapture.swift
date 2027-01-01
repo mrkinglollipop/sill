@@ -36,6 +36,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// that has not in this long is taken for one that never will.
     static let startAnswer: TimeInterval = 5
     static let stopAnswer: TimeInterval = 3
+    static let filterAnswer: TimeInterval = 3
 
     func forgetStartFailure() { lastStartFailure = nil }
 
@@ -135,19 +136,26 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// What `commit` says of the start before it.
     private var startedLine = ""
 
-    /// Changes the running stream's content filter in place (`updateContentFilter`, never
-    /// `updateConfiguration`): false when no stream runs or macOS refuses the change.
-    func updateFilter(_ filter: SCContentFilter) async -> Bool {
-        guard let stream = streamLock.withLock({ streams.current }) else { return false }
+    /// The stream a live filter update may be made for. The coordinator holds this exact stream
+    /// across the look and the update, never a reference to a newer stream that took its place.
+    var filterStream: SCStream? { streamLock.withLock { streams.current } }
+
+    /// In place, never `updateConfiguration`. A rejected or unanswered request leaves the caller
+    /// free to restart this stream. A callback after the deadline cannot change that decision.
+    func updateFilter(_ filter: SCContentFilter, on stream: SCStream) async -> Bool {
+        guard filterStream === stream else { return false }
         do {
-            try await stream.updateContentFilter(filter)
+            try await AnswerWithin.wait(seconds: Self.filterAnswer, what: "a content filter update") { (answer: @escaping (Result<Void, Error>) -> Void) in
+                stream.updateContentFilter(filter) { error in
+                    if let error { answer(.failure(error)) } else { answer(.success(())) }
+                }
+            }
             return true
         } catch {
             print("Capture: the content filter update failed: \(error)")
             return false
         }
     }
-
     private static func succeeded(_ result: Result<Void, Error>) -> Bool {
         if case .success = result { return true }
         return false

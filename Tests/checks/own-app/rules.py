@@ -39,29 +39,15 @@ rule("!$0.isTerminated && $0.processIdentifier != getpid()" in last and last.cou
 catalog = part(host["WindowCatalog.swift"], "private func installedAppsFound(", "\n    }\n")
 rule(catalog.index("let found = all.filter { !SillItself.isIt($0.bundleID) }") < catalog.index("let apps = found.map"), "the Apps list a device gets leaves Sill out")
 
-capture = part(switch, "private func desktopFilterNow()", "\n    }\n")
-rule("OwnApp.desktopFilter(curtain: before, found: found)" in capture
-     and "SCContentFilter(display: after, excludingApplications: [own], exceptingWindows: panel)" in capture
-     and "exceptingWindows: []" not in capture,
-     "the Desktop picture shows Sill's own windows, leaves out the resolved privacy curtain, and keeps the Get Files panel in the fallback")
-rule("guard let current = catalog.display, current.displayID == displayID, lockReading.locked == locked else { continue }" in capture
-     and capture.count("catalog.mainOnly = lockReading.locked") >= 3,
-     "the Desktop filter reads display and lock state again after every await")
-rule("guard let own else" in capture and "return nil" in capture[capture.index("guard let own else"):capture.index("guard let own else") + 500],
-     "a raised curtain that cannot be resolved never captures the Desktop without excluding it")
-rule("let displayFilter = built.filter" in switch and "desktopFilterCurtain = built.curtain" in switch,
-     "the Desktop stream records the curtain window numbers its filter was built for")
-update = switch[switch.index("private func updateDesktopFilterForCurtain()"):]
-rule("await capture.updateFilter(built.filter)" in update and "desktopFilterCurtain = built.curtain" in update
-     and "await select(.desktop" in update,
-     "a curtain change rebuilds the running Desktop filter, falling back to a Desktop restart")
-rule("darken.onCurtainWindowsChanged = {" in switch and "updateDesktopFilterForCurtain()" in switch,
-     "the coordinator hears when the curtain's window numbers change and updates the filter")
-rule("darken.curtainWindowNumbers != desktopFilterCurtain" in switch[:switch.index("testPicture.stop(givesBack: false)")],
+# The event orders and capture results are exercised with stand-ins by desktop-curtain.
+capture = part(switch, "private func desktopFilterNow(", "\n    }\n")
+rule("OwnApp.desktopFilter(curtain: curtain, found: found)" in capture
+     and "SCContentFilter(display: display, excludingApplications: [own], exceptingWindows: panel)" in capture,
+     "the Desktop keeps the Get Files panel in the whole-app fallback")
+rule("darken.onCurtainWindowsChanged = {" in switch and "curtainWindowsChanged()" in switch,
+     "the coordinator hears when the curtain's window numbers change")
+rule("curtainWindowsChanged()" in part(switch, "func select(_ source:", "testPicture.stop(givesBack: false)"),
      "a curtain change during a start is applied once the start settles")
-rule("func updateFilter(_ filter: SCContentFilter) async -> Bool" in host["WindowCapture.swift"]
-     and "stream.updateContentFilter(filter)" in host["WindowCapture.swift"],
-     "WindowCapture changes a running stream's filter in place without updateConfiguration")
 privacy = host["PrivacyScreen.swift"]
 rule("var onCurtainWindowsChanged: (@MainActor () -> Void)?" in privacy and "onCurtainWindowsChanged?()" in privacy
      and privacy.count("noteCurtainWindows()") >= 3,

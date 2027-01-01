@@ -81,9 +81,9 @@ final class WindowCatalog {
     /// it goes (the coordinator's).
     var keepsSills = false
     private(set) var installedApps: [AppInfo] = []
-    /// This process as ScreenCaptureKit lists it, from the last look: the Desktop stream leaves it
-    /// out, so Sill's own windows (the pairing code above all) never reach a device. Nil when it
-    /// is not listed (the CLI has no windows; see `resolveOwnApplication`).
+    /// The last reference ScreenCaptureKit gave us for this process. A look can omit Sill
+    /// while it has no on-screen windows; the reference remains valid for this process's
+    /// lifetime and is the Desktop's fallback when the privacy curtain cannot be resolved.
     private(set) var ownApplication: SCRunningApplication?
     /// When the last look (`refreshWindows`) landed, on the clock that keeps counting while the Mac
     /// sleeps. Nil before the first. A capture is built from the look only while it will do
@@ -427,16 +427,19 @@ final class WindowCatalog {
         return all.windows.first { $0.windowID == id && !Self.isOwn($0) }
     }
 
-    /// `ownApplication`, else one look at every window (on screen or not) for this process. The
-    /// on-screen look can miss Sill while it shows nothing on screen: its status item's window
-    /// leaves the list while a full-screen app hides the menu bar, and a Desktop stream started
-    /// then would leave nothing out, so a pairing window opened later would reach the devices. Nil
-    /// when this process has no window at all (the CLI).
+    /// The last reference if known, else one bounded look at all windows, including off-screen ones.
     func resolveOwnApplication() async -> SCRunningApplication? {
         if let own = ownApplication { return own }
         guard let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) else { return nil }
-        return all.applications.first { $0.processID == Self.ownPID }
-            ?? all.windows.first { Self.isOwn($0) }?.owningApplication
+        rememberOwnApplication(in: all)
+        return ownApplication
+    }
+
+    private func rememberOwnApplication(in content: SCShareableContent) {
+        if let own = content.applications.first(where: { $0.processID == Self.ownPID })
+            ?? content.windows.first(where: Self.isOwn)?.owningApplication {
+            ownApplication = own
+        }
     }
 
     /// One of this process's own windows (Settings, the log, the pairing window with its code).
@@ -447,12 +450,13 @@ final class WindowCatalog {
     func ownWindows(_ numbers: Set<CGWindowID>) async -> [SCWindow] {
         guard !numbers.isEmpty, !Self.screenless else { return [] }
         guard let all = await Self.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 2) else { return [] }
+        rememberOwnApplication(in: all)
         return all.windows.filter { numbers.contains($0.windowID) && Self.isOwn($0) }
     }
 
-    /// This process's own window `number`, on screen: a device's Get Files' Open panel, the one window of Sill's a Desktop's
-    /// capture ever takes in (PickPanel). Looked for until `seconds` have passed, as a panel's window comes up a moment after
-    /// it opens; nil when macOS does not list it.
+    /// This process's own window `number`, on screen: a device's Get Files' Open panel, still included when a Desktop's
+    /// capture excludes the rest of Sill (PickPanel). Its window can appear a moment after opening;
+    /// nil when macOS does not list it within `seconds`.
     func ownWindow(_ number: CGWindowID, within seconds: TimeInterval = 2) async -> SCWindow? {
         guard number != 0, !Self.screenless else { return nil }
         let start = ContinuousClock.now
@@ -687,7 +691,7 @@ final class WindowCatalog {
             captureSnapshot = CaptureSnapshot(windows: captureContent.windows, startedAt: startedAt)
         }
         lookedAt = .now
-        ownApplication = content.applications.first { $0.processID == Self.ownPID }
+        rememberOwnApplication(in: content)
         if remembersBuiltIn, let b = content.displays.first(where: { CGDisplayIsBuiltin($0.displayID) != 0 }) {
             Self.rememberBuiltIn(widthPt: b.width, heightPt: b.height)
         }
