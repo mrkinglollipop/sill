@@ -54,6 +54,91 @@ check(decoder.format == 2 && decoder.formatForSample(isKeyframe: false) == nil,
 decoder = HEVCDecoderReadiness()
 check(decoder.formatForSample(isKeyframe: true) == nil, "ending the session clears the format")
 
+// MARK: - Picture recovery: the visible route's keyframe
+
+typealias PR = PictureRecovery
+func route(_ feedsSystem: Bool, _ ownRenderer: Bool, hdr: Bool = false) -> PR.Route {
+    PR.Route(feedsSystem: feedsSystem, ownRenderer: ownRenderer, hdr: hdr)
+}
+let ownOnly = route(false, true)
+let both = route(true, true)
+let systemOnly = route(true, false)
+let hdrWithRenderer = route(true, true, hdr: true)
+let pipShowing = route(true, false)
+
+check(ownOnly.painter == .own, "Picture Smoothing alone draws: its renderer is the picture")
+check(both.painter == .own, "Picture Smoothing with Picture in Picture offered: its renderer draws, the system layer is hidden")
+check(systemOnly.painter == .system, "the system layer alone draws (Automatic, or Picture in Picture showing)")
+check(pipShowing.painter == .system, "Picture in Picture showing draws with the system layer")
+check(hdrWithRenderer.painter == .system, "an HDR picture is the system layer's even while Sill's renderer is attached")
+
+let hiddenAccept = PR.decide(route: both, resuming: true, own: .refused, systemAccepted: true)
+check(!hiddenAccept.pictureBack, "Picture in Picture offered: the hidden system layer accepting does not end recovery while the visible renderer refuses")
+check(hiddenAccept.feedSystem && hiddenAccept.keyframeReached, "the hidden system layer is still fed and its keyframe clears that layer's gate")
+check(!hiddenAccept.waited, "the frame went to the hidden layer, not thrown away")
+check(!PR.decide(route: both, resuming: false, own: .refused, systemAccepted: true).pictureBack,
+      "a delta while the visible renderer still refuses leaves recovery open")
+check(PR.decide(route: both, resuming: false, own: .restarted, systemAccepted: true).pictureBack,
+      "the visible renderer's later keyframe starts it and ends the recovery")
+
+let visibleAccept = PR.decide(route: both, resuming: true, own: .accepted, systemAccepted: true)
+check(visibleAccept.pictureBack && visibleAccept.keyframeReached && visibleAccept.feedSystem,
+      "the visible renderer taking the keyframe ends recovery with both layers fed")
+let bothFailed = PR.decide(route: both, resuming: true, own: .refused, systemAccepted: false)
+check(!bothFailed.pictureBack && !bothFailed.keyframeReached && !bothFailed.feedSystem,
+      "with the hidden system layer failing too, the visible renderer still holds recovery open")
+
+let aloneBack = PR.decide(route: ownOnly, resuming: true, own: .accepted, systemAccepted: false)
+check(aloneBack.pictureBack && aloneBack.keyframeReached && !aloneBack.feedSystem,
+      "Sill's renderer alone: its keyframe ends recovery and clears the stream's gate")
+let aloneWait = PR.decide(route: ownOnly, resuming: true, own: .refused, systemAccepted: false)
+check(!aloneWait.pictureBack && !aloneWait.keyframeReached && aloneWait.waited,
+      "Sill's renderer alone refusing the keyframe keeps waiting and counts the frame thrown away")
+let aloneRestart = PR.decide(route: ownOnly, resuming: false, own: .restarted, systemAccepted: false)
+check(aloneRestart.pictureBack && !aloneRestart.keyframeReached,
+      "Sill's renderer restarting a broken decoder on its own keyframe says the picture is back")
+
+let systemBack = PR.decide(route: systemOnly, resuming: true, own: .notFed, systemAccepted: true)
+check(systemBack.pictureBack && systemBack.keyframeReached && systemBack.feedSystem,
+      "the system layer taking its keyframe ends recovery")
+let systemFail = PR.decide(route: systemOnly, resuming: true, own: .notFed, systemAccepted: false)
+check(!systemFail.pictureBack && !systemFail.keyframeReached && !systemFail.feedSystem,
+      "the system layer still failing keeps recovery open")
+check(PR.decide(route: hdrWithRenderer, resuming: true, own: .notFed, systemAccepted: true).pictureBack,
+      "an HDR picture is back when the system layer takes its keyframe")
+check(PR.decide(route: pipShowing, resuming: true, own: .notFed, systemAccepted: true).pictureBack,
+      "Picture in Picture showing is back when the system layer takes its keyframe")
+// Transitions: the path taking over is the one whose keyframe ends recovery.
+check(!PR.decide(route: route(false, true), resuming: true, own: .refused, systemAccepted: true).pictureBack,
+      "a handover to Sill's renderer keeping the system picture: the renderer refusing still waits")
+check(PR.decide(route: route(true, false), resuming: true, own: .notFed, systemAccepted: true).pictureBack,
+      "a handover to the system layer keeping Sill's picture: the system keyframe ends recovery")
+
+var routeMismatches = 0
+for r in [ownOnly, both, systemOnly, hdrWithRenderer, pipShowing] {
+    for resuming in [false, true] {
+        for own in [PictureFrameOutcome.notFed, .accepted, .restarted, .refused] {
+            for systemAccepted in [false, true] {
+                let d = PR.decide(route: r, resuming: resuming, own: own, systemAccepted: systemAccepted)
+                let visibleAccepted: Bool
+                switch r.painter {
+                case .own: visibleAccepted = own == .accepted || own == .restarted
+                case .system: visibleAccepted = r.feedsSystem && systemAccepted
+                }
+                let ownAccepted = own == .accepted || own == .restarted
+                let fedTook = r.feedsSystem ? systemAccepted : (r.painter == .own && ownAccepted)
+                if d.pictureBack && !visibleAccepted { routeMismatches += 1 }
+                if resuming && visibleAccepted && !d.pictureBack { routeMismatches += 1 }
+                if !resuming && own != .restarted && d.pictureBack { routeMismatches += 1 }
+                if d.feedSystem != (r.feedsSystem && systemAccepted) { routeMismatches += 1 }
+                if d.keyframeReached != (resuming && fedTook) { routeMismatches += 1 }
+                if d.waited != (r.painter == .own && !r.feedsSystem && own == .refused) { routeMismatches += 1 }
+            }
+        }
+    }
+}
+check(routeMismatches == 0, "every route, frame kind and layer outcome ends recovery only for the visible picture (\(routeMismatches) differ)")
+
 // MARK: - Cases
 
 // How long an ask waits for its keyframe.
