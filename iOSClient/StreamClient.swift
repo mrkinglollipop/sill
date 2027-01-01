@@ -5095,6 +5095,7 @@ final class StreamClient: ObservableObject {
         hostDesktopReturns = false
         desktopStepSentFrom = nil
         keepDesktopStep(nil)
+        cancelDisplaySwitch()
         remoteRoute = nil
         macInfo = nil
         macInfoSaved = false
@@ -5217,6 +5218,7 @@ final class StreamClient: ObservableObject {
     /// The person's pick (a thumbnail, Desktop, the Apps list): the host streams this source and
     /// answers with a fresh window list. It counts for the tour as something happening.
     func select(_ source: StreamSource) {
+        cancelDisplaySwitch()
         endQuickOpen()
         noteAction()
         request(source)
@@ -5265,6 +5267,117 @@ final class StreamClient: ObservableObject {
         choicesSent += 1
         onCaretMayMove?()
         sendAfterInput(.nextDisplay, DesktopDisplays.virtualDesktopAsk)
+    }
+
+    // MARK: - Full screen's Screens list: switching to the stop tapped
+
+    /// One run of steps to the stop tapped in full screen's Screens list (EdgeTab.displaySteps), one at a time:
+    /// the Mac handles each message in its own task, so two next steps sent together would race; each waits
+    /// for the Mac's list to show the last one landed, or times out.
+    private struct DisplaySwitchRun {
+        var target: Int
+        /// The steps not yet sent.
+        var steps: [EdgeTab.DisplayStep]
+        /// The step in flight.
+        var waiting: EdgeTab.DisplayStep?
+        /// The stop the Mac showed when the step in flight went out.
+        var from: Int?
+        var sentAt: Date
+        var timeout: TimeInterval
+    }
+    private var displaySwitchRun: DisplaySwitchRun?
+    private var displaySwitchTimer: DispatchWorkItem?
+
+    /// The Screens list's row tapped: brings the Desktop up when a window streams and steps to the stop tapped,
+    /// as EdgeTab.displaySteps plans. Nothing when the Mac already shows there.
+    func switchDisplay(to target: Int) {
+        guard let count = hostDesktopDisplays, count > 1 else { return }
+        let steps = EdgeTab.displaySteps(current: hostDesktopDisplay, target: target, count: count,
+                                         virtual: hostDesktopVirtual,
+                                         byName: (hostDesktopByName ?? 0) >= DesktopDisplays.byNameGeneration,
+                                         desktopStreams: active == .desktop)
+        guard !steps.isEmpty else { return }
+        endQuickOpen()
+        noteAction()
+        choicesSent += 1
+        onCaretMayMove?()
+        displaySwitchTimer?.cancel()
+        displaySwitchTimer = nil
+        displaySwitchRun = DisplaySwitchRun(target: target, steps: steps, waiting: nil, from: nil, sentAt: Date(), timeout: 0)
+        #if DEBUG
+        // Layout harness (mock, no connection): show the pick locally so a photo can check the tap.
+        if connection == nil {
+            displaySwitchRun = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, self.connection == nil else { return }
+                self.hostDesktopDisplay = target
+            }
+            return
+        }
+        #endif
+        sendDisplayStep()
+    }
+
+    /// Sends the next step of the run, if any, and checks for its landing soon.
+    private func sendDisplayStep() {
+        guard var run = displaySwitchRun else { return }
+        guard !run.steps.isEmpty else { displaySwitchRun = nil; return }
+        let step = run.steps.removeFirst()
+        run.waiting = step
+        run.from = hostDesktopDisplay
+        run.sentAt = Date()
+        switch step {
+        case .showDesktop:
+            request(.desktop)
+            run.timeout = 2.5
+        case .next:
+            sendAfterInput(.nextDisplay, Data())
+            run.timeout = 4
+        case .virtualDesktop:
+            sendAfterInput(.nextDisplay, DesktopDisplays.virtualDesktopAsk)
+            run.timeout = 6
+        }
+        displaySwitchRun = run
+        scheduleDisplaySwitchCheck(after: 0.12)
+    }
+
+    private func scheduleDisplaySwitchCheck(after delay: TimeInterval) {
+        displaySwitchTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.displaySwitchTimer = nil
+            self.checkDisplaySwitch()
+        }
+        displaySwitchTimer = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Whether the step in flight has landed: the Desktop is up for `.showDesktop`; for a step to a stop, the
+    /// Mac's list shows it (the stop changed for `.next`, the Virtual Desktop's stop for `.virtualDesktop`).
+    private func checkDisplaySwitch() {
+        guard let run = displaySwitchRun, let waiting = run.waiting else { return }
+        let landed: Bool
+        switch waiting {
+        case .showDesktop: landed = active == .desktop
+        case .next: landed = run.from != nil && hostDesktopDisplay != run.from
+        case .virtualDesktop: landed = hostDesktopDisplay == run.target
+        }
+        if landed {
+            displaySwitchRun?.waiting = nil
+            guard displaySwitchRun?.steps.isEmpty == false else { displaySwitchRun = nil; return }
+            sendDisplayStep()
+        } else if Date().timeIntervalSince(run.sentAt) >= run.timeout {
+            displaySwitchRun = nil
+        } else {
+            scheduleDisplaySwitchCheck(after: 0.15)
+        }
+    }
+
+    /// Forgets a run still waiting (the person picked something else, or the session ended).
+    private func cancelDisplaySwitch() {
+        displaySwitchTimer?.cancel()
+        displaySwitchTimer = nil
+        displaySwitchRun = nil
     }
 
     /// The stops the Desktop button goes by: this device's own step while it is kept (DesktopDisplays.holds), else the
@@ -5325,6 +5438,7 @@ final class StreamClient: ObservableObject {
         if hostDesktopReturns != (list.desktopReturns == true) { hostDesktopReturns = list.desktopReturns == true }
         // This device's own step, kept on the button: let go once the Mac shows it; until then nothing is said either
         // (a list from while the Virtual Desktop is made names another stop).
+        if displaySwitchRun != nil { checkDisplaySwitch() }
         if let hold = desktopStepHold {
             if DesktopDisplays.holds(hold, current: list.desktopDisplay, elapsed: Date().timeIntervalSince(desktopStepHoldAt)) { return }
             keepDesktopStep(nil)

@@ -2365,7 +2365,21 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   session and its connection began, a move keeping the first), the room (and `hiddenRoom`, the same room measured while the controls show: the
   viewport's `room`, by which the Mac's Virtual Desktop tells a turn from a tap, phase 2b), the words; pure,
   `Tests/checks/full-screen`;
-  pbxproj A279/F279),
+  `EdgeTabPolicy` (full screen's Edge tab, docs/steps/2026-12-31-fullscreen-edge-tab.md: the approved "Edge" design;
+  the 44 pt target, its 10 pt inset, the 8 pt drag travel, the 3.5 s idle and 200 ms fade, the menu's and the
+  Screens panel's sizes; remembered places per layout (`Sill.edgeTabPlace.<layout>`, `Place.encoded`); the
+  keep-outs for the camera, the Dynamic Island, the Duo's fold, the top band, the home indicator, the corner
+  curves and the software keyboard (`keepOuts`, `Field`, `bounds`, `nearestSafe`, `safeOnEdge`); placement,
+  the upright black bar under the picture, snapping to the nearest edge, the tap-or-drag touch (`Drag`), who owns a
+  touch at its landing (`hit`, `claims`), the idle test, the menu and the Screens panel beside the tab (`menu`,
+  `panel`), the Screens list and the steps to the stop tapped (`screenRows`, `displaySteps`); pure,
+  `Tests/checks/edge-tab`; pbxproj A3E1/F3E1) and `EdgeTab` (`EdgeTabLayer`, the tab over the hidden picture as a
+  sibling after the layouts, its cap and glyph, the glass menu (Keyboard, Apps, Screens, Settings), the Screens
+  panel, the drag gesture, the idle timer, the claims it gives `RevealEdgePan` (`EdgeTabClaims`, `claimed`), the
+  reset modifier for the controls, drawer and Settings; Reduce Motion and Reduce Transparency; VoiceOver actions
+  and names; DEBUG `-SillEdgeMenu`, `-SillEdgePanel`, `-SillEdgePlace`, `-SillEdgeScript`; pbxproj A3E2/F3E2);
+  `StreamScreen` runs its commands over the hidden picture (Keyboard, Apps, Settings) and `StreamClient.switchDisplay`
+  sends the planned steps to the display tapped; `HarnessDesktop`'s DEBUG `-SillMockTone dark`;  pbxproj A279/F279),
   `RevealEdgePan` (the swipe in's recognizer, a UIPanGestureRecognizer of Sill's on its window, only while
   hidden, which other recognizers wait for it, `EdgeRecognizers.waits` (never one that only watches,
   `WatchesTouchesOnly`), where a held stroke landed, `heldLanding`, for the picture's scroll, and a stroke
