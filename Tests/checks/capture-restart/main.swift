@@ -865,6 +865,55 @@ do {
           "the original 7-second start succeeds")
     eq(original.open, 0, "an original start is not a leftover")
 
+    var byFrame = L()
+    let framed = Stream(), framedID = issued(framed, .picture, in: &byFrame)
+    check(byFrame.acceptsSamples(framed), "a full frame may arrive while its start is unanswered")
+    check(byFrame.sampled(framedID).ask == nil, "an incomplete sample is not a stop")
+    check((try? byFrame.frameCompleted(framedID, at: 3).result?.get()) != nil,
+          "a complete frame before the start callback counts as a successful start")
+    check(byFrame.startAnswered(framedID, error: sck(-3805), at: 7).result == nil,
+          "a later start failure does not rewrite the frame-proven start")
+    check(byFrame.abandon(framedID, error: CancellationError(), at: 8).ask?.stream === framed,
+          "a frame-proven start is stopped like any running capture")
+    _ = byFrame.answered(framedID, attempt: 1, error: sck(-3808), at: 8.1)
+    eq(byFrame.open, 0, "a frame-proven start counts as started, so −3808 confirms its stop")
+
+    var lateFrame = L()
+    let lateStream = Stream(), lateID = issued(lateStream, .picture, in: &lateFrame)
+    _ = lateFrame.abandon(lateID, error: timeout, at: 10)
+    let afterTimeout = lateFrame.frameCompleted(lateID, at: 10.1)
+    check(afterTimeout.result == nil && afterTimeout.ask == nil,
+          "a complete frame after timeout never adopts an abandoned start")
+    check(!lateFrame.acceptsSamples(lateStream), "its late frame is not delivered to a new encoder")
+    check(lateFrame.sampled(lateID).ask?.stream === lateStream, "its late frame still stops the abandoned stream")
+
+    var startWaits = L()
+    for (i, expected) in [10.0, 20.0, 40.0, 60.0, 60.0].enumerated() {
+        eq(startWaits.startWait(for: .picture, base: 10), expected, "picture start wait after \(i) unanswered starts")
+        let time = Double(i) * 100
+        let id = issued(Stream(), .picture, in: &startWaits, at: time)
+        _ = startWaits.abandon(id, error: timeout, at: time + 10)
+        _ = startWaits.startAnswered(id, error: sck(-3805), at: time + 10.01)
+    }
+    var cancelWait = L()
+    let canceledStart = issued(Stream(), .picture, in: &cancelWait, at: 0)
+    _ = cancelWait.abandon(canceledStart, error: timeout, at: 10)
+    eq(cancelWait.startWait(for: .picture, base: 10), 20, "one unanswered picture start makes the next wait 20 s")
+    let pickCanceled = issued(Stream(), .picture, in: &cancelWait, at: 11)
+    _ = cancelWait.abandon(pickCanceled, error: CancellationError(), at: 11.1)
+    eq(cancelWait.startWait(for: .picture, base: 10), 10, "a pick cancels the wait and resets it to 10 s")
+    eq(cancelWait.startWait(for: .audio, base: 2), 2, "sound keeps its own wait")
+    var soundWaits = L()
+    let soundStart = issued(Stream(), .audio, in: &soundWaits, at: 0)
+    _ = soundWaits.abandon(soundStart, error: timeout, at: 10)
+    eq(soundWaits.startWait(for: .audio, base: 2), 2, "an unanswered sound start keeps its own 2 s wait")
+    var demandWait = L()
+    let abandonedWait = issued(Stream(), .picture, in: &demandWait, at: 0)
+    _ = demandWait.abandon(abandonedWait, error: timeout, at: 10)
+    eq(demandWait.startWait(for: .picture, base: 10), 20, "the timeout raises the next wait")
+    demandWait.pictureDemand(false, at: 11)
+    eq(demandWait.startWait(for: .picture, base: 10), 10, "the end of the picture wish resets its wait")
+
     var c = L()
     let c1 = Stream(), kc = issued(c1, .picture, in: &c)
     let abandoned = c.abandon(kc, error: timeout, at: 10)
@@ -1116,6 +1165,23 @@ do {
     stream.answerStop()
     check(output.all.contains { $0.contains("macOS stopped") && $0.contains("no streams still open") }, "ordinary stop is logged only after confirmation")
 } catch { check(false, "ordinary owner cycle: \(error)") }
+
+do {
+    let output = Box()
+    let owner = CaptureLeftoverOwner(write: output.add)
+    let stream = SCStream()
+    let start = try owner.start(stream, output: stream, lane: .picture, of: .picture, again: false, seconds: 10, what: "a start")
+    check(stream.startAsked.wait(timeout: .now() + 5) == .success, "owner sent the original start")
+    check(owner.sampled(stream), "receiving a first frame while starting accepts it")
+    owner.completeFrame(stream)
+    try await start.wait()
+    check(output.all.isEmpty, "a complete frame before the start callback succeeds without a late reply")
+    stream.answerStart()
+    check(output.all.isEmpty, "the later start callback is not reported late")
+    owner.abandon(stream)
+    check(stream.stopAsked.wait(timeout: .now() + 5) == .success, "owner still asks an ordinary stop after a frame-resolved start")
+    stream.answerStop()
+} catch { check(false, "frame resolved owner cycle: \(error)") }
 
 do {
     let output = Box(), owner = CaptureLeftoverOwner(write: { _ in })

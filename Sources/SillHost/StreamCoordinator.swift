@@ -4797,6 +4797,7 @@ package final class StreamCoordinator {
         if let recovery = pictureRecovery, recovery.source == source, !recovery.rateOnly {
             // The host already owes this source a start. Preserve the pick (including bringing
             // a window forward), but do not do another display/filter look while the gate is shut.
+            if let device, recovery.pick?.device !== device { CaptureLeftoverOwner.shared.pictureDemand(false) }
             pictureRecovery?.pick = (why, caller, device)
             return
         }
@@ -6051,13 +6052,17 @@ package final class StreamCoordinator {
         // Do not cancel the recovery itself. Its next pass may owe a new Desktop to
         // another viewer, but must not pass the old connection's pick to that viewer.
         if pictureRecovery?.pick?.device === device {
+            CaptureLeftoverOwner.shared.pictureDemand(false)
             pictureRecovery?.source = .desktop
             pictureRecovery?.pick = nil
         }
         if pendingPermissionPick?.device === device {
             pendingPermissionPick = active == .none ? (.desktop, nil, nil) : nil
         }
-        if selecting?.device === device { capture.cancelPendingStart() }
+        if selecting?.device === device {
+            capture.cancelPendingStart()
+            CaptureLeftoverOwner.shared.pictureDemand(false)
+        }
     }
 
     /// Re-evaluate a held picture request. An explicit pick belongs only to its connection;

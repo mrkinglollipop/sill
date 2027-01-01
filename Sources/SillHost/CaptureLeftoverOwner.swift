@@ -82,12 +82,12 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
 
     func start(_ stream: SCStream, output: AnyObject, lane: Book.Lane, of: CaptureAsk.Of, again: Bool,
                seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil) throws -> Start {
-        let start = Start(seconds: seconds, what: what, late: late)
-        let admitted = try lock.withLock {
+        let (admitted, start) = try lock.withLock {
             guard !book.quitting else { throw CancellationError() }
+            let start = Start(seconds: book.startWait(for: lane, base: seconds), what: what, late: late)
             guard let admitted = book.admit(stream, lane: lane, at: Self.now) else { throw Book.Deferred() }
             entries[admitted.id] = Entry(of: of, stream: stream, output: output, start: start)
-            return admitted
+            return (admitted, start)
         }
         let id = admitted.id
         admitted.lines.forEach(write)
@@ -121,6 +121,19 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
         }
         actions.forEach(perform)
         return accepted
+    }
+
+    /// A complete picture before the start callback proves that start succeeded. Only a stream
+    /// still waiting inside its monotonic deadline is adopted; an abandoned stream stays cleanup.
+    func completeFrame(_ stream: SCStream) {
+        let action: Work? = lock.withLock {
+            guard let id = book.id(of: stream) else { return nil }
+            if let entry = entries[id], entry.waiting, DispatchTime.now() >= entry.start.deadline {
+                return work(book.abandon(id, error: entry.start.timeout, at: Self.now), id: id)
+            }
+            return work(book.frameCompleted(id, at: Self.now), id: id)
+        }
+        if let action { perform(action) }
     }
 
     func stopped(_ stream: SCStream, error: Error) {

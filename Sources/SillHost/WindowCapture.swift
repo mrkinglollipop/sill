@@ -273,6 +273,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             if !publishing { pendingFrame = (pixelBuffer, pts) }
             return publishing
         }
+        // The first valid complete picture can finish the start. Retain it before lifting
+        // the owner's wait; a still screen may never deliver a second frame.
+        if picture.first { owner.completeFrame(stream) }
         if ready {
             flushPendingFrame(for: stream)
             frames.came(pixelBuffer, pts)

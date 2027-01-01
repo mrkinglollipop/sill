@@ -6,6 +6,7 @@ import Foundation
 struct CaptureLeftovers<Stream: AnyObject> {
     static var delays: [TimeInterval] { [0.5, 1, 2, 4, 8, 15, 30] }
     static var stopAnswer: TimeInterval { 3 }
+    static var startWaitCap: TimeInterval { 60 }
     static var errorDomain: String { "com.apple.ScreenCaptureKit.SCStreamErrorDomain" }
     static var notRunningCode: Int { -3808 }
 
@@ -61,6 +62,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
 
     private var owned: [Owned] = []
     private var backoffs: [Lane: Backoff] = [:]
+    private var startTimeouts: [Lane: Int] = [:]
     private var nextID = 0
     private struct Probes {
         var next: Double
@@ -115,11 +117,24 @@ struct CaptureLeftovers<Stream: AnyObject> {
         }
     }
 
+    /// Further starts for the same outstanding picture wish wait longer: 10 s first, then
+    /// 20 s, 40 s and at most 60 s. Sound keeps its own wait unchanged.
+    func startWait(for lane: Lane, base: TimeInterval) -> TimeInterval {
+        guard lane == .picture else { return base }
+        var wait = base
+        let cap = max(base, Self.startWaitCap)
+        for _ in 0..<min(startTimeouts[lane] ?? 0, 10) {
+            wait = min(wait * 2, cap)
+        }
+        return wait
+    }
+
     mutating func pictureDemand(_ on: Bool, at now: Double) {
         if on {
             if pictureDemandSince == nil { pictureDemandSince = now }
         } else {
             pictureDemandSince = nil
+            startTimeouts[.picture] = 0
         }
     }
 
@@ -212,6 +227,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
             }
             owned[i].stage = .running
             backoffs[entry.lane] = nil
+            startTimeouts[entry.lane] = 0
             return Update(result: .success(()))
         case .abandoned:
             if let error {
@@ -222,12 +238,29 @@ struct CaptureLeftovers<Stream: AnyObject> {
         }
     }
 
+    /// A complete frame before macOS answers the start proves the start succeeded. Only a
+    /// stream still starting is adopted; one already given up on stays abandoned for cleanup.
+    mutating func frameCompleted(_ id: Int, at now: Double) -> Update {
+        guard let i = owned.firstIndex(where: { $0.id == id }), !owned[i].answeredStart,
+              case .starting = owned[i].stage else { return Update() }
+        let entry = owned[i]
+        if entry.lane == .picture { lastPictureProgress = now }
+        owned[i].sampled = true
+        owned[i].answeredStart = true
+        owned[i].stage = .running
+        backoffs[entry.lane] = nil
+        startTimeouts[entry.lane] = 0
+        refreshPressure(entry.lane, at: now)
+        return Update(result: .success(()))
+    }
+
     /// Timeout, supersession, normal stop or quit. Fail the original wait now, retaining the
     /// stream if macOS could still be starting it.
     mutating func abandon(_ id: Int, error: Error, at now: Double) -> Update {
         guard let i = owned.firstIndex(where: { $0.id == id }) else { return Update() }
         let entry = owned[i]
         defer { refreshPressure(entry.lane, at: now) }
+        if error is CancellationError { startTimeouts[entry.lane] = 0 }
         switch entry.stage {
         case .abandoned, .stopping: return Update()
         case .running: return stop(i, because: "keeping a stream until macOS confirms its stop")
@@ -241,6 +274,7 @@ struct CaptureLeftovers<Stream: AnyObject> {
                 backoff.failures = min(backoff.failures + 1, Self.delays.count)
                 backoff.until = now + Self.delay(after: backoff.failures)
                 backoffs[entry.lane] = backoff
+                startTimeouts[entry.lane, default: 0] += 1
             }
             owned[i].stage = .abandoned
             var update = entry.sampled

@@ -8,6 +8,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
 if [ "${1:-}" = "--mutants" ]; then run_mutants python3 "$here/mutants.py" "${@:2}"; exit; fi
+python3 -I "$here/review4.py" || exit 1
 rm -f "$out/check"
 # The fixture supplies only the external I/O; compile the real owner and its queues.
 sed '/^import ScreenCaptureKit$/d' Sources/SillHost/CaptureLeftoverOwner.swift > "$out/OwnerUnderTest.swift"

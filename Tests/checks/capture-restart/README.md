@@ -7,3 +7,5 @@ Also a stop at every moment of a capture's start (CaptureStart, #645, #646): bef
 Also checks the capture owner: the original 7 s start, a 30 s late success, up to ten minutes of unanswered starts and repeat device requests, separate picture/sound limits, growing start and stop pauses, samples before or after timeout, a system stop immediately after a late successful start, cancellation and the bounded quit. The actual asynchronous owner is compiled against fake framework endpoints; `wiring.py` verifies the coordinator and screen/audio sample paths without making a real recording.
 
 **Compiles:** `Sources/SillHost/CaptureRestart.swift`, `Sources/SillHost/AnswerWithin.swift`, `Sources/SillHost/CaptureStart.swift` and `Sources/SillHost/CaptureLeftovers.swift` and `CaptureLeftoverOwner.swift` (with fake ScreenCaptureKit and log endpoints); reads `Sources/SillHost/StreamCoordinator.swift`
+
+`python3 Tests/checks/capture-restart/review4.py` checks the first-frame and timeout-ownership wiring without Swift. The normal run also tests the capture ledger and owner with fake macOS endpoints.
