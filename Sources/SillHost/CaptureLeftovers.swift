@@ -62,7 +62,6 @@ struct CaptureLeftovers<Stream: AnyObject> {
     private var owned: [Owned] = []
     private var backoffs: [Lane: Backoff] = [:]
     private var nextID = 0
-    private var picturePressureSince: Double?
     private struct Probes {
         var next: Double
         var tries = 0
@@ -125,18 +124,17 @@ struct CaptureLeftovers<Stream: AnyObject> {
     }
 
     func pictureStalled(at now: Double) -> Bool {
-        guard !quitting, let since = picturePressureSince, let demand = pictureDemandSince else { return false }
+        guard !quitting, probes[.picture] != nil, let demand = pictureDemandSince else { return false }
         guard !owned.contains(where: { entry in
             guard entry.lane == .picture else { return false }
             if case .running = entry.stage { return true }
             return false
         }) else { return false }
-        return now - max(since, demand, lastPictureProgress) >= 300
+        return now - max(demand, lastPictureProgress) >= 300
     }
 
     private mutating func refreshPressure(_ lane: Lane, at now: Double) {
         guard atCapacity(lane) else {
-            if lane == .picture { picturePressureSince = nil }
             probes[lane] = nil
             return
         }
@@ -148,7 +146,6 @@ struct CaptureLeftovers<Stream: AnyObject> {
             }
         }.count
         if leftovers >= (lane == .picture ? 2 : 1), probes[lane] == nil {
-            if lane == .picture { picturePressureSince = now }
             probes[lane] = Probes(next: now + 15)
         }
     }

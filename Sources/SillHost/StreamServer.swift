@@ -1740,6 +1740,7 @@ final class StreamServer {
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
                 goodbye(Goodbye(reason: reason), to: client.connection)
             }
+            updatePictureRests()
             done?(list.count)
         }
     }
@@ -1752,6 +1753,7 @@ final class StreamServer {
             client.revoked = true
             client.endedByMac = .cutOff
             onClientRevoked?(connection)
+            updatePictureRests()
             goodbye(words, to: connection)
         }
     }
@@ -2867,13 +2869,18 @@ final class StreamServer {
     /// encodes none (HEVCEncoder.rests). Read from the capture's queue, written on `queue`.
     private let restLock = NSLock()
     private var rests = false
+    private var pictureViewers: Set<ObjectIdentifier> = []
     private var pacesAwaySource = false
     var pictureRests: Bool { restLock.withLock { rests } }
+    func pictureWanted(by device: NWConnection?) -> Bool {
+        restLock.withLock { device.map { pictureViewers.contains(ObjectIdentifier($0)) } ?? !pictureViewers.isEmpty }
+    }
     private func updatePictureRests() {
         let now = !clients.isEmpty && !clients.values.contains { $0.takes.takesPicture }
         let watching = clients.values.filter { $0.takes.takesPicture }
         let away = !watching.isEmpty && watching.allSatisfy(Self.pacesAwaySource)
-        restLock.withLock { rests = now; pacesAwaySource = away }
+        let viewers = Set(watching.filter { !$0.revoked }.map { ObjectIdentifier($0.connection) })
+        restLock.withLock { rests = now; pacesAwaySource = away; pictureViewers = viewers }
     }
 
     /// Before encoding a delta, give the encoder's two in-flight frames room as well. The

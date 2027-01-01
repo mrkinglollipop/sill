@@ -149,7 +149,7 @@ MUTANTS = [
     (LEFT, "L28 permanent saturation", "guard let probe = probes[lane], now >= probe.next else { return false }",
      "guard let probe = probes[lane], now >= probe.next, probes.isEmpty else { return false }"),
     (LEFT, "L29 probes never slow to a minute", "tries == 0 ? 30 : 60", "tries == 0 ? 30 : 30"),
-    (LEFT, "L30 silence can reopen early", "max(since, demand, lastPictureProgress) >= 300", "max(since, demand, lastPictureProgress) >= 60"),
+    (LEFT, "L30 warns about silence early", "max(demand, lastPictureProgress) >= 300", "max(demand, lastPictureProgress) >= 60"),
 
 
 ]
@@ -171,10 +171,14 @@ WIRING = [
     ("W13 tries another lock correction unconditionally", "StreamCoordinator", "if lockEnforcementOwed {", "if lockReading.locked {"),
     ("W14 automatic Desktop can interrupt a selected window", "StreamCoordinator", "if Self.ignoresAutomaticDesktop(request,",
      "if Self.acceptsAutomaticDesktop(request,"),
-    ("W15 drops a pick while deselecting", "StreamCoordinator", "selecting?.target == StreamSource.none || interrupted", "interrupted"),
+    ("W15 drops a pick while deselecting", "StreamCoordinator", "selecting?.target != source || oldTry", "oldTry"),
 
     ("W16 an owned sound timeout still disables retries", "AudioPipeline",
      "error is AnswerWithin.NoAnswer, s.ownsUnansweredStart", "error is AnswerWithin.NoAnswer, false"),
+
+    ("W17 forgets whose picture was deferred", "StreamCoordinator", "device: selecting?.device, why: selecting?.why",
+     "device: nil, why: selecting?.why"),
+    ("W18 probes even when no device takes the picture", "StreamCoordinator", "if watching, !self.switching", "if !self.switching"),
 
 ]
 if sys.argv[1:]:

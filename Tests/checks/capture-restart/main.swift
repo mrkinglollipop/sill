@@ -943,13 +943,13 @@ do {
             _ = silent.abandon(start.id, error: timeout, at: time + 10)
             attempts += 1
         }
-        if second == 320 { check(!silent.pictureStalled(at: time), "silence has not yet lasted five minutes under pressure") }
-        if second == 321 { check(silent.pictureStalled(at: time), "five minutes of picture silence with demand is eligible to reopen") }
+        if second == 299 { check(!silent.pictureStalled(at: time), "silence has not yet lasted five minutes under pressure") }
+        if second == 300 { check(silent.pictureStalled(at: time), "five minutes of picture silence with demand is worth logging") }
     }
     eq(attempts, 12, "a silent service gets sparse attempts over ten minutes, not a permanent lockout")
     eq(silent.open, attempts, "every earlier unanswered request remains accounted for")
     silent.pictureDemand(false, at: 601)
-    check(!silent.pictureStalled(at: 601), "loss of demand removes reopen eligibility")
+    check(!silent.pictureStalled(at: 601), "loss of demand clears the warning timer")
     silent.pictureDemand(true, at: 605)
     _ = silent.startAnswered(1, error: sck(-3805), at: 900)
     check(!silent.pictureStalled(at: 905), "an answer during demand restarts the silence clock")

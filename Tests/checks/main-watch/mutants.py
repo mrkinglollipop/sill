@@ -171,7 +171,7 @@ M = [
     ("R40 the black's end not counted", DOG, "            Reopener.remember(.dark)", "            // Reopener.remember"),
     ("R41 ended before the log is on the disk", OPEN, "        within(2) { fflush(stdout); HostLog.shared.flush() }\n        guard still()", "        guard still()"),
     ("R42 ended although it answers again", OPEN, "        guard still() else { return .recovered }\n", ""),
-    ("R43 ended uncounted", OPEN, "        guard remember(why) else { return .unremembered }\n", "        remember(why)\n"),
+    ("R43 ended uncounted", OPEN, "        guard remember(.stuck) else { return .unremembered }\n", "        remember(.stuck)\n"),
     ("R44 the count not read back", COUNT, "        return records(in: folder).last?.text == r.text\n", "        return true\n"),
     ("R45 ended although macOS started nothing", OPEN, "                if !p.isRunning, p.terminationStatus != 0 { return .notStarted(\"open ended with \\(p.terminationStatus)\") }\n", ""),
     ("R46 the wait to put things right without an end", OPEN, "        within(3) { LeftBehind.putRight(dry: dry) }\n", "        LeftBehind.putRight(dry: dry)\n"),

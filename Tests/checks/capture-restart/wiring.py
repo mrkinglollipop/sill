@@ -58,9 +58,22 @@ checks = [
      "ignoresAutomaticDesktop" in body(coordinator, "handle")
      and "pictureRecovery?.source" in body(coordinator, "handle")),
     ("A reconnect's pick queues while the previous selection switches to nothing",
-     "selecting?.target == StreamSource.none" in body(coordinator, "handlePick") and "pickArrivedFrom = device" in body(coordinator, "handlePick")),
+     "selecting?.target != source || oldTry" in body(coordinator, "handlePick") and "pickArrivedFrom = device" in body(coordinator, "handlePick")),
     ("A queued reconnect is checked against its live connection, not only a delayed count",
      "pickArrivedFrom.flatMap" in body(coordinator, "select") and "self.pickArrivedFrom.flatMap" in coordinator),
+    ("A pick waiting for a start slot is never inherited by a different device",
+     "canServePicturePick" in body(coordinator, "retryPictureWhenReady")
+     and "device: selecting?.device" in body(coordinator, "settledPictureWait")
+     and "canServePicturePick(source, device: selecting?.device)" in coordinator
+     and "connections[id] === device" in body(coordinator, "canServePicturePick")
+     and "!revoked.contains(id)" in body(coordinator, "canServePicturePick")),
+    ("A person's different pick queues even before ScreenCaptureKit has a start to cancel",
+     "selecting?.target != source || oldTry" in body(coordinator, "handlePick")
+     and "let interrupted =" not in body(coordinator, "handlePick")),
+    ("No capture restart of the app; recovery checks whether any device wants the picture",
+     "self.server.pictureWanted(by: pick?.device)" in body(coordinator, "retryPictureWhenReady")
+     and "if watching, !self.switching" in body(coordinator, "retryPictureWhenReady")
+     and "Reopener" not in body(coordinator, "retryPictureWhenReady")),
 ]
 failed = [name for name, ok in checks if not ok]
 for name, ok in checks:

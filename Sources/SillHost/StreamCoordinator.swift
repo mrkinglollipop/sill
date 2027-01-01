@@ -264,7 +264,7 @@ package final class StreamCoordinator {
             // One line each time the source changes (#532, for #346), with why: `select`'s caller's reason, or
             // the one a path set for this change (`nextSourceWhy`); a source `select` did not reach could not start.
             if active != oldValue {
-                let why = SourceChange.why(set: nextSourceWhy, selecting: selecting, now: active, name: sourceName)
+                let why = SourceChange.why(set: nextSourceWhy, selecting: selecting.map { (target: $0.target, why: $0.why) }, now: active, name: sourceName)
                 let name = sourceName(active)
                 print(SourceChange.line(from: activeName, to: name, why: why))
                 activeName = name
@@ -289,7 +289,7 @@ package final class StreamCoordinator {
         }
     }
     /// The source `select` is going to and its caller's reason (SourceChange), while it runs; nil outside it.
-    private var selecting: (target: StreamSource, why: SourceChange.Why)?
+    private var selecting: (target: StreamSource, why: SourceChange.Why, device: NWConnection?)?
     /// The reason for the next change of `active` when it is not `select`'s caller's (the lock mid-switch).
     private var nextSourceWhy: SourceChange.Why?
     /// What streams, as the log names it: kept, because a closed window is no longer in the catalog to be named.
@@ -555,14 +555,14 @@ package final class StreamCoordinator {
     /// A working picture kept at its old rate while the permission service is unsettled.
     private var pendingPermissionRate: StreamSource?
     /// A pick held by a confirmed refusal (never by an unanswered preflight).
-    private var pendingPermissionPick: (source: StreamSource, why: SourceChange.Why?)?
+    private var pendingPermissionPick: (source: StreamSource, why: SourceChange.Why?, device: NWConnection?)?
     /// Reconsiders picks and optional rate changes held by the permission service.
     private var permissionWatch: Task<Void, Never>?
     /// True around the select of a CaptureRestart try, which reports its own failed start to the rule.
     private var inCaptureRestartTry = false
     /// Its reason, for the log's line (SourceChange).
     private var pickArrivedWhy: SourceChange.Why?
-    private var pickArrivedFrom: ObjectIdentifier?
+    private var pickArrivedFrom: NWConnection?
     private var lockEnforcementOwed = false
     /// The display the Desktop's capture was built on (`desktopCapture`). When the catalog's Desktop
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
@@ -576,9 +576,9 @@ package final class StreamCoordinator {
     private var updatingDesktopFilter = false
     private var selectionRevision = 0
     private typealias CaptureBook = CaptureLeftoverOwner.Book
-    private var askedCaptureReopen = false
+    private var saidCaptureStalled = false
     private var pictureRecovery: (source: StreamSource, rateOnly: Bool,
-                                  pick: (why: SourceChange.Why?, caller: String, device: ObjectIdentifier?)?, task: Task<Void, Never>)?
+                                  pick: (why: SourceChange.Why?, caller: String, device: NWConnection?)?, task: Task<Void, Never>)?
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
@@ -1462,6 +1462,7 @@ package final class StreamCoordinator {
                 if self.routes.isEmpty { self.awayAuto = nil; self.awayAverageRefused = false }
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
+                self.dropPicturePick(from: connection)
                 self.titleBarLetsGo(id)
                 self.touching[id] = nil
                 self.staleFingers.remove(id)
@@ -1558,7 +1559,7 @@ package final class StreamCoordinator {
                     self.pendingPermissionRate = nil
                     // This count was queued on the network queue. It cannot erase a pick from
                     // a newer connection that has already received its catalog and picked.
-                    if self.pickArrivedFrom.flatMap({ self.connections[$0] }) == nil {
+                    if self.pickArrivedFrom.flatMap({ self.connections[ObjectIdentifier($0)] }) == nil {
                         self.pickArrivedWhileSwitching = nil
                         self.pickArrivedWhy = nil
                         self.pickArrivedFrom = nil
@@ -3224,7 +3225,7 @@ package final class StreamCoordinator {
             // list: the Desktop at a connection's start or once the Mac stopped it, and after a move
             // what it watched, the Desktop or a window).
             await handlePick(source, why: .picked(device: deviceName(id: ObjectIdentifier(connection)), fromNothing: active == .none),
-                             device: ObjectIdentifier(connection))
+                             device: connection)
         case .nextDisplay:
             // The Desktop button tapped while the Desktop streams (DesktopDisplays). A synthetic host's
             // Desktop is the test pattern, which has stops only under SILL_TEST_DISPLAYS.
@@ -4629,14 +4630,24 @@ package final class StreamCoordinator {
             || selected.map { $0 != .none } == true
     }
 
+    private func canServePicturePick(_ source: StreamSource, device: NWConnection?) -> Bool {
+        guard let device else { return true }
+        let id = ObjectIdentifier(device)
+        guard connections[id] === device, device.state == .ready, !revoked.contains(id) else { return false }
+        let reading = lockReading
+        if case .take = LockPolicy.decide(.pick(source), arrived: reading, now: reading, paired: sessionPaired(id),
+                                       offConsoleView: lockGate.offConsoleView) { return true }
+        return false
+    }
+
     /// A pick from a device's switcher, including one that waited out a switch (select's defer).
     /// A different pick can interrupt ScreenCaptureKit, and a pick during deselection must be
     /// queued even though nothing is being started or restarted.
     ///
     /// `why`: the pick's reason for the log's line (SourceChange): which device, or what opened it.
     private func handlePick(_ source: StreamSource, why: SourceChange.Why?, caller: String = #function,
-                            device: ObjectIdentifier? = nil) async {
-        if let device, connections[device] == nil { return }
+                            device: NWConnection? = nil) async {
+        guard canServePicturePick(source, device: device) else { return }
         if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
             print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
         }
@@ -4649,11 +4660,11 @@ package final class StreamCoordinator {
         if pictureRecovery != nil { CaptureLeftoverOwner.shared.pictureDemand(false) }
         cancelPictureRecovery()
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
-        let interrupted = switching && selecting?.target != source && capture.cancelPendingStart()
+        if switching, selecting?.target != source { capture.cancelPendingStart() }
         // A confirmed refusal holds the pick, not a slow or unanswered preflight.
         if source != .none, recordingAccess?.permission(activity: "handling a device's pick") == .no {
             if captureRestart.phase == .trying, captureRestart.wanted == Self.restartWanted(source) { return }
-            pendingPermissionPick = (source, why)
+            pendingPermissionPick = (source, why, device)
             watchPermission()
             return
         }
@@ -4663,7 +4674,8 @@ package final class StreamCoordinator {
             // A reconnect can arrive during a try begun for the old visit. Keep its pick, even for
             // the same source: that try may fail, and its invalidated plan won't retry on its behalf.
             let oldTry = inCaptureRestartTry && captureRestart.phase != .trying
-            if selecting?.target == StreamSource.none || interrupted || oldTry || (restartOf ?? startingAgain).map({ source != $0 || stageHold?.blocksStaging == true }) == true {
+            if selecting?.target != source || oldTry || stageHold?.blocksStaging == true
+                || (selecting?.device != nil && selecting?.device !== device) {
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
                 pickArrivedFrom = device
             }
@@ -4675,7 +4687,7 @@ package final class StreamCoordinator {
             // restart may have begun meanwhile). A later pick has won.
             let mine = picks
             guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }
-            if let device, connections[device] == nil { return }
+            guard canServePicturePick(source, device: device) else { return }
             await handlePick(source, why: why, caller: caller, device: device)
             return
         }
@@ -4685,7 +4697,7 @@ package final class StreamCoordinator {
         // tab since the device's list) keeps it, and the stream follows to the tab that shows.
         if case .window(let id) = source, catalog.window(id: id) != nil { catalog.tabSwaps[id] = nil }
         screenRefused = nil
-        await select(source, bringForward: true, why: why, caller: caller)
+        await select(source, bringForward: true, why: why, caller: caller, device: device)
     }
 
     /// Streams `source` in place of whatever streams now. Also how the host restarts the current
@@ -4708,8 +4720,8 @@ package final class StreamCoordinator {
     /// `why`: the reason a change of source is logged with (SourceChange, #532); a caller that gives none is named by
     /// its function (`caller`).
     func select(_ source: StreamSource, bringForward: Bool = false, why: SourceChange.Why? = nil,
-                rateOnly: Bool = false, caller: String = #function) async {
-        guard !switching, !shuttingDown else { return }
+                rateOnly: Bool = false, caller: String = #function, device: NWConnection? = nil) async {
+        guard !switching, !shuttingDown, canServePicturePick(source, device: device) else { return }
         var source = source
         var why = why ?? .other(caller: caller)
         switch restore.select(source, active: active, pick: bringForward, reading: lockReading, offConsoleView: lockGate.offConsoleView) {
@@ -4741,7 +4753,7 @@ package final class StreamCoordinator {
         // A window in the Desktop's place while a pick's panel is in it: no picture shows the panel any more, so the pick ends.
         if case .window = source, let show = pickShow, let c = connections[show.device] { files.endPick(c, transfer: show.transfer, .nothingChosen) }
         if source != active || bringForward { stageHold = nil }
-        selecting = (source, why)
+        selecting = (source, why, device)
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
         restartOf = (source == active && source != .none) ? source : nil
         defer {
@@ -4752,7 +4764,7 @@ package final class StreamCoordinator {
             restartOf = nil
             var pick = pickArrivedWhileSwitching
             let pickWhy = pickArrivedWhy, pickFrom = pickArrivedFrom
-            let pickerPresent = pickArrivedFrom.flatMap { connections[$0] } != nil
+            let pickerPresent = pickArrivedFrom.flatMap { connections[ObjectIdentifier($0)] } != nil
             pickArrivedWhileSwitching = nil
             pickArrivedWhy = nil
             pickArrivedFrom = nil
@@ -4776,7 +4788,7 @@ package final class StreamCoordinator {
                       !inCaptureRestartTry, captureRestart.phase != .trying, recordingAccess?.snapshot == .no {
                 // A refusal confirmed in the middle of a fresh pick can prevent its first census or display
                 // from appearing, without producing a capture-start error. Keep the pick in that case too.
-                pendingPermissionPick = (source, why)
+                pendingPermissionPick = (source, why, device)
                 watchPermission()
             }
             if let pick, pick != active || stageHold?.blocksStaging == true {
@@ -4788,7 +4800,7 @@ package final class StreamCoordinator {
                 // display), and `select` would drop the pick; the rule queues it behind that one.
                 Task { @MainActor in
                     if let pickFrom {
-                        guard self.connections[pickFrom] != nil else { return }
+                        guard self.canServePicturePick(pick, device: pickFrom) else { return }
                     } else {
                         guard self.catalog.clientCount > 0 else { return }
                     }
@@ -5315,7 +5327,7 @@ package final class StreamCoordinator {
         guard !shuttingDown else { return false }
         let streamed = active == .desktop
         // Deferral is not a failed display. Recovery will build the requested stop's filter.
-        if !streamed, let recovery = pictureRecovery, recovery.source == .desktop, !recovery.rateOnly { return false }
+        if !streamed, desktopStartDeferred { return false }
         catalog.chooseDesktopDisplay(DesktopDisplays.afterStep(stepped: next.uuid, previous: previous, streamed: streamed))
         if !streamed {
             // Its start and the one more try failed: the Desktop goes back to the stop it was on, rather
@@ -5329,6 +5341,10 @@ package final class StreamCoordinator {
         return true
     }
 
+    private var desktopStartDeferred: Bool {
+        pictureRecovery?.source == .desktop && pictureRecovery?.rateOnly == false
+    }
+
     /// A device asks for the Virtual Desktop itself (kind 47 with its name, DesktopDisplays.toVirtual): shown from any stop and
     /// any window, its display made if need be, and nothing done where it shows already. An ask that comes while the picture
     /// changes waits for that to end (`askWaits`) and is judged after: the Desktop starts a second time just after its first
@@ -5340,7 +5356,7 @@ package final class StreamCoordinator {
         // A fresh look at the displays, as before a step; what began meanwhile is waited for too.
         if !synthetic { await catalog.refreshWindows() }
         while changing(), connections[id] != nil, !shuttingDown, CFAbsoluteTimeGetCurrent() < end { try? await Task.sleep(for: .milliseconds(20)) }
-        guard connections[id] != nil, !shuttingDown, !lockReading.locked else { return }
+        guard let device = connections[id], !shuttingDown, !lockReading.locked else { return }
         guard !changing() else {
             print("Desktop: the \(VirtualDesktopWords.name) not shown, as \(who) asks: the picture is still changing.")
             return
@@ -5354,7 +5370,7 @@ package final class StreamCoordinator {
         case .desktop:
             print("Desktop: \(who) asks for the \(VirtualDesktopWords.name): this Mac has none now, so the Desktop is shown.")
             desktopAsker = id
-            await handlePick(.desktop, why: why)
+            await handlePick(.desktop, why: why, device: device)
             return
         case .goes:
             break
@@ -5366,7 +5382,7 @@ package final class StreamCoordinator {
         if active == .none {
             // Nothing streams: a start there, which waits for the device's own size and for the spacing.
             virtualStarters[id] = true
-            if !(await startOnVirtualDesktop(id)) { await handlePick(.desktop, why: why) }
+            if !(await startOnVirtualDesktop(id)) { await handlePick(.desktop, why: why, device: device) }
             return
         }
         let previous = catalog.desktopDisplayUUID, from = active, mine = picks
@@ -5382,8 +5398,8 @@ package final class StreamCoordinator {
         }
         catalog.chooseDesktopDisplay(DesktopDisplays.virtualDesktopChoice)
         defer { darken.stepped() }          // as after a step (nextDesktopDisplay)
-        await handlePick(.desktop, why: why)
-        guard !shuttingDown, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice else { return }
+        await handlePick(.desktop, why: why, device: device)
+        guard !shuttingDown, !desktopStartDeferred, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice else { return }
         if active != .desktop, !switching {
             // It did not stream: back to what showed, as after a step that does not.
             print("Desktop: the \(VirtualDesktopWords.name) did not stream; back to what showed.")
@@ -5434,12 +5450,12 @@ package final class StreamCoordinator {
         broadcastList()
         await readyToStartOnVirtualDesktop(id)
         // Something else began meanwhile (another device's ask, a window picked), or the device left.
-        guard connections[id] != nil, active == .none, !switching, !shuttingDown else { return true }
+        guard let device = connections[id], active == .none, !switching, !shuttingDown else { return true }
         // Darken this Mac's screen, as after a step (nextDesktopDisplay): the pointer's hide made again once this is done.
         defer { darken.stepped() }
         let why = SourceChange.Why.picked(device: who, fromNothing: true)
-        await handlePick(.desktop, why: why)
-        guard !shuttingDown, catalog.clientCount > 0, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice,
+        await handlePick(.desktop, why: why, device: device)
+        guard !shuttingDown, !desktopStartDeferred, catalog.clientCount > 0, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice,
               !lockReading.locked else { return true }
         if !catalog.virtualDesktopStop {
             // It could not be made (its line says why): the main display streams, and is the stop from here on.
@@ -5447,7 +5463,7 @@ package final class StreamCoordinator {
         } else if active == .none, !switching {
             print("Desktop: the \(VirtualDesktopWords.name) did not stream; starting on the main display.")
             catalog.chooseDesktopDisplay(nil)
-            await handlePick(.desktop, why: why)
+            await handlePick(.desktop, why: why, device: device)
         } else if active == .desktop {
             arrived(onStop: DesktopDisplays.virtualDesktopChoice)
         }
@@ -5749,7 +5765,7 @@ package final class StreamCoordinator {
                 if let pending = self.pendingPermissionPick, recordingAccess.snapshot != .no {
                     self.pendingPermissionPick = nil
                     self.permissionWatch = nil
-                    await self.handlePick(pending.source, why: pending.why)
+                    await self.handlePick(pending.source, why: pending.why, device: pending.device)
                     return
                 }
                 if self.pendingPermissionPick == nil, let source = self.pendingPermissionRate,
@@ -5824,8 +5840,9 @@ package final class StreamCoordinator {
         // to the console). Rebuild its filter; a different pick or last disconnect already
         // has its own continuation in select's tail.
         if !shuttingDown, lockAllowed.display, catalog.clientCount > 0,
-           pickArrivedWhileSwitching == nil, pendingPermissionPick == nil, !deselectWhenSettled {
-            retryPictureWhenReady(source)
+           pickArrivedWhileSwitching == nil, pendingPermissionPick == nil, !deselectWhenSettled,
+           canServePicturePick(source, device: selecting?.device) {
+            retryPictureWhenReady(source, device: selecting?.device, why: selecting?.why)
         }
         if case .window = source, stage.isStaged { await stage.releaseHome() }
         active = .none
@@ -5833,30 +5850,42 @@ package final class StreamCoordinator {
         return true
     }
 
+    private func dropPicturePick(from device: NWConnection) {
+        if pendingPermissionPick?.device === device { pendingPermissionPick = nil }
+        if pictureRecovery?.pick?.device === device {
+            cancelPictureRecovery()
+            CaptureLeftoverOwner.shared.pictureDemand(false)
+        }
+        if selecting?.device === device { capture.cancelPendingStart() }
+    }
+
     private func cancelPictureRecovery() {
         pictureRecovery?.task.cancel()
         pictureRecovery = nil
     }
 
-    private func retryPictureWhenReady(_ source: StreamSource, rateOnly: Bool = false) {
+    private func retryPictureWhenReady(_ source: StreamSource, rateOnly: Bool = false,
+                                       device: NWConnection? = nil, why: SourceChange.Why? = nil) {
         cancelPictureRecovery()
         let revision = selectionRevision
-        if !rateOnly { CaptureLeftoverOwner.shared.pictureDemand(true) }
+        let pick = device == nil ? nil : (why, #function, device)
         print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
-        pictureRecovery = (source, rateOnly, nil, Task { @MainActor [weak self] in
+        pictureRecovery = (source, rateOnly, pick, Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.shuttingDown, self.catalog.clientCount > 0,
                       self.selectionRevision == revision, !rateOnly || self.active == source else { break }
-                if !rateOnly, !self.switching, self.active == .none, !self.askedCaptureReopen,
-                   CaptureLeftoverOwner.shared.pictureStalled() {
-                    self.askedCaptureReopen = true
-                    Reopener.captureStalled(real: self.isSillApp) { CaptureLeftoverOwner.shared.pictureStalled() }
+                let pick = self.pictureRecovery?.pick
+                guard self.canServePicturePick(source, device: pick?.device) else { break }
+                let watching = self.server.pictureWanted(by: pick?.device)
+                if !rateOnly { CaptureLeftoverOwner.shared.pictureDemand(watching) }
+                if watching, !rateOnly, !self.saidCaptureStalled, CaptureLeftoverOwner.shared.pictureStalled() {
+                    self.saidCaptureStalled = true
+                    print("Capture: macOS has not answered a picture start for five minutes; Sill will keep trying while a device wants the picture.")
                 }
-                if !self.switching, CaptureLeftoverOwner.shared.canStartPicture() {
-                    let pick = self.pictureRecovery?.pick
+                if watching, !self.switching, CaptureLeftoverOwner.shared.canStartPicture() {
                     self.pictureRecovery = nil
                     print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
-                    if let pick, pick.device.map({ self.connections[$0] != nil }) ?? true {
+                    if let pick {
                         await self.handlePick(source, why: pick.why, caller: pick.caller, device: pick.device)
                     } else {
                         await self.select(source, why: .captureBack, rateOnly: rateOnly)
@@ -5976,6 +6005,7 @@ package final class StreamCoordinator {
         // TEST ONLY (SILL_TEST_CAPTURE_STOP, a --synthetic host): the test pattern's start fails, never answers, or it
         // stops by itself later, with ScreenCaptureKit's code, as macOS's capture can (CaptureRestart.Script).
         if picture == .display, filter == nil { try await scriptedTestStart() }
+        guard canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
@@ -5990,7 +6020,8 @@ package final class StreamCoordinator {
                                     scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), hdr: hdr,
                                     of: captureOf(source, staged: sourceRect != nil && asItIs == nil), again: restartOf == source)
             guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
-                  reading == lockReading, offConsole == lockGate.offConsoleView else {
+                  reading == lockReading, offConsole == lockGate.offConsoleView,
+                  canServePicturePick(source, device: selecting?.device) else {
                 capture.cancelPendingStart()
                 throw CancellationError()
             }
@@ -6003,6 +6034,7 @@ package final class StreamCoordinator {
             syntheticCapture.start(width: width, height: height, fps: fps, displayHz: displayHz, sills: refresh.sills, hdr: hdr)
         }
         CaptureLeftoverOwner.shared.pictureDemand(false)
+        saidCaptureStalled = false
         encoder = enc
         hdrRuns = hdr
         hdrPace = hdr.isOn ? HDRPolicy.Pace(rate: fps) : nil
@@ -6187,6 +6219,7 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        if let connection = connections[id] { dropPicturePick(from: connection) }
         // Its transfer stops, its partial files deleted (docs/files-plan.md §11).
         files.stop(connection: id, .notPaired, tellPeer: true)
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.

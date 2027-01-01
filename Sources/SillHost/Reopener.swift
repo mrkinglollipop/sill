@@ -8,8 +8,6 @@ import os
 /// And after a crash (CrashReopen), with a rule and a record of its own, and the same count.
 package enum Reopener {
     private static let folder = OSAllocatedUnfairLock<URL?>(initialState: nil)
-    private static let opening = OSAllocatedUnfairLock(initialState: false)
-    private static let captureQueue = DispatchQueue(label: "sill.capture.reopen")
     private static let update = OSAllocatedUnfairLock<(@Sendable () -> Bool)?>(initialState: nil)
 
     /// Sill.app's: whether an update put this Sill in place and still watches it (AppUpdater's note). Set before the start.
@@ -37,44 +35,11 @@ package enum Reopener {
                                    go: { still in opens.map { go($0, dry: !real, still: still) } ?? .notApp })
     }
 
-    /// A responsive app can still have every capture start stuck. Share the watchdog's
-    /// on-disk budget, cleanup and successor launch, but never let a test host reopen here.
-    static func captureStalled(real: Bool, still: @escaping @Sendable () -> Bool) {
-        guard real, let command = DarkenPolicy.reopenCommand(bundlePath: Bundle.main.bundleURL.path) else { return }
-        captureQueue.async {
-            guard still() else { return }
-            let facts = ReopenPolicy.Facts(stuck: 300, limit: 300,
-                                           on: UserDefaults.standard.object(forKey: ReopenPolicy.key) == nil
-                                               || UserDefaults.standard.bool(forKey: ReopenPolicy.key),
-                                           opens: true, asks: MainWork.question.now,
-                                           updating: update.withLock { $0 }?() ?? false,
-                                           past: records().map(\.at), wall: Date().timeIntervalSince1970)
-            switch ReopenPolicy.judge(facts) {
-            case .reopen(let n):
-                print("Capture: macOS has not answered picture starts for five minutes with a device waiting; reopening Sill (\(n)).")
-                if let line = ReopenPolicy.stayLine(go(command, dry: false, why: .capture, still: still)) { print(line) }
-            case .stay(let why):
-                if let line = ReopenPolicy.stayLine(why) { print(line) }
-            case .hold(let why):
-                print(ReopenPolicy.holdLine(why))
-            case .wait:
-                break
-            }
-        }
-    }
-
     /// Ends this Sill once the next one is on its way; back only when it did not. `still`: the main thread is still stuck.
-    private static func go(_ command: [String], dry: Bool, why: ReopenPolicy.Record.Why = .stuck, still: () -> Bool) -> ReopenPolicy.Stay {
-        guard opening.withLock({ flag in
-            guard !flag else { return false }
-            flag = true
-            return true
-        }) else { return .recovered }
-        defer { opening.withLock { $0 = false } }
+    private static func go(_ command: [String], dry: Bool, still: () -> Bool) -> ReopenPolicy.Stay {
         within(2) { fflush(stdout); HostLog.shared.flush() }
         guard still() else { return .recovered }
-        guard ReopenPolicy.counted(records().map(\.at), now: Date().timeIntervalSince1970) < ReopenPolicy.most else { return .bound }
-        guard remember(why) else { return .unremembered }
+        guard remember(.stuck) else { return .unremembered }
         within(3) { LeftBehind.putRight(dry: dry) }
         CrashCatch.hold()       // the next Sill is this one's to open: a crash from here on opens none
         defer { CrashCatch.hold(false) }        // this one stays after all
@@ -125,10 +90,7 @@ package enum Reopener {
         let past = records(), now = Date().timeIntervalSince1970
         if let r = crash.withLock({ $0 }) { return (CrashReopenPolicy.openedLine(r.signal, time: CrashReopen.time(r.crashed)), r.owed) }
         guard let r = ReopenPolicy.launched(past, now: now) else { return (nil, nil) }
-        let count = ReopenPolicy.counted(past.map(\.at), now: now)
-        let line = r.why == .capture ? "Capture: Sill reopened after unanswered picture starts." :
-            r.why == .stuck ? ReopenPolicy.openedLine(count) : nil
-        return (line, r.owed)
+        return (r.why == .stuck ? ReopenPolicy.openedLine(ReopenPolicy.counted(past.map(\.at), now: now)) : nil, r.owed)
     }
 
     // MARK: After a crash

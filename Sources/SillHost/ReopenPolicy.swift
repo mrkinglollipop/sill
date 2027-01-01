@@ -130,7 +130,7 @@ enum ReopenPolicy {
     /// One reopening, a line of the file: when, which rule's, and whether Lock this Mac when the last device leaves was
     /// owed a lock (PrivacyPolicy.State.owed: a device was connected; whether one away from home), for the next Sill.
     struct Record: Equatable, Sendable {
-        enum Why: String, Sendable { case stuck, dark, crash, capture }
+        enum Why: String, Sendable { case stuck, dark, crash }
         var at: Double
         var why: Why
         var owed: Bool?
