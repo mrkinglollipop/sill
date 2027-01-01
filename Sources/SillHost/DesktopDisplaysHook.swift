@@ -15,6 +15,42 @@ import StreamProtocol
 enum DesktopDisplaysHook {
     static let variable = "SILL_TEST_DISPLAYS"
 
+    /// TEST ONLY: `SILL_TEST_DISPLAY_GONE='DELL U2723QE@stream:0.5'` (or `NAME@SECONDS`) on a --synthetic host with
+    /// `SILL_TEST_DISPLAYS`: that stop goes once the Desktop starts streaming on it (the half second after), or that
+    /// many seconds after the host's start, as a display unplugged: the list goes out again and the Desktop moves to
+    /// the stop it keeps (DesktopDisplays.afterStep / resolve). Used by the Edge tab's switch test (a stop can
+    /// disappear while a device is switching to another display).
+    static let goneVariable = "SILL_TEST_DISPLAY_GONE"
+
+    struct Gone: Equatable {
+        var stop: String
+        /// Seconds after the host's start; nil: after the Desktop starts streaming on that stop, plus `delay`.
+        var after: Double?
+        var delay: Double
+    }
+
+    static func gone(testHost: Bool, environment: [String: String]) -> (gone: Gone?, line: String?) {
+        guard let raw = environment[goneVariable], !raw.isEmpty else { return (nil, nil) }
+        guard testHost else { return (nil, "\(goneVariable) ignored: only a --synthetic test host takes it.") }
+        let parts = raw.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, !parts[0].isEmpty else {
+            return (nil, "\(goneVariable) ignored: it takes NAME@SECONDS or NAME@stream[:SECONDS].")
+        }
+        if parts[1] == "stream" {
+            return (Gone(stop: parts[0], after: nil, delay: 0.3),
+                    "Test displays: \(parts[0]) goes 0.3 s after the Desktop streams on it (\(goneVariable)).")
+        }
+        if parts[1].hasPrefix("stream:"), let delay = Double(parts[1].dropFirst(7)), delay >= 0, delay <= 120 {
+            return (Gone(stop: parts[0], after: nil, delay: delay),
+                    "Test displays: \(parts[0]) goes \(delay) s after the Desktop streams on it (\(goneVariable)).")
+        }
+        if let seconds = Double(parts[1]), seconds >= 0, seconds <= 600 {
+            return (Gone(stop: parts[0], after: seconds, delay: 0),
+                    "Test displays: \(parts[0]) goes \(seconds) s after the host's start (\(goneVariable)).")
+        }
+        return (nil, "\(goneVariable) ignored: it takes NAME@SECONDS or NAME@stream[:SECONDS].")
+    }
+
     /// A test stop: the display DesktopDisplays judges, and its pixel scale (the test pattern's size).
     struct Stop: Equatable {
         var display: DesktopDisplays.Display

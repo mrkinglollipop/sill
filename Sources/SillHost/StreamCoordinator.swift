@@ -551,6 +551,8 @@ package final class StreamCoordinator {
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE): the test stop that goes while the host runs, and when.
+    private var testDisplayGone: DesktopDisplaysHook.Gone? = nil
     /// The client's last stream panel size and text scale. One stream, so with several clients
     /// the last one to report wins. Only ever one a host takes (ViewportBounds); a refused one
     /// leaves it as it was.
@@ -988,6 +990,9 @@ package final class StreamCoordinator {
         let desktopFail = Self.desktopFailHook(synthetic: synthetic, environment: env)
         let displaysHook = DesktopDisplaysHook.read(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
                                                     environment: env)
+        let goneHook = DesktopDisplaysHook.gone(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
+                                                environment: env)
+        testDisplayGone = goneHook.gone
         // TEST ONLY: a test host's Sill Camera (CameraTestHook), with its switch on.
         let cameraHook = CameraTestHook.read(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
                                              environment: env)
@@ -1062,7 +1067,7 @@ package final class StreamCoordinator {
         testTitleLights = titleBarHook.lights
         let focusHook = TextFocusTestApp.read(synthetic: synthetic, picture: Self.testPatternRect, environment: env)
         testHookLines = [path.line, software.line, inputLog.line, userActive.line, keyframeIgnore.line, desktopFail.line,
-                         noScreen.line, firewallTest.line, displayAsleep.line, displaysHook.line, testHeadless.line,
+                         noScreen.line, firewallTest.line, displayAsleep.line, displaysHook.line, goneHook.line, testHeadless.line,
                          guardHook.line, cameraHook.line, penClock.line, micHook.line, cable.line].compactMap { $0 } + vdHook.lines + [vdSteps.line, encoderHook.line, appsHook.line].compactMap { $0 } + fileHooks.lines
             + [padHook.line, touchHook.line, titleBarHook.line, focusHook.line].compactMap { $0 }
         status = HostStatus()
@@ -2063,6 +2068,7 @@ package final class StreamCoordinator {
         watchLid()                                              // the lid: its lock, Sill's display as main, the release
         watchWakes()                                            // a wake: the displays may still be changing
         watchTestHeadless()                                     // TEST ONLY: SILL_TEST_HEADLESS's changes, as macOS's
+        watchTestDisplayGone()                                  // TEST ONLY: SILL_TEST_DISPLAY_GONE's stop going
         lookAtDisplays()                                        // what the displays are now, before any change
         refreshVirtualDesktop()                                 // the Virtual Desktop's stop, and whether it can be made
         if !synthetic, promptForPermissions { InputInjector.ensureAccessibility() }   // prompts once; input is dropped silently without it
@@ -5037,6 +5043,7 @@ package final class StreamCoordinator {
             return false
         }
         arrived(onStop: next.uuid)
+        testDisplayWentIfWatched(next.id)
         return true
     }
 
@@ -6760,6 +6767,48 @@ package final class StreamCoordinator {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
+    }
+
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE): a test host's stop goes at the named time, or after the Desktop starts
+    /// streaming on it, as a display unplugged: the list goes out again and the Desktop follows (followDesktopDisplay).
+    private func watchTestDisplayGone() {
+        guard let gone = testDisplayGone, let after = gone.after, let stops = catalog.testDisplays,
+              let target = stops.first(where: { $0.name == gone.stop })
+                ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }) else { return }
+        let id = target.id
+        let name = Self.displayName(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(after))
+            await self?.testDisplayGo(id: id, name: name)
+        }
+    }
+
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE's NAME@stream[:S]): the Desktop has just started on `id`; wait its `delay`
+    /// and then remove that stop, as a display unplugged, looking at the Desktop again once a step under way settles.
+    private func testDisplayWentIfWatched(_ id: UInt32) {
+        guard let gone = testDisplayGone, gone.after == nil, let stops = catalog.testDisplays,
+              let target = stops.first(where: { $0.name == gone.stop })
+                ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }),
+              target.id == id else { return }
+        testDisplayGone = nil
+        let name = Self.displayName(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(gone.delay))
+            await self?.testDisplayGo(id: id, name: name)
+        }
+    }
+
+    private func testDisplayGo(id: UInt32, name: String) async {
+        guard !shuttingDown, var now = catalog.testDisplays, let at = now.firstIndex(where: { $0.id == id }) else { return }
+        now.remove(at: at)
+        print("Test displays: \(name) gone (\(DesktopDisplaysHook.goneVariable)); \(now.count) left.")
+        testDisplayScales[id] = nil
+        catalog.testDisplays = now
+        // A step or a pick under way holds the Desktop's follower back; once it settles the Desktop must leave the
+        // display that went, as a real unplug would.
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !shuttingDown else { return }
+        await followDesktopDisplay()
     }
 
     /// Every catalog poll (2 s) while a device is connected.

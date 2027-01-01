@@ -84,6 +84,11 @@ final class RevealEdgePan: UIPanGestureRecognizer {
     /// `reveal:` lines on Xcode's console.
     var trace: ((String) -> Void)?
 
+    /// The places on the window that belong to full screen's Edge tab, its menu or its Screens panel
+    /// (EdgeTabClaims, in the window's space): a touch landing inside one is theirs from its first moment, so the
+    /// swipe in fails at the landing and never holds it. Nil when the tab is not on screen.
+    var claimed: ((CGPoint) -> Bool)?
+
     /// When it last let a touch go at that touch's lift (the lift's time; EdgeRecognizers.releasedAtLift).
     private(set) var liftReleaseTime: TimeInterval = -1
     /// The last stroke it held and then let go: where it landed (the window's space) and when
@@ -134,6 +139,13 @@ final class RevealEdgePan: UIPanGestureRecognizer {
         let down = (event.allTouches ?? touches).filter { $0.phase != .ended && $0.phase != .cancelled }
         guard let touch = touches.first else { return }
         let p = touch.location(in: view)
+        if let claimed, claimed(p) {
+            // The Edge tab's (or its menu's or panel's): its own gesture gets it at once, and the left-edge swipe
+            // still works beside it (the tab's 44 pt never holds a touch that isn't the swipe in's).
+            say(String(format: "not a swipe in: the Edge tab's (a finger landed on it at %.1f, %.1f)", p.x, p.y))
+            state = .failed
+            return
+        }
         let band = band(touch.view)
         let verdict = rule.began(x: Double(p.x), y: Double(p.y), t: touch.timestamp, band: band,
                                  alone: touches.count == 1 && down.count == 1)

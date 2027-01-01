@@ -146,7 +146,8 @@ struct ContentView: View {
 ///   57,charging|none|unknown` the mock Mac's battery (64% without it), `-SillCornerName 1` holds the style's name as a
 ///   swipe shows it. `-SillPictureFill 1` draws the mock's picture (black otherwise) blue with a white rim, so a
 ///   photo shows where a picture of `-SillVideoSize`'s shape goes; `-SillPictureFill desktop` draws a desktop there at
-///   its own size (HarnessDesktop: a menu bar, a window, a Dock), so a photo shows how large a Mac's things are.
+///   its own size (HarnessDesktop: a menu bar, a window, a Dock), so a photo shows how large a Mac's things are;
+///   `-SillMockTone dark` draws that desktop in dark tones, for photos of the Edge tab over light and dark.
 /// * `-SillDrawer 1` — start with the app drawer open. This, `-SillScaleOpen 1` and `-SillSettings 1`
 ///   also work in a live session (the normal app with `-SillConnect`, and `-SillLive 1`), where each
 ///   opens 1.5 s after the stream screen shows, once the Desktop has started (StreamScreen);
