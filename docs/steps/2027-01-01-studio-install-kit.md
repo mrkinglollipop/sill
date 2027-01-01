@@ -87,6 +87,36 @@ uploaded to Apple.
   2027-01-01: official Sill not running, no login-item entry; only Sill Studio
   ran. If the check fails, install stops and reports; official Sill is never
   changed.
+- **Healthy-Sill protection against false rollbacks (2027-01-01 follow-up):**
+  probation now rolls back on a no-picture failure only for a connection that
+  stayed up and actually asked for a picture (`Source: … asked for it` /
+  `picked it`), cancels it on `Client left: <endpoint>`, and exempts a
+  locked/asleep connection (`Locked:`/`Unlocked:`, `Woke the display for`,
+  `display read asleep`, `Could not wake the display`, `screens are asleep`).
+  Screen Recording rolls back only on a confirmed no — the
+  `screen-recording-asks` line `Capture: macOS now answers the Screen Recording
+  check no while …` (current branch `e75347fa`; wording pending final branch) —
+  or a TCC drop; the momentary line and bare `Status: Screen Recording Is Off`
+  are ignored. `official_sill_preflight` now uses `pgrep` instead of a full
+  `ps` scan after a `ps` timeout under load.
+  Stand-in before/after (evidence `cases-before.log`,
+  `case-before-locked.log`, `cases-after.log`; no full build): before the fix,
+  leaves, list-only, locked, screen-off and transient-no cases all rolled back
+  healthy apps (transient-no failed permission check with old app restored;
+  one `ps` timeout hit the preflight and was rerun). After the fix:
+  - device connects and leaves at 1.5 s within 2 s grace: probation **passed**,
+    installed 9020 kept;
+  - stays on the list without a picture request: **passed**, 9021 kept;
+  - Mac locked line and locked source: **passed**, 9022 kept;
+  - display asleep/woke-at-connect line: **passed**, 9023 kept;
+  - momentary Screen Recording no plus transient Status line: **passed**
+    permission check and probation, 9024 kept;
+  - confirmed Screen Recording no: still rolled back to 9024 (unreachable
+    1,788 ms), as intended.
+  Gap reported: while the display stays asleep, `DisplayActivity` prints its
+  asleep line at most once a minute, so a second connection in that minute can
+  be missed; the needed single line is
+  `Picture asked: <device> asked for <source> while the display reads asleep.`
 - **Stand-in tests for the added safeguards** (same stand-in bundle/state,
   short probation durations for the tests; test folder and processes were
   removed before 3 AM):

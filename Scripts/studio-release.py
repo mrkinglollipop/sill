@@ -999,8 +999,10 @@ def read_tcc_permissions(bundle_id: str) -> Dict[str, Optional[bool]]:
 
 
 def permission_missing_from_text(text: str) -> Dict[str, bool]:
+    """Only a confirmed refusal of Screen Recording counts. A momentary refusal from the
+    screen-recording-asks branch, and a transient Status line, do not."""
     missing: Dict[str, bool] = {}
-    if "Status: Screen Recording Is Off" in text or "Screen Recording: Not Allowed" in text:
+    if "Capture: macOS now answers the Screen Recording check no" in text:
         missing["screenRecording"] = True
     if "Accessibility is still off" in text or "Accessibility: Not Allowed" in text:
         missing["accessibility"] = True
@@ -1167,6 +1169,43 @@ def probation_rollback(req: Dict[str, Any], trigger: str, detail: Dict[str, Any]
         guard_resume(pause, created)
 
 
+def _connection_endpoint(line: str) -> Optional[str]:
+    if "Client connected:" in line:
+        return line.split("Client connected:", 1)[1].strip()
+    if "Remote client connected:" in line:
+        tail = line.split("Remote client connected:", 1)[1].strip()
+        match = re.search(r"\(([^()]*)\)\s*$", tail)
+        return match.group(1) if match else None
+    return None
+
+
+def _left_endpoint(line: str) -> Optional[str]:
+    if "Client left:" in line:
+        return line.split("Client left:", 1)[1].strip()
+    return None
+
+
+def _is_picture_request(line: str) -> bool:
+    return "Source:" in line and (" asked for it" in line or " picked it" in line)
+
+
+def _marks_locked(line: str) -> bool:
+    if "Locked:" in line and ("screen is locked" in line or "another user" in line
+                              or "login window" in line or "macOS did not say" in line):
+        return True
+    return "the Mac is locked" in line or "placeholder (this Mac is locked" in line
+
+
+def _marks_unlocked(line: str) -> bool:
+    return "Unlocked:" in line and "screen is unlocked" in line
+
+
+def _marks_display_unavailable(line: str) -> bool:
+    return any(text in line for text in ("Woke the display for", "display read asleep",
+                                         "Could not wake the display", "screens are asleep",
+                                         "display reads asleep", "while the display reads asleep"))
+
+
 def job_probation(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]:
     app = Path(req["app"])
     log_path = Path(req["log_file"])
@@ -1189,7 +1228,8 @@ def job_probation(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]
     restarts = 0
     connections = 0
     pictures = 0
-    pending_since: Optional[float] = None
+    active: Dict[str, Dict[str, Any]] = {}
+    locked = False
     partial = ""
     trigger: Optional[str] = None
     trigger_detail: Dict[str, Any] = {}
@@ -1230,32 +1270,61 @@ def job_probation(req: Dict[str, Any], status: Dict[str, Any]) -> Dict[str, Any]
                     if restarts >= restart_limit and trigger is None:
                         trigger = "restarts"
                         trigger_detail = {"restarts": restarts, "limit": restart_limit}
-                if "Client connected:" in line:
+                if _marks_locked(line):
+                    locked = True
+                    for cstate in active.values():
+                        cstate["exempt"] = True
+                if _marks_unlocked(line):
+                    locked = False
+                if _marks_display_unavailable(line):
+                    for cstate in active.values():
+                        cstate["exempt"] = True
+                endpoint = _connection_endpoint(line)
+                if endpoint:
                     connections += 1
-                    pending_since = time.monotonic()
-                    write_job_log(req, "probation: device connected (#%d); waiting for a picture frame" % connections)
-                if re.search(r"\[1s\].*\bnet\.sent\s+([1-9][0-9]*)", line):
+                    active[endpoint] = {"pending": None, "exempt": locked, "request": ""}
+                    write_job_log(req, "probation: device connected (#%d); waiting for a picture request" % connections)
+                leaving = _left_endpoint(line)
+                if leaving and leaving in active:
+                    cstate = active.pop(leaving)
+                    if cstate.get("pending") is not None:
+                        write_job_log(req, "probation: device left before a picture; no rollback for it")
+                if _is_picture_request(line) and active:
+                    endpoint = list(active.keys())[-1]
+                    cstate = active[endpoint]
+                    if locked or "the Mac is locked" in line:
+                        cstate["exempt"] = True
+                        locked = True
+                    cstate["pending"] = time.monotonic()
+                    cstate["request"] = line.strip()[-220:]
+                    write_job_log(req, "probation: device asked for a picture; waiting up to %.0fs for net.sent" % grace)
+                if re.search(r"\[1s\].*?\bnet\.sent\s+([1-9][0-9]*)", line):
                     pictures += 1
-                    if pending_since is not None:
-                        write_job_log(req, "probation: picture frame sent (%d counted)" % pictures)
-                    pending_since = None
-                if old_required["screenRecording"] and ("Status: Screen Recording Is Off" in line or "Screen Recording: Not Allowed" in line) and trigger is None:
+                    for cstate in active.values():
+                        cstate["pending"] = None
+                    write_job_log(req, "probation: picture frame sent (%d counted)" % pictures)
+                if old_required["screenRecording"] and "Capture: macOS now answers the Screen Recording check no" in line and trigger is None:
                     trigger = "permission"
-                    trigger_detail = {"reason": "new app reports Screen Recording off during probation"}
+                    trigger_detail = {"reason": "confirmed Screen Recording no during probation"}
                 if old_required["accessibility"] and ("Accessibility is still off" in line or "Accessibility: Not Allowed" in line) and trigger is None:
                     trigger = "permission"
                     trigger_detail = {"reason": "new app reports Accessibility off during probation"}
         now = time.monotonic()
-        if pending_since is not None and now - pending_since >= grace and trigger is None:
-            trigger = "no-picture"
-            trigger_detail = {"connections": connections, "pictures": pictures, "grace_seconds": grace}
+        for endpoint, cstate in active.items():
+            if cstate.get("pending") is not None and not cstate.get("exempt") and now - cstate["pending"] >= grace:
+                trigger = "no-picture"
+                trigger_detail = {"connected": sum(1 for c in active.values() if c.get("pending") is not None),
+                                  "pictures": pictures, "grace_seconds": grace,
+                                  "request": cstate.get("request", "")}
+                break
         if trigger is not None:
             break
         if now - last_status >= 5.0:
+            pending = any(c.get("pending") is not None and not c.get("exempt") for c in active.values())
             update_status(status_path, state="running", step="probation",
                           seconds_left=max(0, int(deadline - now)), restarts=restarts,
                           connections=connections, pictures=pictures,
-                          pending_picture=pending_since is not None)
+                          pending_picture=pending)
             last_status = now
         time.sleep(0.5)
     if trigger is None:
@@ -2043,23 +2112,29 @@ def official_sill_preflight() -> Dict[str, Any]:
         str(installed_app().resolve() / "Contents/MacOS/Sill"),
         str(DEFAULT_APP.resolve() / "Contents/MacOS/Sill"),
     }
-    running_official: List[int] = []
+    running_official = running_pids(official_exe)
     other_hosts: List[str] = []
-    p = subprocess.run(["/bin/ps", "-ww", "-axo", "pid=,args="], text=True, capture_output=True, timeout=10)
-    for line in (p.stdout or "").splitlines():
-        if "/Contents/MacOS/Sill" not in line:
+    try:
+        listed = subprocess.run(["/usr/bin/pgrep", "-f", "/Contents/MacOS/Sill"], text=True,
+                                capture_output=True, timeout=10).stdout
+    except Exception:
+        listed = ""
+    for pid_text in (listed or "").split():
+        if not pid_text.isdigit():
             continue
-        text = line.strip()
-        if any(exe in text for exe in studio_exes):
-            continue
-        if "/Library/Developer/" in text and "Sill.app/Contents/MacOS/Sill" not in text:
-            continue
-        other_hosts.append(text[:260])
-        if str(official_exe) in text:
+        command = ""
+        for _ in range(2):
             try:
-                running_official.append(int(text.split(None, 1)[0]))
-            except ValueError:
-                pass
+                command = subprocess.run(["/bin/ps", "-p", pid_text, "-ww", "-o", "args="], text=True,
+                                         capture_output=True, timeout=10).stdout.strip()
+                break
+            except Exception:
+                command = ""
+        if not command or any(exe in command for exe in studio_exes):
+            continue
+        if "/Library/Developer/" in command and "Sill.app/Contents/MacOS/Sill" not in command:
+            continue
+        other_hosts.append(command[:260])
     login_item: Dict[str, Any] = {"checked": False, "present": False, "error": None}
     try:
         q = subprocess.run(["/usr/bin/sudo", "-n", "/usr/bin/sfltool", "dumpbtm"], text=True,

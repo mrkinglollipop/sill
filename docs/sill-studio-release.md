@@ -159,24 +159,44 @@ going if the Sill picture or the SSH connection disappears:
    Access is on) `Remote access: listening`. Defaults: wait 20 s, then stay
    healthy for 2 s;
 4. check the new app's own permission report against what the old app had:
-   its log must not say `Status: Screen Recording Is Off` (or
-   `Accessibility is still off`), and the system TCC grants for
-   `kTCCServiceScreenCapture` and `kTCCServiceAccessibility` read read-only from
-   `/Library/Application Support/com.apple.TCC/TCC.db` must not be missing when
-   the old app had them. Nothing asks macOS for permission. If a permission the
-   old app had is missing, roll back;
+   Screen Recording counts only as a **confirmed** no — the
+   `screen-recording-asks` branch line
+   `Capture: macOS now answers the Screen Recording check no while …`.
+   A momentary `Capture: macOS answered the Screen Recording check no for a
+   moment while …` and a transient `Status: Screen Recording Is Off` alone do
+   not count. `Accessibility is still off` still counts for Accessibility. The
+   system TCC grants for `kTCCServiceScreenCapture` and
+   `kTCCServiceAccessibility` read read-only from
+   `/Library/Application Support/com.apple.TCC/TCC.db` must not drop from what
+   the old app had. Nothing asks macOS for permission. If a permission the old
+   app had is missing, roll back. (Wording matches `screen-recording-asks` at
+   commit `e75347fa`; update when that branch settles.)
 5. start a probation LaunchAgent for 30 minutes (`--probation-seconds 1800`);
    the old app stays ready in the install job folder. It scans only the new
    app's log from its startup:
-   - a `Client connected:` line followed within `--picture-grace` seconds
-     (default 20 s) by no `[1s]` stats line with a positive `net.sent` — the
-     host's count of picture frames actually sent — rolls back. A device that
-     simply never connects is not a failure;
+   - only a device that stays connected and asks for a picture without getting
+     one rolls back. `Client connected: <endpoint>` (or
+     `Remote client connected: … (<endpoint>)`) registers an endpoint; a
+     picture request is a `Source: …` line saying `asked for it` or
+     `picked it`. If no `[1s]` stats line with positive `net.sent` follows
+     within `--picture-grace` seconds (default 20 s), roll back. A matching
+     `Client left: <endpoint>` cancels it, and a device that never asks is not
+     a failure;
+   - a connection is exempt while `Locked:`/`Unlocked:` says the Mac is locked
+     (or the source line says `the Mac is locked`) and when the display was
+     asleep/off (`Woke the display for`, `display read asleep`,
+     `Could not wake the display`, `screens are asleep`). The remaining gap:
+     `DisplayActivity` writes its asleep line at most once a minute while the
+     display stays asleep, so a second connection inside that minute may have
+     no signal. The single line our version would need to add is, at a picture
+     request when the screen reads asleep,
+     `Picture asked: <device> asked for <source> while the display reads asleep.`
    - `--restart-limit` (default 3) further
      `Sill <version> (<build>) running from <installed path>` startup lines
      (four starts including the install, i.e. three crashes/restarts) roll back;
-   - a new `Status: Screen Recording Is Off` or `Accessibility is still off`
-     line rolls back if the old app had that permission;
+   - a new confirmed Screen Recording no (`Capture: macOS now answers the
+     Screen Recording check no …`) or `Accessibility is still off` line rolls
+     back if the old app had that permission;
    - it exits quietly after 30 minutes, or when a later install/rollback
      replaces the app;
    on rollback it pauses the guard, stops the new app, puts the old one back,
