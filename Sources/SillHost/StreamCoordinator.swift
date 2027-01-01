@@ -367,38 +367,26 @@ package final class StreamCoordinator {
     /// The screens of devices that just left (VirtualDesktopSize.ScreensLeft).
     private var screensLeft = VirtualDesktopSize.ScreensLeft()
     private var desktopAsker: ObjectIdentifier? {
-        didSet { if let desktopAsker { headlessDeviceAsked(desktopAsker) } }
+        didSet { if desktopAsker != oldValue, desktopAsker != nil { headlessDeviceAsked() } }
     }
     /// Sill's display's last confirmed refresh rate (a test host's said one): the Desktop's rate is held to it
     /// while the Desktop shows it (`streamRate`, VirtualDesktopSize.refreshHeld).
     private var headlessHz: Double?
-    /// The display for a Mac with no screen sized to the device in use by its lasting identity (HeadlessFit: owner,
-    /// viewports, follow), and the windows Sill moved to fit it (DesktopWindowLedger). The display is never removed to
-    /// resize it. Nil until that display is made.
+    /// Only one mode-changing operation; the desired mode is read from the active device's live viewport.
     private var headlessFit: HeadlessFit?
-    private var headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
-    private var headlessCheck: Task<Void, Never>?
-    /// A make of Sill's display for a Mac with no screen that failed tries again after growing pauses (2, 5, 15, 30 s),
-    /// then stops until the next connection; the picture stays on macOS's stand-in meanwhile, and only one make runs.
+    private var headlessFitTask: Task<Void, Never>?
+    private var headlessFitEpoch = 0
+    private var headlessInitialDevice: ObjectIdentifier?
+    private var headlessCause: VirtualDesktopSize.Cause = .device
+    private var headlessSettleUntil: Double = 0
+    private let testHeadlessListingFile: String?
+    /// Failed makes retry on the stand-in after 2, 5, 15, 30 s and then once a minute.
     private var headlessRetry = HeadlessMakeRetry()
     private var headlessRetryPauses: [Double] = HeadlessMakeRetry.pauses
     private var headlessRetrySlow: Double = HeadlessMakeRetry.slow
     private var headlessRetryTask: Task<Void, Never>?
     private var headlessMaking = false
-    /// A move of the Desktop's capture to Sill's resized display, waiting for ScreenCaptureKit to list its display ID
-    /// and size; the old capture keeps running until then. One at a time, superseded by a newer target.
-    private var headlessCaptureTarget: HeadlessCaptureTarget?
-    private var headlessCaptureTask: Task<Void, Never>?
-    /// A test host's said display has no ScreenCaptureKit listing: the size its synthetic test pattern was last started at.
-    private var headlessTestCaptureSize: VirtualDesktopSize.Size?
-    /// Each headless resize gets a token, so an older one finishing late never clears a newer one's state.
-    private var headlessResizeToken = 0
-    private var headlessReconciling = false
-    /// TEST ONLY (SILL_TEST_VD_STEPS=make-fails-N): how many said makes failed so far this connection.
     private var testHeadlessMakeFailures = 0
-    /// A device that asked for the Desktop before its lasting identity was known (its hello or stats still on the way):
-    /// when that identity comes, it takes the headless display as its asker.
-    private var headlessAsked: ObjectIdentifier?
     /// The rate Sill's headless display would not take (`raiseHeadlessRate`): not asked for again at every viewport, only
     /// once a device connects after the last one left, or of another display. Nil: none.
     private var headlessRefusedHz: Int?
@@ -1038,6 +1026,7 @@ package final class StreamCoordinator {
         let testHeadless = HeadlessDesktopPolicy.testHeadless(environment: env,
                                                               testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks))
         testHeadlessFile = testHeadless.path
+        testHeadlessListingFile = testHeadless.path == nil ? nil : env["SILL_TEST_HEADLESS_LISTING"]
         // TEST ONLY: SILL_TEST_HEADLESS_RETRY=0.2,0.3 (seconds, on a said headless display) for a check that need not wait 52 s.
         if testHeadless.path != nil, let raw = env["SILL_TEST_HEADLESS_RETRY"] {
             let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
@@ -1431,7 +1420,7 @@ package final class StreamCoordinator {
                 self.viewports[id] = nil
                 if self.newestViewport == id { self.newestViewport = nil }
                 if self.desktopAsker == id { self.desktopAsker = nil }
-                if self.headlessAsked == id { self.headlessAsked = nil }
+                if self.headlessInitialDevice == id { self.headlessInitialDevice = nil }
                 // The Virtual Desktop's matched device left: its size stays, until the device the make's rule names next
                 // asks for the Desktop on it (adoptVirtualDesktopDevice), or it is made again (plan §5).
                 if self.virtualDesktopNow?.device == id { self.virtualDesktopNow?.device = nil }
@@ -1441,7 +1430,6 @@ package final class StreamCoordinator {
                 self.routes[id] = nil
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
-                self.headlessDeviceLeft()
                 self.titleBarLetsGo(id)
                 self.touching[id] = nil
                 self.staleFingers.remove(id)
@@ -1533,7 +1521,7 @@ package final class StreamCoordinator {
                 // `select(.none)` has stopped the capture.
                 if count == 0 { self.viewport = nil; self.clientFPS = [:]; self.unwatched = []; self.fitScales = [:] }   // the next device starts from scratch
                 if count == 0 { self.viewports = [:]; self.newestViewport = nil; self.desktopAsker = nil; self.headlessRefusedHz = nil }
-                if count == 0 { self.gestureChords.forget() }                 // and did not open a view it could close
+                if count == 0 { self.gestureChords.forget(); self.headlessRetryReset() }  // no make retry until a device is here
                 // On the software encoder, the hardware is checked only while someone watches.
                 if count == 0 { self.stopRecheck() } else { self.devicesPresent(firstArrived: wasEmpty) }
                 // With nobody left, no window comes back at the unlock (LockPolicy.Restore).
@@ -2513,7 +2501,7 @@ package final class StreamCoordinator {
     /// #61; a monitor asleep counts: HeadlessDesktopPolicy.realDisplays), made only once the displays have settled and
     /// while the screens are awake: HeadlessDesktopPolicy.Watch says when, and this looks again then
     /// (`headlessDisplaySettled`), making it on that look alone. Returns at once while a real screen is there.
-    private func ensureHeadlessDisplayIfNeeded() async {
+    private func ensureHeadlessDisplayIfNeeded(waitForCatalog: Bool = true) async {
         lookAtDisplays()
         // The lid closed and the monitors asleep, not gone (macOS's display sleep): they count as real screens, and a
         // person's tap on a device wakes them (DisplayWake). 0.6.1 (1414) made Sill's display here; one line says
@@ -2539,12 +2527,16 @@ package final class StreamCoordinator {
             }
             return
         }
+        // A mode change owns this display until its readback ends. A temporary offline reading
+        // in that window isn't permission to remove the Mac's only display.
+        if desktopLife.role == .headless, virtualDesktopResizing, hasHeadlessDisplay { return }
         // The system removed it on its own (sleep and wake can, as VirtualStage's `onLost` knows): made again, not
         // kept as a display that is no longer there, with the Desktop on macOS's stand-in until Sill quits.
         if let d = headlessDisplay, CGDisplayIsOnline(d.displayID) == 0 {
             print("Headless display: the virtual Desktop display (id \(d.displayID)) is gone; making it again.")
             displays.remove(.desktop)
             desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
+            clearHeadlessFit()
             headlessHz = nil
             status.update { $0.sillDisplay = nil }
         }
@@ -2558,9 +2550,8 @@ package final class StreamCoordinator {
             }
             // The device's size (Noah, 2026-11-18): the device that asked for the Desktop, else the one whose viewport
             // came last, else #200's 1920×1080; at the rate of the fastest screen connected (VirtualDesktopSize.headlessRate).
-            // It is made with a backing that holds every iPad's and iPhone's size (and Most Space both ways), so it follows
-            // the device in use live, in place (HeadlessFit, followHeadlessDesktopSize), never removed to resize.
-            let matched = VirtualDesktopSize.matched(asker: desktopAsker, newest: newestViewport, sent: Set(viewports.keys))
+            // Its backing holds every iPad and iPhone size (Most Space both ways); it can follow without being removed.
+            let matched = desktopAsker ?? newestViewport
             let vp = matched.flatMap { viewports[$0] }
             let asked = vp.flatMap(deviceSize) ?? VirtualDesktopSize.fallback
             let backing = VirtualDesktopSize.backing(made: asked, follows: true)
@@ -2602,9 +2593,10 @@ package final class StreamCoordinator {
                 print(VirtualDesktopSize.createdLine(came: asked, asked: asked, hz: cameHz, id: nil, device: device))
                 if hdr { print("HDR: that display is said to be an HDR one (TEST ONLY).") }
                 status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale, hz: cameHz, device: device) }
-                resetHeadlessFit(made: asked, owner: matched.flatMap { deviceKey($0) }, at: CFAbsoluteTimeGetCurrent())
+                resetHeadlessFit(made: asked, for: matched)
                 headlessMaking = false
                 headlessRetryReset()
+                headlessPump()
                 lookAtDisplays(changed: true)
                 return
             }
@@ -2652,10 +2644,12 @@ package final class StreamCoordinator {
                 print(HDRPolicy.displayLine("Sill's display for this Mac, which has no screen,", id: d.displayID, reference: VirtualDisplay.isReference, room: VirtualStage.room(of: d.displayID)))
             }
             status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: came.widthPt, heightPt: came.heightPt, scale: came.scale, hz: cameHz, device: device) }
-            resetHeadlessFit(made: came, owner: matched.flatMap { deviceKey($0) }, at: CFAbsoluteTimeGetCurrent())
+            resetHeadlessFit(made: came, for: matched)
             headlessMaking = false
             headlessRetryReset()
+            headlessPump()
         }
+        guard waitForCatalog else { return }
         await raiseHeadlessRate()
         // Until the catalog's look has it (macOS's stand-in may still be listed beside it).
         guard let made = headlessDisplay?.displayID else { return }
@@ -2681,7 +2675,8 @@ package final class StreamCoordinator {
     /// viewport comes or the Mac's Frame Rate changes.
     private func headlessRaise(wanted: Int) -> Int? {
         guard VirtualDesktopSize.raisesHeadlessRate(headlessHz, wantedFPS: wanted, refused: headlessRefusedHz),
-              desktopLife.role == .headless, !lockReading.locked, !displayWatch.asleep, !releasingHeadless, headlessGateAllows() else { return nil }
+              desktopLife.role == .headless, !virtualDesktopChanging, !lockReading.locked, !displayWatch.asleep,
+              !releasingHeadless, headlessGateAllows() else { return nil }
         if testHeadlessFile != nil { return testVirtualDisplay == nil ? nil : wanted }     // TEST ONLY: the said display
         // At the size and scale it was asked for: one macOS keeps at another (a small one at 1x) is left as it is.
         guard let d = headlessDisplay, d.hasRequestedMode, d.displayID == CGMainDisplayID(), CGDisplayIsActive(d.displayID) != 0 else { return nil }
@@ -2693,8 +2688,8 @@ package final class StreamCoordinator {
     /// is never removed: it is given its own rate back and asked again once a device connects after the last one left.
     private func raiseHeadlessRate() async {
         guard let to = headlessRaise(wanted: effectiveFPS), let from = headlessHz.map({ Int($0.rounded()) }),
-              let said = status.snapshot.sillDisplay else { return }
-        let size = VirtualDesktopSize.Size(widthPt: said.widthPt, heightPt: said.heightPt, scale: said.scale)
+              let live = headlessReading(), live.size.scale == 2 else { return }
+        let size = live.size
         let display = headlessDisplay
         var machine = VirtualDesktopSize.RateInPlace(size: size, from: from, to: to, at: CFAbsoluteTimeGetCurrent())
         guard let outcome = await driveRate(&machine, on: display, selects: true) else { return }   // gone meanwhile: its own line said so
@@ -3163,6 +3158,16 @@ package final class StreamCoordinator {
             cursorShapes.used()
             let device = ObjectIdentifier(connection)
             guard let rect = currentSourceRect() else {
+                // The screenless Desktop can still be visible at its old stream size. Keep its
+                // keyboard usable while an absolute pointer position would land in the wrong place.
+                if active == .desktop, desktopLife.role == .headless, !switching, !placeholderStreams, !lockReading.locked {
+                    switch event {
+                    case .key, .text, .combination, .specialKey, .inputSource:
+                        deliver(event, in: .null, from: device)
+                        return
+                    default: break
+                    }
+                }
                 // Nothing streams (between sources, or the stream stopped: the window closed under a
                 // drag): input has nowhere to land. The up of a key or a button the Mac has down still
                 // goes (DroppedInput), a button's where the pointer is (`.null`), so no modifier this
@@ -3909,7 +3914,13 @@ package final class StreamCoordinator {
     /// The Desktop's rectangle: the stop its capture runs on (DesktopDisplays.landing), else the
     /// catalog's display (a test host's stop under SILL_TEST_DISPLAYS).
     private var desktopFrame: CGRect? {
-        DesktopDisplays.landing(streaming: desktopStreamDisplay, among: catalog.desktopCandidates)
+        // ScreenCaptureKit may still describe the old geometry (or briefly list the intermediate 1x mode).
+        // Do not place absolute input on any part of a picture we cannot locate safely.
+        if desktopLife.role == .headless, !synthetic, let id = desktopStreamDisplay {
+            guard CGDisplayIsOnline(id) != 0 else { return nil }
+            return HeadlessFit.inputRect(captured: desktopStreamPoints, live: CGDisplayBounds(id))
+        }
+        return DesktopDisplays.landing(streaming: desktopStreamDisplay, among: catalog.desktopCandidates)
             ?? (catalog.testDisplays != nil ? catalog.desktopStop?.frame : catalog.display?.frame)
     }
 
@@ -4033,6 +4044,9 @@ package final class StreamCoordinator {
     /// The desktop and nothing-streaming ignore viewports.
     private func applyViewportToActiveWindow(retryStage: Bool) async {
         defer { paceDevices() }
+        // The ordinary Desktop follower will pick up the rate with the new size. Do not
+        // tear the old capture down just for a viewport's rate while a mode change is underway.
+        if active == .desktop, desktopLife.role == .headless, headlessFitTask != nil { return }
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps || (active == .desktop && headlessRaise(wanted: effectiveFPS) != nil) {
@@ -4535,6 +4549,17 @@ package final class StreamCoordinator {
         // tab since the device's list) keeps it, and the stream follows to the tab that shows.
         if case .window(let id) = source, catalog.window(id: id) != nil { catalog.tabSwaps[id] = nil }
         screenRefused = nil
+        // A second device can ask for the Desktop while the screenless Desktop is already playing.
+        // That changes its size owner, not what is captured. The follower will restart if its display
+        // or size actually changes; until then give the requesting device the current picture.
+        if source == .desktop, active == .desktop, let encoder, captureRestart.wanted == nil,
+           desktopLife.role == .headless || headlessMaking || headlessRetryTask != nil,
+           displayWatch.real == 0, !placeholderStreams, !releasingHeadless, !lockReading.locked {
+            // It is still a user pick: don't restore a window that was waiting for the unlock.
+            _ = restore.select(.desktop, active: active, pick: true, reading: lockReading)
+            encoder.requestKeyframe()
+            return
+        }
         await select(source, bringForward: true, why: why, caller: caller)
     }
 
@@ -4628,7 +4653,7 @@ package final class StreamCoordinator {
             }
             // The Virtual Desktop: shown now or no longer (its grace starts), looked at once this switch is over; and HDR,
             // where a device came or went meanwhile.
-            Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR() }
+            Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR(); self.headlessPump() }
         }
 
         testPicture.stop(givesBack: false)      // a Connection Test's picture ends with the stream it measured
@@ -4951,6 +4976,9 @@ package final class StreamCoordinator {
                 if testHeadlessFile != nil {
                     await ensureHeadlessDisplayIfNeeded()
                     holdDesktopRate(onDisplay: nil)
+                    let listed = testHeadlessListed
+                    desktopStreamDisplay = listed == nil ? 0 : Self.testVirtualDesktopID
+                    desktopStreamPoints = listed.map { Self.points($0.size) }
                 }
                 // A 1512×949-point test pattern: the same size as a typical streamed window, so the
                 // encoder and the fallback see realistic load without Screen Recording.
@@ -5053,11 +5081,6 @@ package final class StreamCoordinator {
             }
         }
         broadcastList()
-        if source == .desktop, !shuttingDown {
-            if testHeadlessFile != nil { headlessTestCaptureSize = headlessReading()?.size }
-            // After this switch's defer has cleared `switching`: the fit and its reconciles run then.
-            Task { @MainActor in self.headlessPump() }
-        }
         // Mid-switch requests (a viewport, the last client leaving) are applied by the defer.
     }
 
@@ -5278,15 +5301,30 @@ package final class StreamCoordinator {
     /// at the displays first. Both are judged after that look, against what streams then, so a restart made meanwhile is
     /// never made again. Not the placeholder, which captures no display; not mid-switch, whose own end decides; not while
     /// Sill's display is being released, whose own restart moves the Desktop; a test host's test pattern only under
-    /// SILL_TEST_DISPLAYS, and never for a size. Not while the Virtual Desktop follows its device in place, whose end
+    /// SILL_TEST_DISPLAYS or the said headless display. Not while the Virtual Desktop follows its device in place, whose end
     /// restarts the Desktop once, at the size it ends at (`restartDesktopOnVirtualDesktop`).
     private func followDesktopDisplay(look: Bool = false) async {
-        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless, !virtualDesktopResizing,
-              synthetic ? catalog.testDisplays != nil : true else { return }
-        if look { await catalog.refreshWindows() }
-        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless,
-              let streams = desktopStreamDisplay else { return }
-        if streams != catalog.desktopDisplayID { await select(.desktop); return }
+        func canFollow() -> Bool {
+            active == .desktop && !switching && !shuttingDown && catalog.clientCount > 0
+                && !connections.isEmpty && !deselectWhenSettled && !placeholderStreams && !releasingHeadless && !virtualDesktopResizing
+        }
+        guard canFollow(), !synthetic || catalog.testDisplays != nil || testHeadlessFile != nil else { return }
+        if look, !synthetic { await catalog.refreshWindows() }
+        // A catalog answer can arrive after a pick, lock or departure; use only the source and
+        // display that are current now, not the ones that were current before the await.
+        guard canFollow(), let streams = desktopStreamDisplay else { return }
+        if desktopLife.role == .headless, displayWatch.real == 0, !lockReading.locked {
+            guard let live = headlessReading(), headlessModeListed(live.size) else { return }
+            // An intermediate mode from a superseded operation isn't the new device's picture.
+            if headlessFitTask != nil, let wanted = headlessTarget(for: headlessDevice),
+               headlessFit?.needs(wanted) == true, wanted.size != live.size { return }
+            let id = synthetic ? Self.testVirtualDesktopID : headlessDisplay?.displayID
+            guard streams != id || desktopStreamPoints != Self.points(live.size) else { return }
+            print("Desktop: Sill's display is \(live.size.widthPt)×\(live.size.heightPt) pt now; restarting at its size.")
+            await select(.desktop)
+            return
+        }
+        if streams != catalog.desktopDisplayID, !synthetic || catalog.testDisplays != nil { await select(.desktop); return }
         guard !synthetic, let was = desktopStreamPoints, let d = catalog.display, d.displayID == streams,
               CGSize(width: d.width, height: d.height) != was else { return }
         print("Desktop: the display is \(d.width)×\(d.height) pt now (was \(Int(was.width))×\(Int(was.height))); restarting at its size.")
@@ -6312,6 +6350,12 @@ package final class StreamCoordinator {
     /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
     private func catalogPolled() {
         menusPolled()
+        if desktopLife.role == .headless {
+            headlessPump()
+            // The catalog's display-change callback tracks IDs, not point size. A slow size reply
+            // is picked up by its ordinary poll, without a second ScreenCaptureKit polling loop.
+            Task { @MainActor in await self.followDesktopDisplay() }
+        }
         // Another keyboard layout since the last list: the caps of a device's own keyboard follow it (KeyLegends).
         if !lockReading.locked, injector.keyLegends() != sentLegends { broadcastList() }
         // A swipe on the Mac left the app in its full screen, or came back to it, with no window of the list changed: what the
@@ -6450,11 +6494,7 @@ package final class StreamCoordinator {
         displays.remove(.desktop)
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())     // a change of the Desktop's display, for the spacing
         headlessHz = nil
-        headlessFit = nil
-        headlessCheck?.cancel(); headlessCheck = nil
-        headlessRetryReset()
-        headlessCaptureReset()
-        headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
+        clearHeadlessFit()
         testVirtualDisplay = nil
         testDisplayHDR = nil
         status.update { $0.sillDisplay = nil }
@@ -7823,7 +7863,6 @@ package final class StreamCoordinator {
             if let card, !(firstOnly && $0.devices[i].name != nil && shown == nil) { $0.devices[i].name = card }
         }
         publishBudgetDevices()
-        headlessIdentityKnown(id)
     }
 
     /// "iPad14,1" from "iPad (iPad14,1)": the hardware identifier inside a model description, nil when it has none.
@@ -8010,9 +8049,14 @@ package final class StreamCoordinator {
         // On a Mac with no screen the display that is really there was made (or confirmed) by a particular device: its
         // screen and Desktop Size set the limit, even while another device (a phone) has taken over and its resize has
         // not landed yet.
-        if desktopLife.role == .headless, let fit = headlessFit,
-           let limit = fit.captureLimit(actual: headlessReading()?.size) {
-            return (deviceName(forKey: fit.confirmedKey ?? fit.owner), limit.screen, limit.factor, nil)
+        if desktopLife.role == .headless {
+            let live = headlessReading()?.size
+            if let id = headlessDevice, let wanted = headlessTarget(for: id), wanted.size == live, let screen = wanted.screen {
+                return (deviceName(id: id), screen, wanted.factor, id)
+            }
+            if let fitted = headlessFit?.fitted, let screen = fitted.screen {
+                return (status.snapshot.sillDisplay?.device ?? "a device", screen, fitted.factor, nil)
+            }
         }
         // The Virtual Desktop: the device whose size the desktop actually has, else the matched device.
         if desktopLife.role == .virtualDesktop, let size = virtualDesktopNow?.size {
@@ -8389,10 +8433,7 @@ package final class StreamCoordinator {
         }
         virtualDesktopNow = nil
         desktopFollow = nil
-        headlessFit = nil
-        headlessCheck?.cancel(); headlessCheck = nil
-        headlessRetryReset()
-        headlessCaptureReset()
+        clearHeadlessFit()
         testVirtualDisplay = nil
         testDisplayHDR = nil
         hdrStaysAsMade = false
@@ -8411,7 +8452,7 @@ package final class StreamCoordinator {
             catalog.keepsSills = true
             if let s = status.snapshot.sillDisplay {
                 let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
-                resetHeadlessFit(made: size, owner: virtualDesktopNow?.device.flatMap { deviceKey($0) }, at: CFAbsoluteTimeGetCurrent())
+                resetHeadlessFit(made: size, for: desktopAsker ?? virtualDesktopNow?.device)
             }
             desktopFollow = nil
             status.update { $0.sillDisplay?.virtualDesktop = false }
@@ -8419,11 +8460,7 @@ package final class StreamCoordinator {
         } else {
             catalog.sillsAsVirtualDesktop = true
             catalog.keepsSills = false
-            headlessFit = nil
-            headlessCheck?.cancel(); headlessCheck = nil
-            headlessRetryReset()
-            headlessCaptureReset()
-            headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
+            clearHeadlessFit()
             if let s = status.snapshot.sillDisplay {
                 let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
                 // The headless display was made at its own size alone (2a): its backing is its own pixels, so a size the
@@ -8854,131 +8891,80 @@ package final class StreamCoordinator {
         return choice != config.virtualDesktopSize || vd.missed
     }
 
-    // MARK: Sill's display for a Mac with no screen fits the device in use (HeadlessFit)
+    // MARK: The screenless Desktop's size
 
-    /// This connection's lasting identity: a paired key's fingerprint, else its model description from hello or stats
-    /// ("iPad (iPad16,6)"). Nil until one of them is known (an unpaired client before its hello or stats).
-    private func deviceKey(_ id: ObjectIdentifier) -> String? {
-        if let fp = routes[id]?.fingerprint { return "key:" + fp.base64EncodedString() }
-        if let model = status.snapshot.devices.first(where: { $0.id == id })?.model, !model.isEmpty { return "m:" + model }
-        return nil
+    private var headlessDevice: ObjectIdentifier? { desktopAsker ?? headlessInitialDevice }
+
+    private func headlessTarget(for id: ObjectIdentifier?) -> HeadlessFit.Target? {
+        guard let id, connections[id] != nil, let v = viewports[id], let size = deviceSize(v) else { return nil }
+        let key = (routes[id]?.fingerprint).map { "key:" + $0.base64EncodedString() }
+            ?? status.snapshot.devices.first(where: { $0.id == id })?.model
+            ?? String(describing: id)
+        return HeadlessFit.Target(device: key, size: size, screen: Self.screen(v), factor: DesktopDensity.read(v.desktopSpace).factor)
     }
 
-    /// The lasting identities connected now: the devices that can own Sill's display for a Mac with no screen.
-    private func connectedDeviceKeys() -> Set<String> {
-        Set(connections.keys.compactMap { deviceKey($0) })
-    }
-
-    /// The name of the device with lasting identity `key`, for the log.
-    private func deviceName(forKey key: String?) -> String {
-        guard let key else { return "a device" }
-        for id in connections.keys where deviceKey(id) == key {
-            if let n = status.snapshot.devices.first(where: { $0.id == id })?.name, !n.isEmpty { return n }
-        }
-        return "a device"
-    }
-
-    /// Sill's display for a Mac with no screen as it reads now: a Mac's real display, or a test host's said one.
     private func headlessReading() -> (size: VirtualDesktopSize.Size, hz: Int)? {
         if let d = headlessDisplay, let r = d.reading {
-            return (VirtualDesktopSize.Size(widthPt: r.widthPt, heightPt: r.heightPt, scale: r.scale), r.hz)
+            let hz = r.hz > 0 ? r.hz : Int((headlessHz ?? 60).rounded())
+            return (VirtualDesktopSize.Size(widthPt: r.widthPt, heightPt: r.heightPt, scale: r.scale), hz)
         }
-        if testHeadlessFile != nil, testVirtualDisplay != nil {
+        if testHeadlessMade {
             let now = CFAbsoluteTimeGetCurrent()
             if let s = testVirtualDisplay?.read(at: now) {
                 return (s, testVirtualDisplay?.readHz(at: now) ?? Int((headlessHz ?? 60).rounded()))
             }
         }
-        if let s = status.snapshot.sillDisplay {
-            return (VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale), s.hz)
-        }
         return nil
     }
 
-    /// The headless fit starts over at the size the display has now (just made, or the display changed role), keeping the
-    /// devices connected and their last viewports; `owner` is the device it was made for (nil: the first connected one).
-    private func resetHeadlessFit(made size: VirtualDesktopSize.Size, owner: String?, at now: Double) {
-        var fit = HeadlessFit(display: size, owner: owner, at: now)
-        for (id, vp) in viewports {
-            guard let k = deviceKey(id) else { continue }
-            fit.remember(k, space: Self.space(vp), room: vp.room.map { CGSize(width: $0.width, height: $0.height) },
-                         screen: Self.screen(vp), factor: DesktopDensity.read(vp.desktopSpace).factor, at: now)
-        }
-        fit.confirm(by: owner, matching: size)
-        fit.tick(connected: connectedDeviceKeys(), now: now)
-        headlessFit = fit
-        headlessCheck?.cancel(); headlessCheck = nil
+    private func resetHeadlessFit(made size: VirtualDesktopSize.Size, for id: ObjectIdentifier?) {
+        headlessFitEpoch += 1
+        headlessInitialDevice = desktopAsker == nil ? id : nil
+        let target = headlessTarget(for: id).flatMap { $0.size == size ? $0 : nil }
+        headlessFit = HeadlessFit(at: CFAbsoluteTimeGetCurrent(), actual: size, fitted: target)
+        headlessCause = .device
+        headlessSettleUntil = 0
+        headlessPump()
+    }
+
+    private func clearHeadlessFit() {
+        headlessFitEpoch += 1
+        headlessFit = nil
+        headlessInitialDevice = nil
         headlessRetryReset()
-        headlessCaptureReset()
+        // The one running operation owns its cleanup even if the display went away.
     }
 
-    /// A viewport from a device on a Mac with no screen: its lasting identity's latest space, room, screen and Desktop
-    /// Size, and if it owns the display (or none does yet) the size the display follows, by the Virtual Desktop's rule.
     private func headlessViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {
-        guard desktopLife.role == .headless, displays.exists(.desktop) || testHeadlessFile != nil else { return }
-        guard let key = deviceKey(id) else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        if headlessFit == nil {
-            let size = headlessReading()?.size ?? VirtualDesktopSize.fallback
-            resetHeadlessFit(made: size, owner: nil, at: now)
-        }
-        headlessFit?.viewport(key, space: Self.space(v), room: v.room.map { CGSize(width: $0.width, height: $0.height) },
-                              screen: Self.screen(v), factor: DesktopDensity.read(v.desktopSpace).factor,
-                              connected: connectedDeviceKeys(), at: now)
-        headlessPump()
-    }
-
-    /// A device's lasting identity became known (its hello or stats): feed its last viewport and look at whose size the
-    /// display takes; a device that was already connected with no identity yet was not in the connected set.
-    private func headlessIdentityKnown(_ id: ObjectIdentifier) {
-        guard desktopLife.role == .headless else { return }
-        if let v = viewports[id] {
-            headlessViewport(v, before: nil, from: id)
+        guard id == headlessDevice, before.flatMap(deviceSize) != deviceSize(v) else { return }
+        func room(_ v: Viewport) -> CGSize? { v.room.map { CGSize(width: $0.width, height: $0.height) } }
+        if let before {
+            headlessCause = before.desktopSpace != v.desktopSpace ? .density
+                : VirtualDesktopSize.cause(roomBefore: room(before), room: room(v), panelBefore: Self.space(before), panel: Self.space(v))
         } else {
-            headlessPump()
+            headlessCause = .device
         }
-        if headlessAsked == id { headlessDeviceAsked(id) }
-    }
-
-    /// A device asked for the Desktop (a pick, its connect's own request, a step): on a Mac with no screen it is the one
-    /// the only display fits now. A merely connected device does not call this.
-    private func headlessDeviceAsked(_ id: ObjectIdentifier) {
-        guard desktopAsker == id else { return }
-        headlessAsked = id
-        guard desktopLife.role == .headless, displays.exists(.desktop) || testHeadlessFile != nil else { return }
-        guard let key = deviceKey(id) else { headlessPump(); return }
-        headlessAsked = nil
-        let now = CFAbsoluteTimeGetCurrent()
-        if headlessFit == nil {
-            let size = headlessReading()?.size ?? VirtualDesktopSize.fallback
-            resetHeadlessFit(made: size, owner: nil, at: now)
-        }
-        headlessFit?.asked(key, connected: connectedDeviceKeys(), at: now)
+        headlessSettleUntil = CFAbsoluteTimeGetCurrent() + headlessCause.settle
         headlessPump()
     }
 
-    /// A connection left: the owner keeps its grace; another connected device takes over only after it, and with nobody
-    /// connected the display stays as it is.
-    private func headlessDeviceLeft() {
-        guard desktopLife.role == .headless else { return }
+    private func headlessDeviceAsked() {
+        headlessInitialDevice = nil
+        headlessCause = .device
+        headlessSettleUntil = 0
         headlessPump()
     }
 
-    /// A make of Sill's display for a Mac with no screen failed: try again after this pause (2, 5, 15, 30 s, then about
-    /// once a minute while the stand-in is in use). The picture stays on macOS's stand-in meanwhile; one make at a time.
     private func headlessMakeFailed() {
-        guard !shuttingDown, desktopLife.role != .virtualDesktop else { return }
+        guard !shuttingDown, !hasHeadlessDisplay, catalog.clientCount > 0, headlessGateAllows(screens: false) else { return }
         headlessScheduleRetry()
     }
 
     private func headlessScheduleRetry() {
-        var retry = headlessRetry
-        let delay = retry.next(pauses: headlessRetryPauses, slow: headlessRetrySlow)
-        headlessRetry = retry
-        headlessRetryTask?.cancel()
+        guard headlessRetryTask == nil else { return }
+        let delay = headlessRetry.next(pauses: headlessRetryPauses, slow: headlessRetrySlow)
         headlessRetryTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             self.headlessRetryTask = nil
             await self.retryHeadlessMake()
         }
@@ -8990,359 +8976,144 @@ package final class StreamCoordinator {
         headlessRetry.reset()
     }
 
-    /// Forget a capture move waiting for ScreenCaptureKit, an old resize's token, and a test host's last said size.
-    private func headlessCaptureReset() {
-        headlessCaptureTask?.cancel()
-        headlessCaptureTask = nil
-        headlessCaptureTarget = nil
-        headlessTestCaptureSize = nil
-        headlessResizeToken += 1
-        headlessReconciling = false
-    }
-
-    /// A retry to make Sill's display for a Mac with no screen while the Desktop still streams on macOS's stand-in:
-    /// one make at a time and never beside a Sill display already made; once the new display really exists and is listed,
-    /// the Desktop's capture moves to it. A make that fails queues the next pause. A second device connecting does not
-    /// cancel or reset these tries.
     private func retryHeadlessMake() async {
-        // A switch or another make under way finishes first (at most 3 s), then this looks again.
-        for _ in 0..<60 where switching || virtualDesktopChanging || headlessMaking || releasingHeadless {
-            if Task.isCancelled { return }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        guard !shuttingDown else { return }
-        guard displayWatch.real == 0, !hasHeadlessDisplay, !headlessMaking, !releasingHeadless,
+        guard !shuttingDown, displayWatch.real == 0, !hasHeadlessDisplay,
               catalog.clientCount > 0, headlessGateAllows(screens: false) else { return }
-        guard active == .desktop, !switching, !virtualDesktopChanging else {
-            // Another source or a switch holds the Desktop now: keep trying slowly while devices are here.
+        guard active == .desktop, !switching, !virtualDesktopChanging, !headlessMaking, !releasingHeadless else {
             headlessScheduleRetry()
             return
         }
-        await ensureHeadlessDisplayIfNeeded()
-        let display = headlessDisplay
-        let said = testHeadlessFile != nil && testVirtualDisplay != nil && displays.isSaid(.desktop)
-        guard !shuttingDown, active == .desktop, display != nil || said else { return }
-        if let d = display { guard d.displayID != 0, CGDisplayIsOnline(d.displayID) != 0 else { return } }
-        // It exists: move the capture over only once ScreenCaptureKit lists it (headlessRequestCaptureMove waits).
-        headlessRequestCaptureMove()
+        await ensureHeadlessDisplayIfNeeded(waitForCatalog: false)
+        if !hasHeadlessDisplay, !shuttingDown, displayWatch.real == 0, catalog.clientCount > 0,
+           headlessGateAllows(screens: false) { headlessScheduleRetry() }
+        // When the catalog sees the display, the ordinary follower moves the stream there.
+        if synthetic { await followDesktopDisplay() }
     }
 
-    /// Move the Desktop's capture to Sill's resized (or newly made) display once ScreenCaptureKit lists its display ID and
-    /// size. The old capture keeps running until then, and nothing restarts when it already streams that display and size.
-    private func headlessRequestCaptureMove() {
-        guard !shuttingDown, desktopLife.role == .headless, active == .desktop, !placeholderStreams else { return }
-        guard let reading = headlessReading() else { return }
-        if testHeadlessFile != nil {
-            guard headlessTestCaptureSize != reading.size else { return }
-            headlessCaptureTarget = nil
-            headlessCaptureTask?.cancel()
-            headlessCaptureTask = Task { @MainActor in
-                guard !self.shuttingDown, self.active == .desktop, !self.switching, self.desktopLife.role == .headless else { return }
-                self.headlessTestCaptureSize = self.headlessReading()?.size
-                await self.select(.desktop)
-            }
-            return
-        }
-        guard let d = headlessDisplay, d.displayID != 0, CGDisplayIsOnline(d.displayID) != 0 else { return }
-        let target = HeadlessCaptureTarget(displayID: d.displayID, size: reading.size)
-        if desktopStreamDisplay == target.displayID,
-           desktopStreamPoints == CGSize(width: target.size.widthPt, height: target.size.heightPt) {
-            headlessCaptureTarget = nil
-            headlessCaptureTask?.cancel(); headlessCaptureTask = nil
-            return
-        }
-        headlessCaptureTarget = target
-        headlessScheduleCaptureCheck(in: 0)
+    private var headlessFitCanRun: Bool {
+        !shuttingDown && !switching && !virtualDesktopChanging && !headlessMaking && !releasingHeadless
+            && desktopLife.role == .headless && hasHeadlessDisplay && displayWatch.real == 0
+            && active == .desktop && !placeholderStreams && captureRestart.wanted == nil
+            && !lockReading.locked && !displayWatch.asleep
     }
 
-    private func headlessScheduleCaptureCheck(in delay: Double) {
-        headlessCaptureTask?.cancel()
-        headlessCaptureTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled else { return }
-            self.headlessCaptureTask = nil
-            await self.headlessCaptureMoveIfListed()
-        }
-    }
-
-    private func headlessCaptureMoveIfListed() async {
-        guard !shuttingDown, desktopLife.role == .headless, active == .desktop else {
-            headlessCaptureTarget = nil
-            return
-        }
-        guard let target = headlessCaptureTarget else { return }
-        guard let d = headlessDisplay, d.displayID == target.displayID, CGDisplayIsOnline(d.displayID) != 0 else {
-            headlessCaptureTarget = nil
-            return
-        }
-        if desktopStreamDisplay == target.displayID,
-           desktopStreamPoints == CGSize(width: target.size.widthPt, height: target.size.heightPt) {
-            headlessCaptureTarget = nil
-            return
-        }
-        if switching { headlessScheduleCaptureCheck(in: 0.2); return }
-        if lockReading.locked { headlessScheduleCaptureCheck(in: 0.5); return }
-        await catalog.refreshWindows()
-        guard !shuttingDown, let now = headlessCaptureTarget, now == target,
-              let dNow = headlessDisplay, dNow.displayID == target.displayID else { return }
-        let listed = catalog.display.map {
-            $0.displayID == target.displayID && $0.width == target.size.widthPt && $0.height == target.size.heightPt
-        } ?? false
-        if !listed { headlessScheduleCaptureCheck(in: 0.35); return }
-        headlessCaptureTarget = nil
-        await select(.desktop)
-    }
-
-    /// Look at the headless fit: time the owner's absence, put right a display that changed under us (a late landing or
-    /// 1x), start a due follow in place (VirtualDesktopSize.Follow), and wait for the next settle, spacing or grace.
     private func headlessPump() {
-        guard !shuttingDown, desktopLife.role == .headless else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        let keys = connectedDeviceKeys()
-        headlessFit?.tick(connected: keys, now: now)
-        headlessReconcileDisplay()
-        headlessFollowIfDue()
-        if !virtualDesktopChanging, let fit = headlessFit, let wake = fit.nextWake(connected: keys, now: now) {
-            scheduleHeadlessFitCheck(at: wake)
+        guard headlessFitTask == nil, headlessFitCanRun else { return }
+        if let actual = headlessReading()?.size { headlessFit?.saw(actual) }
+        guard let wanted = headlessTarget(for: headlessDevice), headlessFit?.needs(wanted) == true else { return }
+        headlessFitTask = Task { @MainActor in
+            defer { self.headlessFitTask = nil }
+            await self.runHeadlessFit()
         }
     }
 
-    private func scheduleHeadlessFitCheck(at time: Double) {
-        headlessCheck?.cancel()
-        headlessCheck = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(max(0, time - CFAbsoluteTimeGetCurrent()) + 0.01))
-            guard !Task.isCancelled else { return }
-            self.headlessCheck = nil
-            self.headlessPump()
-        }
-    }
-
-    private func headlessFollowIfDue() {
-        guard !switching, !virtualDesktopChanging, !headlessReconciling, !shuttingDown, desktopLife.role == .headless,
-              active == .desktop, !placeholderStreams, !lockReading.locked, !displayWatch.asleep, let fit = headlessFit else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        switch fit.due(now: now) {
-        case .nothing:
-            return
-        case .wait(let until):
-            scheduleHeadlessFitCheck(at: until)
-        case .follow(let size, let cause):
-            guard let reading = headlessReading() else { return }
-            if size == reading.size {
-                var f = fit; f.took(size, at: now); headlessFit = f
-                headlessRequestCaptureMove()
-                return
+    /// Re-read the intent after every suspension. One operation at a time may apply modes to the display.
+    /// Lock and source switches don't cancel a WindowServer call already sent. They prevent another
+    /// resize or rollback from starting; the ordinary capture follower always rechecks the active source.
+    private func runHeadlessFit() async {
+        while headlessFitCanRun, let id = headlessDevice, let wanted = headlessTarget(for: id),
+              let fit = headlessFit, fit.needs(wanted), let before = headlessReading() {
+            let now = CFAbsoluteTimeGetCurrent()
+            let ready = max(headlessSettleUntil, fit.changedAt + VirtualDesktopSize.Follow.spacing)
+            if now < ready, before.size != wanted.size {
+                try? await Task.sleep(for: .seconds(min(ready - now, 0.2)))
+                continue
             }
-            // The windows and the old visible area before the display changes: after an in-place resize on this Mac's
-            // only display, asking AppKit for the old area would give the new one.
-            var snapshot: [(id: CGWindowID, w: WindowSizer.Placement, frame: CGRect)] = []
-            var oldArea: CGRect?
-            if !synthetic, AXIsProcessTrusted(), let d = headlessDisplay, d.displayID != 0 {
-                let oldBounds = d.bounds
-                oldArea = headlessArea(oldBounds)
-                if let ws = windowsOn(oldBounds) { snapshot = ws.map { ($0.id, $0.w, $0.w.originalFrame) } }
-            }
-            headlessResizeToken += 1
-            let token = headlessResizeToken
-            var f = fit
-            f.started(size, by: f.owner)
-            headlessFit = f
-            virtualDesktopChanging = true
-            virtualDesktopResizing = true
-            let name = deviceName(forKey: f.owner)
-            Task { @MainActor in
-                await self.followHeadlessDesktopSize(to: size, from: reading.size, why: cause, name: name, token: token,
-                                                   snapshot: snapshot, oldArea: oldArea)
-            }
-        }
-    }
-
-    /// A macOS display-change message (or a look): compare what the display reads with the last confirmed size. A late
-    /// landing at the wanted size is accepted; a wrong size or 1x is put back to the last confirmed size in place, never
-    /// removing the display.
-    private func headlessReconcileDisplay() {
-        guard !shuttingDown, desktopLife.role == .headless, active == .desktop, !placeholderStreams, !switching,
-              !lockReading.locked, !displayWatch.asleep, !virtualDesktopChanging, !headlessReconciling,
-              let fit = headlessFit, let reading = headlessReading() else { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        var f = fit
-        switch f.reconcile(actual: reading.size, at: now) {
-        case .none:
-            headlessFit = f
-        case .confirmed(let size):
-            headlessFit = f
-            headlessHz = Double(reading.hz)
-            status.update {
-                $0.sillDisplay?.widthPt = size.widthPt
-                $0.sillDisplay?.heightPt = size.heightPt
-                $0.sillDisplay?.scale = size.scale
-                $0.sillDisplay?.hz = reading.hz
-            }
-            print("Headless display: \(deviceName(forKey: f.confirmedKey))'s desktop was found at \(size.widthPt)×\(size.heightPt) pt @\(size.scale)× after all; kept it.")
-            headlessRequestCaptureMove()
-        case .restore(let actual, let to):
-            headlessFit = f
-            headlessReconciling = true
-            virtualDesktopResizing = true
-            let name = deviceName(forKey: f.confirmedKey)
-            let hz = reading.hz
-            Task { @MainActor in
-                defer {
-                    self.headlessReconciling = false
-                    self.virtualDesktopResizing = false
-                    Task { @MainActor in self.headlessPump() }
+            let epoch = headlessFitEpoch
+            let name = deviceName(id: id), why = headlessCause
+            var manual = false
+            if before.size != wanted.size {
+                let outcome = await applyHeadlessMode(wanted.size, from: before.size, hz: before.hz)
+                guard epoch == headlessFitEpoch else { continue }
+                guard let outcome else { return }
+                if case .remove(let failure) = outcome {
+                    if case .elsewhere(let size) = failure, size?.scale == 2 { manual = true }
+                    print("Headless display: \(name)'s desktop not followed in place: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display.")
+                } else if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: why, from: before.size,
+                                                                   to: wanted.size, step: .inPlace, outcome: outcome, hz: before.hz) {
+                    print(line)
                 }
-                guard !self.shuttingDown, self.desktopLife.role == .headless, self.active == .desktop,
-                      !self.lockReading.locked, let d = self.headlessDisplay, d.displayID != 0 else { return }
-                var machine = VirtualDesktopSize.InPlace(from: actual, to: to, at: CFAbsoluteTimeGetCurrent())
-                let outcome = await self.driveInPlace(&machine, display: d, hz: (to: hz, from: hz))
-                guard let outcome, !self.shuttingDown, self.displays.exists(.desktop), self.desktopLife.role == .headless else { return }
-                let now = CFAbsoluteTimeGetCurrent()
-                print(machine.traceLine(said: false, display: "Headless display"))
-                switch outcome {
-                case .done:
-                    if var fx = self.headlessFit { fx.took(to, at: now); self.headlessFit = fx }
-                    let cameHz = self.headlessReading()?.hz ?? hz
-                    self.headlessHz = Double(cameHz)
-                    self.status.update {
-                        $0.sillDisplay?.widthPt = to.widthPt
-                        $0.sillDisplay?.heightPt = to.heightPt
-                        $0.sillDisplay?.scale = to.scale
-                        $0.sillDisplay?.hz = cameHz
-                    }
-                    if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: .device, from: actual, to: to,
-                                                                step: .inPlace, outcome: outcome, hz: cameHz) { print(line) }
-                    self.headlessRequestCaptureMove()
-                case .fellBack:
-                    if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: .device, from: actual, to: to,
-                                                                step: .inPlace, outcome: outcome, hz: hz) { print(line) }
-                    // It stayed at the size it had landed at: take that as the size it has now so the same restore
-                    // is not asked again on every look.
-                    if var fx = self.headlessFit {
-                        fx.settled(actual: self.headlessReading()?.size ?? actual, at: now)
-                        self.headlessFit = fx
-                    }
-                case .remove(let failure):
-                    // Never remove the Mac's only display: put it back at the confirmed size if it can, and say so.
-                    if let r = self.headlessReading()?.size, r != to {
-                        _ = try? d.applyModes([VirtualDisplay.ModeSize(width: to.widthPt, height: to.heightPt)], refreshHz: Double(hz))
-                    }
-                    print("Headless display: \(name)'s desktop was not put back: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display.")
-                    if var fx = self.headlessFit {
-                        let nowReading = self.headlessReading()?.size ?? actual
-                        if nowReading == to { fx.took(to, at: now) } else { fx.settled(actual: nowReading, at: now) }
-                        self.headlessFit = fx
-                    }
-                    self.headlessRequestCaptureMove()
-                default:
+            }
+            // Roll back only while the earlier mode is still being streamed. Never
+            // chase an obsolete target, a manual change, or a catalog reply for another display/source.
+            let until = ContinuousClock.now + .seconds(15)
+            let captured = desktopStreamPoints
+            var rollback: VirtualDesktopSize.Size?
+            while epoch == headlessFitEpoch, headlessFitCanRun, headlessTarget(for: headlessDevice) == wanted,
+                  headlessReading()?.size == wanted.size, let captured, captured != Self.points(wanted.size),
+                  desktopStreamPoints == captured,
+                  desktopStreamDisplay == (synthetic ? Self.testVirtualDesktopID : headlessDisplay?.displayID),
+                  !headlessModeListed(wanted.size) {
+                if ContinuousClock.now >= until {
+                    print("Headless display: capture never listed \(wanted.size.widthPt)×\(wanted.size.heightPt) pt; returning to the working size.")
+                    // Several devices can take turns while the catalog is behind. Roll back to the
+                    // geometry that is actually streamed, not an intermediate unlisted display size.
+                    let working = VirtualDesktopSize.Size(widthPt: Int(captured.width), heightPt: Int(captured.height), scale: 2)
+                    rollback = working
+                    _ = await applyHeadlessMode(working, from: wanted.size, hz: before.hz)
                     break
                 }
+                try? await Task.sleep(for: .milliseconds(200))
             }
-        }
-    }
-
-    /// A resize of Sill's display for a Mac with no screen (the Mac's only display): the same way in place as the Virtual
-    /// Desktop follows (`driveInPlace`), and the same fall back to the size it had. Its display is never removed here: a
-    /// step refused or late goes back to the size it had, and the picture stays. Windows on it are moved to the same share
-    /// of the new size (`DesktopWindowLedger.refit`), from the visible area read before, and come back to their places
-    /// when the display has its old area again. The capture moves only once ScreenCaptureKit lists the new display ID and
-    /// size (the old capture keeps running until then; nothing restarts when it is already that display and size).
-    private func followHeadlessDesktopSize(to size: VirtualDesktopSize.Size, from: VirtualDesktopSize.Size,
-                                           why: VirtualDesktopSize.Cause, name: String, token: Int,
-                                           snapshot: [(id: CGWindowID, w: WindowSizer.Placement, frame: CGRect)],
-                                           oldArea: CGRect?) async {
-        defer {
-            if token == headlessResizeToken {
-                virtualDesktopChanging = false
-                virtualDesktopResizing = false
-            }
-            Task { @MainActor in self.headlessPump() }
-        }
-        let display = headlessDisplay
-        let said = testHeadlessFile != nil && testVirtualDisplay != nil
-        let now = CFAbsoluteTimeGetCurrent()
-        guard !shuttingDown, display != nil || said, desktopLife.role == .headless else {
-            if token == headlessResizeToken, var f = headlessFit, f.underWay == size { f.interrupted(at: now); headlessFit = f }
-            return
-        }
-        // The Mac locked or another source came first before the resize began: the wanted size stays wanted for the next
-        // look; nothing is under way, and the working capture is untouched.
-        guard active == .desktop, !placeholderStreams, !lockReading.locked else {
-            if token == headlessResizeToken, var f = headlessFit, f.underWay == size { f.interrupted(at: now); headlessFit = f }
-            return
-        }
-        let hz = headlessReading()?.hz ?? Int((headlessHz ?? 60).rounded())
-        var machine = VirtualDesktopSize.InPlace(from: from, to: size, at: now)
-        let outcome = await driveInPlace(&machine, display: display, hz: (to: hz, from: hz))
-        // The Mac locked or another source came first while the resize was under way: nothing is confirmed or refused
-        // here; under way is cleared and the wanted size stays pending for the next look (a late landing is accepted by
-        // headlessReconcileDisplay).
-        guard !lockReading.locked, active == .desktop, !placeholderStreams, !switching else {
-            if token == headlessResizeToken, var f = headlessFit, f.underWay == size { f.interrupted(at: CFAbsoluteTimeGetCurrent()); headlessFit = f }
-            return
-        }
-        guard let outcome, !shuttingDown, displays.exists(.desktop), desktopLife.role == .headless,
-              headlessDisplay === display, token == headlessResizeToken else {
-            if token == headlessResizeToken, var f = headlessFit, f.underWay == size { f.interrupted(at: CFAbsoluteTimeGetCurrent()); headlessFit = f }
-            return
-        }
-        print(machine.traceLine(said: display == nil, display: "Headless display"))
-        let doneAt = CFAbsoluteTimeGetCurrent()
-        switch outcome {
-        case .done:
-            let cameHz = headlessReading()?.hz ?? hz
-            headlessHz = Double(cameHz)
-            status.update {
-                $0.sillDisplay?.widthPt = size.widthPt
-                $0.sillDisplay?.heightPt = size.heightPt
-                $0.sillDisplay?.scale = size.scale
-                $0.sillDisplay?.hz = cameHz
-            }
-            if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: why, from: from, to: size, step: .inPlace,
-                                                        outcome: outcome, hz: cameHz) { print(line) }
-            if !snapshot.isEmpty, let d = display, let oldArea {
-                let newArea = headlessArea(d.bounds)
-                if newArea != oldArea {
-                    var access = WindowSizer.DesktopWindows(ax: WindowSizer.AXWindows(sizer: sizer))
-                    let n = DesktopWindowLedger.refit(snapshot, from: oldArea, to: newArea, on: &access, into: &headlessBook)
-                    if let line = DesktopWindowLedger.refitLine(n) { print(line) }
+            guard epoch == headlessFitEpoch else { continue }
+            let actual = headlessReading()
+            if let size = actual?.size, size.scale == 2, size != before.size, size != wanted.size, size != rollback { manual = true }
+            if !headlessFitCanRun, actual?.size != wanted.size { return } // retry on return, not while locked or away
+            headlessFit?.finished(wanted, actual: actual?.size, manual: manual, at: CFAbsoluteTimeGetCurrent())
+            if let actual, actual.size.scale == 2 {
+                headlessHz = Double(actual.hz)
+                status.update {
+                    $0.sillDisplay?.widthPt = actual.size.widthPt
+                    $0.sillDisplay?.heightPt = actual.size.heightPt
+                    $0.sillDisplay?.scale = actual.size.scale
+                    $0.sillDisplay?.hz = actual.hz
+                    if actual.size == wanted.size { $0.sillDisplay?.device = name }
                 }
             }
-            if var f = headlessFit { f.took(size, at: doneAt); headlessFit = f }
-            headlessRequestCaptureMove()
-        case .fellBack:
-            let actual = headlessReading()?.size ?? from
-            if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: why, from: from, to: size, step: .inPlace,
-                                                        outcome: outcome, hz: hz) { print(line) }
-            if var f = headlessFit { f.failed(to: size, actual: actual, at: doneAt); headlessFit = f }
-            headlessRequestCaptureMove()
-        case .remove(let failure):
-            // Never remove the Mac's only display. Put it back at the size it had if it can, and say plainly.
-            if let d = display, headlessReading()?.size != from {
-                _ = try? d.applyModes([VirtualDisplay.ModeSize(width: from.widthPt, height: from.heightPt)], refreshHz: Double(hz))
-            }
-            let actual = headlessReading()?.size ?? from
-            status.update {
-                $0.sillDisplay?.widthPt = actual.widthPt
-                $0.sillDisplay?.heightPt = actual.heightPt
-                $0.sillDisplay?.scale = actual.scale
-            }
-            print("Headless display: \(name) changed size; not followed in place: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display at \(actual.widthPt)×\(actual.heightPt) pt @\(actual.scale)×.")
-            if var f = headlessFit {
-                if actual == size { f.took(size, at: doneAt) } else { f.failed(to: size, actual: actual, at: doneAt) }
-                headlessFit = f
-            }
-            headlessRequestCaptureMove()
-        default:
-            break
+            // Test hosts have no ScreenCaptureKit notifications. The same follower compares their catalog stand-in.
+            if synthetic { await followDesktopDisplay() }
         }
     }
 
-    /// A display's visible area as AppKit has it, or its bounds where NSScreen does not list it: never another's.
-    private func headlessArea(_ bounds: CGRect) -> CGRect {
-        WindowSizer.visibleArea(around: bounds).flatMap { $0.intersects(bounds) ? $0 : nil } ?? bounds
+    private func applyHeadlessMode(_ size: VirtualDesktopSize.Size, from: VirtualDesktopSize.Size, hz: Int) async
+        -> VirtualDesktopSize.InPlace.Action? {
+        virtualDesktopChanging = true
+        virtualDesktopResizing = true
+        defer {
+            virtualDesktopChanging = false
+            virtualDesktopResizing = false
+            if desktopLife.role != .headless { lookAtVirtualDesktop() }
+        }
+        let epoch = headlessFitEpoch
+        var machine = VirtualDesktopSize.InPlace(from: from, to: size, at: CFAbsoluteTimeGetCurrent())
+        let outcome = await driveInPlace(&machine, display: headlessDisplay, hz: (to: hz, from: hz), preserveOtherSize: true,
+                                         stillCurrent: { self.headlessFitEpoch == epoch })
+        if outcome != nil { print(machine.traceLine(said: synthetic, display: "Headless display")) }
+        return outcome
     }
 
+    private static func points(_ size: VirtualDesktopSize.Size) -> CGSize {
+        CGSize(width: size.widthPt, height: size.heightPt)
+    }
+
+    private func headlessModeListed(_ size: VirtualDesktopSize.Size) -> Bool {
+        if synthetic { return testHeadlessListed?.size == size }
+        guard let d = headlessDisplay, let listed = catalog.display, listed.displayID == d.displayID else { return false }
+        return CGSize(width: listed.width, height: listed.height) == Self.points(size)
+    }
+
+    /// The same point-size comparison in the ordinary Desktop follower, backed by a file on a test host.
+    private var testHeadlessListed: (size: VirtualDesktopSize.Size, hz: Int)? {
+        guard testHeadlessMade, let actual = headlessReading() else { return nil }
+        guard let path = testHeadlessListingFile else { return actual }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value == "1" { return actual }
+        // A response carrying yesterday's geometry can arrive after a newer one.
+        let sides = value.split(separator: "x").compactMap { Int($0) }
+        guard sides.count == 2, sides.allSatisfy({ $0 > 0 }) else { return nil }
+        return (VirtualDesktopSize.Size(widthPt: sides[0], heightPt: sides[1], scale: 2), actual.hz)
+    }
     /// The follow in place (VirtualDesktopSize.InPlace, P2b's and P2c's way): applySettings: with the size alone, and a
     /// CoreGraphics switch when it lands at 1x, each step read back with a bounded wait; a step refused or late, back to
     /// the size it had, at 2x (the next make takes the new one, as before); and when even that does not land, the display
@@ -9577,7 +9348,8 @@ package final class StreamCoordinator {
     /// said one (`testVirtualDisplay`). Looks every 20 ms. Nil when the display went meanwhile (macOS removed it, switched
     /// off, Quit), whose own line says so.
     private func driveInPlace(_ machine: inout VirtualDesktopSize.InPlace, display: VirtualDisplay?,
-                              hz: (to: Int, from: Int)) async -> VirtualDesktopSize.InPlace.Action? {
+                              hz: (to: Int, from: Int), preserveOtherSize: Bool = false,
+                              stillCurrent: () -> Bool = { true }) async -> VirtualDesktopSize.InPlace.Action? {
         func mode(_ s: VirtualDesktopSize.Size) -> VirtualDisplay.ModeSize { VirtualDisplay.ModeSize(width: s.widthPt, height: s.heightPt) }
         func read() -> VirtualDesktopSize.Size? {
             if let d = display {
@@ -9587,7 +9359,12 @@ package final class StreamCoordinator {
         }
         var action = machine.first
         while true {
-            guard !shuttingDown, displays.exists(.desktop), headlessDisplay === display else { return nil }
+            guard !shuttingDown, displays.exists(.desktop), headlessDisplay === display, stillCurrent() else { return nil }
+            // A different stable 2x mode can be the person's choice. The only display is never
+            // taken down or restored over that choice. An intermediate 1x mode is not such a choice.
+            if preserveOtherSize, let actual = read(), actual.scale == 2, actual != machine.from, actual != machine.to {
+                return .remove(.elsewhere(actual))
+            }
             switch action {
             case .apply(let s):
                 let rate = s == machine.to ? hz.to : hz.from
@@ -9658,11 +9435,7 @@ package final class StreamCoordinator {
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
         if wasVirtual { virtualDesktopGone() } else {
             headlessHz = nil
-            headlessFit = nil
-            headlessCheck?.cancel(); headlessCheck = nil
-            headlessRetryReset()
-            headlessCaptureReset()
-            headlessBook = DesktopWindowLedger.Book<WindowSizer.Placement>()
+            clearHeadlessFit()
             status.update { $0.sillDisplay = nil }
         }
         catalog.keepsSills = false

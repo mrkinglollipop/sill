@@ -245,3 +245,29 @@ pending retry and checks the retries continue fast then slow.
 - Not tried on the Studio's live session: real ScreenCaptureKit listing of a resized display, real late mode changes,
   and real Accessibility window moves need changing a display on the live desktop (Matthew's remote display), so they
   remain for a test on a separate screenless Mac or a quiet Studio session before install.
+
+### Screenless ordering follow-up (2027-01-01)
+
+The preceding HeadlessFit, separate capture-move task and resize window ledger are superseded for the
+screenless role. One MainActor task reads the Desktop asker's current viewport, serializes mode changes
+(on the same display), and rereads the intent after waits. A device that only connects stays a viewer; a
+disconnect alone does not take the desktop away from the last device that used it. A repeated viewport
+or a display notification alone does not reassert a completed or refused request; a manually set mode stays until a different device takes over.
+The previous device's cap is kept until a different requested 2× mode is actually read.
+
+A Desktop ask while it is already playing requests a keyframe rather than tearing it down. The ordinary
+Desktop display follower (normal catalog poll and display reconfiguration) compares the active capture with
+the catalog and actual mode, and then uses the ordinary start/recovery path. Window picks, locks and
+departures are rechecked after a catalog await. If the working capture is still the previous mode and the
+new mode never appears in the catalog, one bounded 15 s wait ends in an in-place rollback attempt, not a
+capture restart. Positional input is not delivered into a mismatched rect; the unlocked Desktop still takes ordinary keyboard input. If WindowServer refuses both the
+target and the fallback, the display and the picture are not intentionally taken down; only a real Mac can
+show whether the running ScreenCaptureKit stream survives it. The system's private mode-changing calls themselves
+remain on the main actor as in upstream (P2c measured around 0.3 s each; a heavily loaded system can take longer).
+
+No Accessibility moves or window-number ledger are now used for resizing Sill's only display. WindowServer
+decides where its windows go. P2c (`2026-11-18-virtual-desktop-2b.md`) observed macOS keeping
+and later restoring the probe's wide window without Sill moving it; it did not test third-party apps or an only display.
+The upstream window-move ledger still handles its distinct job when a separate Virtual Desktop goes away, using
+its retained Accessibility window handles. Reachability, full-screen Spaces and placement when changing back must be checked
+on a different screenless Mac before deployment; the live Studio was not touched.

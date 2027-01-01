@@ -49,13 +49,6 @@ enum DesktopWindowLedger {
         return mine > 0 && displays.allSatisfy { share($0) <= mine }
     }
 
-    /// A window's identity: its window number and its process. A window number can be reused after a window closes; the
-    /// process and window number together tell the window Sill put somewhere from another that took its number.
-    struct WindowIdentity: Equatable, Hashable {
-        var window: CGWindowID
-        var pid: pid_t?
-    }
-
     /// One window Sill moved off the Virtual Desktop.
     struct Entry: Equatable {
         /// Its frame on the Virtual Desktop as it went (out of full screen).
@@ -97,8 +90,6 @@ enum DesktopWindowLedger {
         struct Item {
             var entry: Entry
             let handle: Handle
-            /// The window this entry is for (window number and process), when the book was told; nil from older callers.
-            var identity: WindowIdentity?
         }
         private(set) var items: [CGWindowID: Item] = [:]
 
@@ -106,8 +97,8 @@ enum DesktopWindowLedger {
         var count: Int { items.count }
 
         /// Window `id` was moved off (a later move of the same window replaces the earlier).
-        mutating func movedOut(_ id: CGWindowID, handle: Handle, entry: Entry, identity: WindowIdentity? = nil) {
-            items[id] = Item(entry: entry, handle: handle, identity: identity)
+        mutating func movedOut(_ id: CGWindowID, handle: Handle, entry: Entry) {
+            items[id] = Item(entry: entry, handle: handle)
         }
 
         /// Every window it holds, in window ID order, taken out: each is brought back or forgotten.
@@ -116,25 +107,6 @@ enum DesktopWindowLedger {
             items = [:]
             return out
         }
-
-        /// What the book holds for `id`, without taking it out (a display resized in place). With `identity`, a window
-        /// number now belonging to another process is not this window: nil, so it is treated as a new window.
-        func entry(for id: CGWindowID, identity: WindowIdentity? = nil) -> Entry? {
-            guard let item = items[id] else { return nil }
-            if let stored = item.identity, let identity, stored != identity { return nil }
-            return item.entry
-        }
-
-        /// The identity recorded for `id`, if any.
-        func identity(for id: CGWindowID) -> WindowIdentity? { items[id]?.identity }
-
-        /// Records where Sill has now put `id` (a resize in place, keeping its original place and area).
-        mutating func record(_ id: CGWindowID, handle: Handle, entry: Entry, identity: WindowIdentity? = nil) {
-            items[id] = Item(entry: entry, handle: handle, identity: identity)
-        }
-
-        /// Forgets `id`: closed, now the person's, or left alone.
-        mutating func forget(_ id: CGWindowID) { items.removeValue(forKey: id) }
     }
 
     /// WindowRestore's reads and writes (Accessibility on the Mac, a stand-in in the check), and one more.
@@ -144,8 +116,6 @@ enum DesktopWindowLedger {
         mutating func leaveFullScreen(_ w: W) -> Bool
         /// Asks the window into full screen where it is (AXFullScreen), without waiting for it: true if its app said yes.
         mutating func goFullScreen(_ w: W) -> Bool
-        /// The process and window number `w` stands for now, when it can say (window numbers are reused after a close).
-        func windowIdentity(_ w: W) -> WindowIdentity?
     }
 
     /// What became of one window as it went.
@@ -171,7 +141,7 @@ enum DesktopWindowLedger {
         let target = place(frame, from: area, to: mainArea)
         guard a.put(w, at: target) else { return .refused }
         let took = a.frame(w) ?? target
-        book.movedOut(id, handle: w, entry: Entry(was: frame, area: area, put: took, fullScreen: full), identity: a.windowIdentity(w))
+        book.movedOut(id, handle: w, entry: Entry(was: frame, area: area, put: took, fullScreen: full))
         return .moved(took)
     }
 
@@ -210,7 +180,6 @@ enum DesktopWindowLedger {
         for (_, item) in items.filter({ !$0.item.entry.fullScreen }) + items.filter({ $0.item.entry.fullScreen }) {
             n.of += 1
             let w = item.handle
-            if let stored = item.identity, let now = a.windowIdentity(w), stored != now { n.closed += 1; continue }   // its number was reused
             let current = a.frame(w)
             if current == nil, a.isListed(w) { n.failed += 1; continue }
             switch back(item.entry, current: current, fullScreen: current != nil && a.isFullScreen(w), area: area) {
@@ -225,85 +194,6 @@ enum DesktopWindowLedger {
             }
         }
         return n
-    }
-
-    /// What resizing the only display in place did to the windows on it, for its line: fitted to the new area, already
-    /// in their place there, or left alone.
-    struct RefitCount: Equatable {
-        var of = 0
-        var moved = 0
-        var kept = 0
-        var left = 0
-        var fullScreen = 0
-        var gone = 0
-        var failed = 0
-    }
-
-    /// The display these windows are on changed, in place, from `oldArea` to `area` (a Mac with no screen's only display,
-    /// resized for another device or a turn): each window still where Sill last put it goes to the same share of the new
-    /// area (`place`, its size kept; one larger than the new area keeps its title bar at its top-left), and the book keeps
-    /// where it was on its own area, so returning to that area (another device, a turn back) puts it back exactly where it
-    /// was (`back`). A window the person moved or resized meanwhile is theirs and stays; one in full screen is left; a new
-    /// window is fitted from `oldArea` and kept too. `oldArea`, the windows and their frames are read BEFORE the resize
-    /// (on this Mac's only display the old area cannot be read after it); `w` is each window's handle.
-    static func refit<A: Access>(_ windows: [(id: CGWindowID, w: A.W, frame: CGRect)], from oldArea: CGRect, to area: CGRect,
-                                 on a: inout A, into book: inout Book<A.W>) -> RefitCount {
-        var n = RefitCount()
-        // A window the book holds that was closed meanwhile is dropped, so its number is not taken for it.
-        let here = Set(windows.map { $0.id })
-        for (id, item) in book.items where !here.contains(id) {
-            if a.frame(item.handle) == nil, !a.isListed(item.handle) { book.forget(id) }
-        }
-        for (id, w, frame) in windows {
-            n.of += 1
-            guard let current = a.frame(w) else { n.gone += 1; book.forget(id); continue }
-            if a.isFullScreen(w) { n.fullScreen += 1; book.forget(id); continue }
-            let identity = a.windowIdentity(w) ?? book.identity(for: id)
-            var held = book.entry(for: id, identity: identity)
-            if held == nil, book.identity(for: id) != nil { book.forget(id) }   // a reused window number: the old place is not this window's
-            if held == nil, let e = book.entry(for: id) { held = e }             // an entry recorded without identity: as before
-            if let e = held {
-                switch back(e, current: current, fullScreen: false, area: area) {
-                case .gone: n.gone += 1; book.forget(id)
-                case .fullScreen: n.fullScreen += 1; book.forget(id)
-                case .resized, .moved: n.left += 1; book.forget(id)
-                case .put(let target):
-                    if WindowRestore.same(current, target) {
-                        n.kept += 1
-                        book.record(id, handle: w, entry: Entry(was: e.was, area: e.area, put: current, fullScreen: e.fullScreen), identity: identity)
-                    } else if a.put(w, at: target) {
-                        let took = a.frame(w) ?? target
-                        n.moved += 1
-                        book.record(id, handle: w, entry: Entry(was: e.was, area: e.area, put: took, fullScreen: e.fullScreen), identity: identity)
-                    } else { n.failed += 1; book.forget(id) }
-                }
-            } else {
-                let target = place(frame, from: oldArea, to: area)
-                if WindowRestore.same(current, target) {
-                    n.kept += 1
-                    book.record(id, handle: w, entry: Entry(was: frame, area: oldArea, put: current), identity: identity)
-                } else if a.put(w, at: target) {
-                    let took = a.frame(w) ?? target
-                    n.moved += 1
-                    book.record(id, handle: w, entry: Entry(was: frame, area: oldArea, put: took), identity: identity)
-                } else { n.failed += 1 }
-            }
-        }
-        return n
-    }
-
-    /// "Headless display: 3 of 3 windows moved to fit the new display (1 was moved or resized on the Mac)."; nil when
-    /// there was no window.
-    static func refitLine(_ n: RefitCount) -> String? {
-        guard n.of > 0 else { return nil }
-        let head = n.moved == 0 ? "no window needed moving"
-            : "\(n.moved) of \(n.of) windows moved to fit the new display"
-        var notes: [String] = []
-        if n.left > 0 { notes.append("\(n.left) \(n.left == 1 ? "was" : "were") moved or resized on the Mac") }
-        if n.fullScreen > 0 { notes.append("\(n.fullScreen) \(n.fullScreen == 1 ? "is" : "are") in full screen") }
-        if n.gone > 0 { notes.append("\(n.gone) \(n.gone == 1 ? "was" : "were") closed") }
-        if n.failed > 0 { notes.append("\(n.failed) could not be moved") }
-        return "Headless display: \(head)" + (notes.isEmpty ? "." : " (\(notes.joined(separator: ", "))).")
     }
 
     /// "Virtual Desktop: 2 of 3 windows back in their places (1 was moved on the Mac)."; nil when the book was empty.
@@ -324,9 +214,4 @@ enum DesktopWindowLedger {
         let again = n.again > 0 ? ", \(n.again) in full screen again" : ""
         return "Virtual Desktop: \(head)\(again)" + (notes.isEmpty ? "." : " (\(notes.joined(separator: ", "))).")
     }
-}
-
-extension DesktopWindowLedger.Access {
-    /// A stand-in (or a host's said windows) with no process to tell: no identity, so window numbers are trusted.
-    func windowIdentity(_ w: W) -> DesktopWindowLedger.WindowIdentity? { nil }
 }

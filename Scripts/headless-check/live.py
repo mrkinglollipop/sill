@@ -70,10 +70,11 @@ Phase 2a (virtual-desktop-2a, 2026-11-18; Noah: "should default to resolution an
 - hdrlate: Color on SDR as the display is made, HDR chosen after: it becomes an HDR display in place, and the picture is 10-bit.
 - fitretry: a failed make of Sill's display on a Mac with no screen tries again after growing pauses while the picture stays on macOS's stand-in: fails twice then works (moves over only once the display exists), and always fails (one try, four fast retries then slowly about once a minute; a second device connecting does not cancel or reset them; one at a time; picture stays).
 - fit: Sill's only display on a Mac with no screen fits the device in use by lasting identity (iPhone, then iPad taking over More Space, an iPad turn, a reconnect and a merely connected iPhone changing nothing, Duo taking over and folding; one display, never removed). fit-refused: macOS will not take the new size: back at the size it had, calm, once, still streaming.
+- fitorder: the Desktop's capture move waits for ScreenCaptureKit's listing (SILL_TEST_HEADLESS_LISTING: 1 lists the current mode, WxH reports an older size, 0 withholds it): a fresh Desktop ask during a live capture does not restart before the resized display is listed; quick iPad/phone switches keep only the final size; a source pick and a disconnect during a withheld listing do not hijack the source; a lock during the wait resumes on unlock; a listing withheld 10 s arrives before the 15 s timeout, and one never listed returns to the working size after 15 s without restarting or removing the display.
 Each host lives under 40 s and is killed at the end.
 
     Scripts/headless-check/live.py OUT [switch|view|screenless|flicker|waiting|sleep|goneasleep|dropoff|after|nodevice|
-                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
+                                        lidclose|tapwake|ownlid|ownlidawake|size|fit|fitretry|fitorder|screen60|nosize|software120|raise|raiseno|guard|guardok|guardkill|hang|offconsole|kept|
                                         switchoff|lidlock|lidmonitor|lidfreeze|lidalone|hdr|hdrlate|all]
 
 Needs .build/release/SillHost (swift build -c release), or another build's in HEADLESS_CHECK_HOST. Exits 1 when a verdict
@@ -624,6 +625,246 @@ def run_fit_retry(out):
             f"the picture stayed on the stand-in: streams {streams2}")
 
 
+
+DESKTOP_FOLLOW = r"^Desktop: Sill's display is (\d+)×(\d+) pt now; restarting at its size\.$"
+SCK_ROLLBACK = r"^Headless display: capture never listed .* pt; returning to the working size\.$"
+
+
+def run_fitorder(out):
+    print("== fitorder: headless resizes wait for ScreenCaptureKit's listing, without disturbing the live capture", flush=True)
+    iphone_screen = {"pixelWidth": 1179, "pixelHeight": 2556, "scale": 3, "phone": True, "hz": 120}
+    ipad_screen = {"pixelWidth": 2064, "pixelHeight": 2752, "scale": 2, "phone": False, "hz": 120}
+    iphone = vp9(393, 793, room=(393, 793), screen=iphone_screen)
+    ipad_land = vp9(1376, 1032, room=(1376, 1032), factor="more", screen=ipad_screen)
+
+    def setup(label):
+        d, l = files(out, label, STANDIN, "0")
+        lp = os.path.join(out, label + ".listing")
+        write(lp, "1")
+        h = Host(out, label, {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l,
+                              "SILL_TEST_HEADLESS_LISTING": lp})
+        return h, l, lp
+
+    def iphone_args(extra=()):
+        return ["desktop", "--hello=0.8.0", "--device=iPhone (iPhone19,4)", f"--raw9={iphone}@0.1", *extra]
+
+    def ipad_args(extra=()):
+        return ["desktop", "--hello=0.8.0", "--device=iPad (iPad16,6)", f"--raw9={ipad_land}@0.1", *extra]
+
+    def wait_follow(h, after, size, limit):
+        return h.wait_for(r"^Headless display: .*followed in place in \d+ ms: " + size + r" pt @2×", after, limit)
+
+    # A fresh Desktop ask during an already live capture: the old picture keeps streaming until the resized display
+    # is listed; only then does the Desktop restart once at its size. Nothing is removed.
+    print("  fresh: an iPad asks for the Desktop while the iPhone's capture is already live; listing withheld", flush=True)
+    h, l, lp = setup("fitorder-fresh")
+    c1 = client(h, out, "fitorder-fresh-c1", 16, iphone_args(), start=1.0)
+    first_made = h.wait_for(CREATED, 1.0, 7.0)
+    first_live = h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-fresh-c2", 10, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 1.0)
+    avail = h.now(); write(lp, "1")
+    restarted = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restarted or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); h.at(18.0); h.stop()
+    verdict(first_made is not None and first_live is not None, f"the iPhone's Desktop was live before the ask: created {first_made}, streaming {first_live}")
+    verdict(follow is not None, f"the iPad's resize followed in place while the listing was withheld: {follow}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no capture restart since the iPad's ask before the resized display was listed: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restarted is not None and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""),
+            f"listing available: the Desktop restarts at the listed size: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one restart, after the listing: streaming {h.all(STREAMING, avail - 0.05)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # Quick iPad / phone switches while the listing is withheld: the last device and size win; no intermediate or
+    # duplicate restart, only one at the final listed size.
+    print("  quick: iPad, then iPhone, then iPad again while the listing is withheld; the final size wins", flush=True)
+    h, l, lp = setup("fitorder-quick")
+    c1 = client(h, out, "fitorder-quick-c1", 20, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-quick-c2", 14, ipad_args(), start=7.5)
+    f1 = wait_follow(h, 7.5, "1720×1290", 12.5)
+    t3 = h.now() + 0.2
+    c3 = client(h, out, "fitorder-quick-c3", 9, iphone_args(), start=t3)
+    f2 = wait_follow(h, t3, "589×1189", t3 + 6.0)
+    t4 = h.now() + 0.2
+    c4 = client(h, out, "fitorder-quick-c4", 7, ipad_args(), start=t4)
+    f3 = wait_follow(h, t4, "1720×1290", t4 + 6.0)
+    h.at((f3 if f3 is not None else 16.0) + 0.3)
+    write(lp, "589x1189")   # a late catalog response with the phone's size, not the current iPad mode
+    h.at(h.now() + 2.3)    # at least one ordinary poll can see the stale response
+    avail = h.now(); write(lp, "1")
+    restart = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restart or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); c3.join(); c4.join(); h.at(22.0); h.stop()
+    verdict(f1 is not None and f2 is not None and f3 is not None,
+            f"all three quick switches followed in place: iPad {f1}, iPhone {f2}, iPad {f3}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no capture restart since the first switch before the listing: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restart is not None and len(h.all(DESKTOP_FOLLOW, avail - 0.05)) == 1 and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""),
+            f"only the final size restarts, once, after listing: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one capture restart at the final size: {h.all(STREAMING, avail - 0.05)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # A source pick to nothing during a withheld listing: the pending capture move does not select the Desktop
+    # behind the pick; picking the Desktop again later starts the capture once at the listed size.
+    print("  pick: a pick of nothing while the resized display's listing is withheld, then the Desktop picked again", flush=True)
+    h, l, lp = setup("fitorder-pick")
+    c1 = client(h, out, "fitorder-pick-c1", 19, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-pick-c2", 13, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    t_none = h.now() + 0.2
+    c3 = client(h, out, "fitorder-pick-c3", 3, ["none", "--no-select", "--pick=none@0.1"], start=t_none)
+    none_line = h.wait_for(r"^Source: the Desktop → nothing:", t_none, t_none + 3.0)
+    h.at(t_none + 1.2)
+    none_at = h.now(); write(lp, "1")
+    h.at(none_at + 3.0)
+    t_back = h.now() + 0.2
+    c4 = client(h, out, "fitorder-pick-c4", 6, ["none", "--no-select", "--hello=0.8.0", "--device=iPad (iPad16,6)",
+                                                f"--raw9={ipad_land}@0.05", "--pick=desktop@0.1"], start=t_back)
+    back_stream = h.wait_for(STREAMING, t_back, t_back + 6.0)
+    c1.join(); c2.join(); c3.join(); c4.join(); h.at(max(21.0, (back_stream or t_back) + 2.0)); h.stop()
+    verdict(follow is not None and none_line is not None, f"resize followed {follow}, then the source picked nothing at {none_line}")
+    verdict(not h.all(STREAMING, 7.5, t_back) and not h.all(DESKTOP_FOLLOW, 7.5, t_back),
+            f"nothing selected or restarted from the ask until the Desktop was picked again: streams {h.all(STREAMING, 7.5, t_back)}, followers {h.all(DESKTOP_FOLLOW, 7.5, t_back)}")
+    verdict(back_stream is not None and len(h.all(STREAMING, t_back)) == 1,
+            f"the Desktop picked again streams once at the listed size: {h.all(STREAMING, t_back)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # A disconnect during a withheld listing: with no devices left the pending capture move must not start the
+    # Desktop; reconnecting later starts it once at the listed size.
+    print("  disconnect: every device leaves while the resized display's listing is withheld, then reconnects", flush=True)
+    h, l, lp = setup("fitorder-disconnect")
+    c1 = client(h, out, "fitorder-disconnect-c1", 10.5, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-disconnect-c2", 4.0, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    c1.join(); c2.join()
+    h.at(12.5)
+    leaves = h.all(r"^Client left")
+    last_leave = max(leaves) if leaves else 12.0
+    write(lp, "1")
+    h.at(16.0)
+    t_back = h.now() + 0.2
+    c3 = client(h, out, "fitorder-disconnect-c3", 6, ipad_args(), start=t_back)
+    back_stream = h.wait_for(STREAMING, t_back, t_back + 6.0)
+    c3.join(); h.at(max(20.0, (back_stream or t_back) + 2.0)); h.stop()
+    verdict(follow is not None and len(leaves) >= 2, f"both clients left during the withheld listing: follow {follow}, leaves {leaves}")
+    verdict(not h.all(STREAMING, 7.5, t_back) and not h.all(DESKTOP_FOLLOW, 7.5, t_back),
+            f"no capture started while the listing was withheld or with nobody connected: streams {h.all(STREAMING, 7.5, t_back)}, followers {h.all(DESKTOP_FOLLOW, 7.5, t_back)}")
+    verdict(back_stream is not None and len(h.all(STREAMING, t_back)) == 1,
+            f"reconnecting starts one capture at the listed size: {h.all(STREAMING, t_back)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, kept through the disconnect: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # Lock during the pending listing: no capture move while locked even after the listing arrives; on unlock the
+    # Desktop resumes once at the listed size, keeping the display.
+    print("  lock: the Mac locks while the resized display's listing is withheld, the listing arrives locked, then unlocks", flush=True)
+    h, l, lp = setup("fitorder-lock")
+    c1 = client(h, out, "fitorder-lock-c1", 21, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-lock-c2", 15, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 0.2)
+    lock_at = h.now(); write(l, "1")
+    locked = h.wait_for(r"^Locked: this Mac's screen is locked", lock_at, lock_at + 3.0)
+    h.at((locked or lock_at) + 0.4)
+    write(lp, "1")
+    h.at((locked or lock_at) + 3.0)
+    unlock_at = h.now(); write(l, "0")
+    resumed = h.wait_for(STREAMING, unlock_at, unlock_at + 6.0)
+    c1.join(); c2.join(); h.at(max(21.0, (resumed or unlock_at) + 2.0)); h.stop()
+    verdict(follow is not None and locked is not None, f"resize followed {follow}, then the Mac locked at {locked}")
+    verdict(not h.all(STREAMING, 7.5, unlock_at) and not h.all(DESKTOP_FOLLOW, 7.5, unlock_at),
+            f"nothing restarted or moved to the listed display from the ask until unlock: streams {h.all(STREAMING, 7.5, unlock_at)}, followers {h.all(DESKTOP_FOLLOW, 7.5, unlock_at)}")
+    verdict(resumed is not None and len(h.all(STREAMING, unlock_at)) == 1,
+            f"unlocking resumes the Desktop once at the listed size: {h.all(STREAMING, unlock_at)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # WindowServer can take Sill's display away altogether (for example, this session goes off
+    # console). Interrupt a slow mode operation with that lifecycle, then try another size on return.
+    print("  role: the display goes while a mode operation is pending, then the replacement can still resize", flush=True)
+    d, l = files(out, "fitorder-role", STANDIN, "0")
+    h = Host(out, "fitorder-role", {"SILL_TEST_HEADLESS": d, "SILL_TEST_LOCKED_FILE": l, "SILL_TEST_VD_STEPS": "late"})
+    c1 = client(h, out, "fitorder-role-c1", 21, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 7.0)
+    c2 = client(h, out, "fitorder-role-c2", 16, ipad_args(), start=7.0)
+    h.at(7.8); write(l, "2")
+    gone = h.wait_for(OFF_CONSOLE_REMOVED, 7.8, 11.5)
+    back_at = h.now() + 0.2
+    h.at(back_at); write(l, "0")
+    made_again = h.wait_for(CREATED, back_at, back_at + 5)
+    live_again = h.wait_for(STREAMING, made_again or back_at, back_at + 6)
+    phone_at = h.now() + 0.2
+    c3 = client(h, out, "fitorder-role-c3", 7, iphone_args(), start=phone_at)
+    tried_again = h.wait_for(r"^Headless display: .*not followed in place.*next one is made at 589×1189 pt", phone_at, phone_at + 6)
+    c1.join(); c2.join(); c3.join(); h.stop()
+    verdict(gone is not None and len(h.all(OFF_CONSOLE_REMOVED)) == 1, f"only the off-console transition removed the said display: {gone}")
+    verdict(made_again is not None and live_again is not None, f"back on the console, the Desktop resumed on a new display: {made_again}, {live_again}")
+    verdict(tried_again is not None, f"the replacement was not left busy; the phone's resize reached the mode operation again: {tried_again}")
+
+    # The listing withheld for 10 s and then available: below the 15 s timeout the old capture keeps streaming, then
+    # the Desktop restarts once at the listed size; there is no rollback.
+    print("  listing10: the resized display's listing is withheld for 10 s, then arrives before the 15 s timeout", flush=True)
+    h, l, lp = setup("fitorder-listing10")
+    c1 = client(h, out, "fitorder-listing10-c1", 25, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-listing10-c2", 23, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    h.at((follow if follow is not None else 11.0) + 10.25)
+    avail = h.now(); write(lp, "1")
+    restart = h.wait_for(DESKTOP_FOLLOW, avail - 0.05, avail + 5.0)
+    after = h.wait_for(STREAMING, (restart or avail) - 0.05, avail + 6.0)
+    c1.join(); c2.join(); h.at(max(25.0, avail + 5.0)); h.stop()
+    verdict(follow is not None, f"resize followed while listing withheld: {follow}")
+    verdict(not h.all(STREAMING, 7.5, avail - 0.05) and not h.all(DESKTOP_FOLLOW, 7.5, avail - 0.05),
+            f"no restart from the ask during the 10 s wait: streams {h.all(STREAMING, 7.5, avail)}, followers {h.all(DESKTOP_FOLLOW, 7.5, avail)}")
+    verdict(restart is not None and "1720×1290" in (h.first(DESKTOP_FOLLOW, avail - 0.05)[1] or ""), f"the late listing restarts the Desktop at its size: {h.all(DESKTOP_FOLLOW)}")
+    verdict(after is not None and len(h.all(STREAMING, avail - 0.05)) == 1,
+            f"one restart after the late listing: {h.all(STREAMING, avail - 0.05)}")
+    verdict(not h.all(SCK_ROLLBACK), f"the listing came before the timeout: no rollback: {h.all(SCK_ROLLBACK)}")
+    try:
+        with open(os.path.join(out, "fitorder-listing10-c1.client.log")) as log:
+            seconds_with_frames = [float(t) for t, frames in re.findall(r"^t=\s*([0-9.]+)s frames=\s*(\d+)", log.read(), re.M) if int(frames)]
+    except FileNotFoundError:
+        seconds_with_frames = []
+    verdict(any(9 <= t <= 14 for t in seconds_with_frames),
+            f"the first client still received frames during the delayed listing: {seconds_with_frames}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+    # The listing is never available: after 15 s the display returns to the working size in place and the old capture
+    # keeps streaming; the display is never removed and nothing restarts.
+    print("  never: the resized display is never listed; after 15 s it returns to the working size in place", flush=True)
+    h, l, lp = setup("fitorder-never")
+    c1 = client(h, out, "fitorder-never-c1", 25, iphone_args(), start=1.0)
+    h.wait_for(STREAMING, 1.0, 8.0)
+    h.at(7.0); write(lp, "0")
+    c2 = client(h, out, "fitorder-never-c2", 21, ipad_args(), start=7.5)
+    follow = wait_follow(h, 7.5, "1720×1290", 12.5)
+    f_at = follow if follow is not None else 11.0
+    rollback = h.wait_for(SCK_ROLLBACK, f_at + 10.0, f_at + 20.0)
+    landed = h.wait_for(r"^Headless display: in place .*; at 589×1189 @2× at \+\d+ ms", rollback or 24.0, h.now() + 3)
+    if landed is not None:
+        write(lp, "1")   # the catalog now sees the restored mode; it needs no restart
+    c1.join(); c2.join(); h.at(max(24.0, (landed or rollback or 24.0) + 2.5)); h.stop()
+    verdict(follow is not None, f"resize followed while listing withheld: {follow}")
+    verdict(landed is not None and rollback is not None and follow is not None and 14.0 <= rollback - follow <= 17.5,
+            f"after 15 s unlisted, the display reads the working size again: rollback {rollback}, landed {landed} (follow {follow})")
+    verdict(len(h.all(SCK_ROLLBACK)) == 1, f"one rollback line: {h.all(SCK_ROLLBACK)}")
+    verdict(not h.all(STREAMING, 7.5, (rollback if rollback is not None else 24.0) + 2.0) and not h.all(DESKTOP_FOLLOW, 7.5),
+            f"the old capture keeps streaming, nothing restarts: streams {h.all(STREAMING, 7.5)}, followers {h.all(DESKTOP_FOLLOW, 7.5)}")
+    verdict(len(h.all(CREATED)) == 1 and not h.all(REMOVED), f"one display, never removed: created {h.all(CREATED)}, removed {h.all(REMOVED)}")
+
+
 def run_nosize(out):
     print("== nosize: a screenless Mac; a client that sends no viewport", flush=True)
     d, l = files(out, "nosize", STANDIN, "0")
@@ -871,7 +1112,8 @@ def main():
                       ("waiting", run_waiting), ("sleep", run_sleep), ("goneasleep", run_goneasleep), ("dropoff", run_dropoff),
                       ("after", run_after), ("nodevice", run_nodevice), ("lidclose", run_lidclose), ("tapwake", run_tapwake),
                       ("ownlid", run_ownlid), ("ownlidawake", run_ownlidawake),
-                      ("size", run_size), ("fit", run_fit), ("fitretry", run_fit_retry), ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
+                      ("size", run_size), ("fit", run_fit), ("fitretry", run_fit_retry), ("fitorder", run_fitorder),
+                      ("screen60", run_screen60), ("nosize", run_nosize), ("software120", run_software120),
                       ("raise", run_raise), ("raiseno", run_raiseno), ("guard", run_guard), ("guardok", run_guardok),
                       ("guardkill", run_guardkill), ("hang", run_hang),
                       ("offconsole", run_offconsole), ("kept", run_kept), ("switchoff", run_switchoff),
