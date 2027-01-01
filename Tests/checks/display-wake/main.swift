@@ -347,6 +347,7 @@ check(W.Activity.allCases.allSatisfy { a in
 }, "every line is one line, ending in a full stop")
 // kIOReturnNotPrivileged, 0xe00002c1.
 let notPrivileged = Int32(bitPattern: 0xe000_02c1)
+eq(W.pictureAskedLine(device: "iPhone (iPhone19,4)", source: "the Desktop"), "Picture asked: iPhone (iPhone19,4) asked for the Desktop while the display reads asleep.", "a picture asked while the display reads asleep")
 eq(W.failedLine(notPrivileged),
    "Could not wake the display: macOS refused to declare user activity (IOKit error 0xe00002c1). A sleeping display stays dark until someone wakes it at the Mac.",
    "the refusal's line, its code in hex")
