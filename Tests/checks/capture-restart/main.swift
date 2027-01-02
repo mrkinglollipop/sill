@@ -677,7 +677,7 @@ do {
 
     let refusedStart = body("private func beginPermissionRetry(", before: "private func deferElectiveRestart(")
     let captureDecision = body("private func applyCaptureDecision(", before: "private func waitForSwitch(")
-    check(refusedStart.contains("await applyCaptureDecision(decision, duringStart: true)") &&
+    check(refusedStart.contains("await applyCaptureDecision(decision, duringStart: true, device: selecting?.device)") &&
           refusedStart.contains("active = .none") &&
           captureDecision.contains("if !duringStart, decision.deselect") &&
           refusedStart.contains("await lockedMidSwitch(source)"),

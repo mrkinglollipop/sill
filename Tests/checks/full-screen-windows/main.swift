@@ -636,8 +636,17 @@ check("a tap, a click, a key and text are a device's input, a move and a scroll 
 check("a viewport sizes nothing there", host.contains("if asItIs != nil { return }\n"))
 check("the menu bar is in the picture while macOS shows it", host.contains("if #available(macOS 14.2, *) { filter.includeMenuBar = true }"))
 check("the lights reach a window by its ID, listed or not", host.contains("if found == nil { found = await catalog.resolveWindow(id: cmd.id) }"))
-check("a thumbnail tapped with Bring Windows to the Desktop on: by itself at once, the Desktop not shown first",
-      host.range(of: "if let id = listed, catalog.fullScreen[id] != nil {").map { a in host.range(of: "if active != .desktop { await handlePick(.desktop, why: .picked(device: device, fromNothing: active == .none)) }").map { a.lowerBound < $0.lowerBound } ?? false } ?? false)
+if let start = host.range(of: "    private func bringToDesktop(") {
+    let bring = host[start.upperBound...].prefix(4000)
+    let full = bring.range(of: "if let id = listed, catalog.fullScreen[id] != nil {")
+    let window = bring.range(of: "await handlePick(.window(id),")
+    let desktop = bring.range(of: "await handlePick(.desktop,")
+    let beforeDesktop = desktop.map { bring[..<$0.lowerBound] }
+    check("a full-screen thumbnail is picked for its connection before offering the Desktop",
+          full != nil && window != nil && desktop != nil && full!.lowerBound < window!.lowerBound
+          && window!.lowerBound < desktop!.lowerBound
+          && beforeDesktop?.contains("device: connection)\n            return") == true)
+} else { check("Bring to Desktop handles a full-screen thumbnail", false) }
 check("the list leaves the toolbar's window out and marks what is in full screen", catalog.contains("filter { $1.listable && !strips.contains($1.id) }")
       && catalog.contains("if look.fullScreen[w.windowID] != nil { info.fullScreen = true }"))
 check("the list has the windows in the Dock marked, and nothing that streams or launches one goes by them",
@@ -646,7 +655,7 @@ check("the list has the windows in the Dock marked, and nothing that streams or 
 check("minimized while it streams: the Desktop, by the host itself, for no device asks while the window is listed",
       host.contains("if catalog.minimized[id] != nil { missingPolls = 0; await select(.desktop, why: .minimized); return }"))
 check("a pick brings it out before anything that streams is touched", host.range(of: "guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }").map { a in
-      host[a.upperBound...].prefix(200).contains("await handlePick(source, why: why, caller: caller)") } == true)
+      host[a.upperBound...].prefix(260).contains("await handlePick(source, why: why, caller: caller, device: device)") } == true)
 check("the stage makes no display for a window in the Mac's full screen", stage.contains("if placement?.windowID != p.windowID, WindowSizer.isFullScreen(p.element) { throw Failure.inFullScreen }\n\n        // (3)"))
 
 print("\(passes) passed, \(fails) failed; \(looks) looks, \(restarts) pictures made again, \(brought) Spaces brought, \(slidAway) slides away from a full screen")
