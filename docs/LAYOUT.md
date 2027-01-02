@@ -527,7 +527,7 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   the shown display's, given as the capture is asked for it, SILL_TEST_SYNTHETIC_DISPLAY=<display ID> streams that
   display's capture in the pattern's place), `HEVCEncoder` (VideoToolbox with one frame inside, two
   for a hardware stream at 90 fps and up, a
-  one-slot mailbox behind them and a hang watchdog; hardware or software; says
+  one-slot mailbox behind them and a watchdog for hangs and sustained frame errors; hardware or software; says
   whether a stalled frame came back; gives a stream whose session settled in
   the slow state a new one), `HEVCLevel` (the 60,000 frames a second a hardware session is told to expect, since
   the engine goes slow after three seconds' worth of frames at the rate it is told, and the tier and level put back

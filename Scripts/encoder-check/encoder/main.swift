@@ -14,6 +14,7 @@ import QuartzCore
 
 setvbuf(stdout, nil, _IOLBF, 0)
 Inject.install()
+let onlyErrors = CommandLine.arguments.dropFirst().first == "errors"
 let onlyE7 = CommandLine.arguments.dropFirst().first == "E7"
 // Read before any encoder is made, so a TEST line from SILL_TEST_ENCODER_RECYCLE prints here, not
 // inside E1's "prints nothing when made".
@@ -47,9 +48,10 @@ func capturingStdout(_ body: () -> Void) -> String {
     return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
 }
 
-func makeEncoder(software: Bool = false, quiet: Bool = false, initialAverage: Int? = nil) -> HEVCEncoder {
+func makeEncoder(software: Bool = false, quiet: Bool = false, initialAverage: Int? = nil,
+                 canRecoverFromErrors: @escaping () -> Bool = { true }) -> HEVCEncoder {
     try! HEVCEncoder(width: 16, height: 16, fps: 60, bitrate: 1_000_000, prioritizeSpeed: false, software: software, quiet: quiet,
-                     initialAverage: initialAverage)
+                     initialAverage: initialAverage, canRecoverFromErrors: canRecoverFromErrors)
 }
 
 /// Output times, thread-safe.
@@ -159,6 +161,92 @@ func probesThenSettle(_ n: Int, settle: Double) -> (ok: [Bool], alive: [Int]) {
     let to = probeSeqNow
     Thread.sleep(forTimeInterval: settle)
     return (ok, Tracker.alive.filter { $0 >= from && $0 <= to })
+}
+
+// Fast errors free the mailbox; the watchdog must still notice continuous failures.
+if !onlyE7 {
+    let capture = DispatchQueue(label: "capture.errors")
+    for software in [false, true] {
+        for callback in [false, true] {
+            FakeVT.reset(plan: { _, _, _, _ in callback ? .error : .refuse(after: 0) })
+            _ = Stats.shared.take()
+            let enc = makeEncoder(software: software)
+            let reports = Outputs()
+            enc.onHung = { reports.add(key: false) }
+            let started = feed(enc, count: 144, from: 90_000, capture: capture)
+            let elapsed = reports.all.first.map { $0 - started }
+            let mode = "\(software ? "software" : "hardware") \(callback ? "callback errors" : "refusals")"
+            let stats = Stats.shared.take()
+            expect(stats[callback ? "enc.error" : "enc.refused", default: 0] > 1 && stats["enc.out"] == nil,
+                   "\(mode): stand-in must keep returning errors, with no successful outputs")
+            expect(elapsed.map { $0 >= 1.45 && $0 < 2.25 } == true, "\(mode): watchdog at \(elapsed ?? -1) s")
+            expect(enc.isDead && reports.all.count == 1, "\(mode): watchdog did not give up exactly once")
+        }
+    }
+
+    do {
+        // No repaint between bursts: old failures must not time the new burst.
+        FakeVT.reset(plan: { _, _, _, _ in .refuse(after: 0) })
+        let enc = makeEncoder(software: true)
+        feed(enc, count: 1, capture: capture)
+        Thread.sleep(forTimeInterval: 1.6)
+        expect(!enc.isDead, "a single refusal on a still screen tripped the watchdog")
+        feed(enc, count: 31, fps: 30, from: 1, capture: capture)
+        Thread.sleep(forTimeInterval: 0.75)
+        feed(enc, count: 31, fps: 30, from: 32, capture: capture)
+        expect(!enc.isDead, "refusals on either side of an idle screen were counted together")
+    }
+
+    do {
+        FakeVT.reset(plan: { _, call, _, _ in (call % 30 == 0) ? .returnAfter(0.005) : .error })
+        let enc = makeEncoder(software: true)
+        let frames = Outputs()
+        enc.onEncoded = { _, key, _, _ in frames.add(key: key) }
+        feed(enc, count: 75, fps: 30, capture: capture)
+        expect(frames.all.count >= 2, "the encoder did not deliver its two good frames")
+        expect(!enc.isDead, "a good frame did not break the error run")
+    }
+
+    do {
+        FakeVT.reset(plan: { _, _, _, _ in .refuse(after: 0) })
+        let enc = makeEncoder()
+        let old = FakeVT.lastSession
+        feed(enc, count: 31, fps: 30, capture: capture)
+        enc.setLayers(true)
+        feed(enc, count: 36, fps: 30, from: 31, capture: capture)
+        expect(!FakeVT.callsOf(old + 1).isEmpty, "the replacement session did not take over")
+        expect(!enc.isDead, "refusals from two different sessions were counted together")
+    }
+
+    do {
+        FakeVT.reset(plan: { _, _, _, _ in .refuse(after: 0) })
+        let enc = makeEncoder(software: true)
+        feed(enc, count: 1, capture: capture)
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.12)
+            enc.requestKeyframe()
+        }
+        expect(!enc.isDead, "retrying the same still picture tripped the watchdog")
+    }
+
+    do {
+        FakeVT.reset(plan: { _, _, _, _ in .error })
+        let locked = Shared(true)
+        let enc = makeEncoder(software: true, canRecoverFromErrors: { !locked.value })
+        let reports = Outputs()
+        enc.onHung = { reports.add(key: false) }
+        feed(enc, count: 72, fps: 30, capture: capture)
+        expect(!enc.isDead, "prompt errors while locked tripped the watchdog")
+        locked.value = false
+        let started = feed(enc, count: 72, fps: 30, from: 72, capture: capture)
+        let elapsed = reports.all.first.map { $0 - started }
+        expect(elapsed.map { $0 >= 1.45 && $0 < 2.25 } == true,
+               "unlock: watchdog at \(elapsed ?? -1) s, instead of timing fresh errors")
+    }
+}
+if onlyErrors {
+    print(failures == 0 ? "PASS: \(checks) checks" : "FAIL: \(failures) of \(checks) checks")
+    exit(failures == 0 ? 0 : 1)
 }
 
 // E3: what a stuck encoder keeps for good: the one frame inside it, whether it stuck on its first

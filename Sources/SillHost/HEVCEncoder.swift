@@ -21,9 +21,10 @@ import StreamProtocol
 ///   once was measured against the hardware's slow state and dropped (CLAUDE.md, "The 33 fps
 ///   plateau").
 /// - A watchdog on its own queue declares the session dead when a frame has been inside VT
-///   `hangAfter` seconds without an output. The owner is told (`onHung`) and starts over on the
-///   software encoder, and leaves it again once a re-check finds the hardware keeping up with the
-///   stream (StreamCoordinator, EncoderProbe). It has fired for two different reasons:
+///   `hangAfter` seconds, or VT keeps returning errors instead of pictures for that long.
+///   The owner is told (`onHung`) and starts over on the software encoder, and leaves it again
+///   once a re-check finds the hardware keeping up with the stream (StreamCoordinator,
+///   EncoderProbe). A frame has gone overdue for two different reasons:
 ///   - Stuck. 2026-09-22 the Mac's hardware encoder wedged system-wide for about three hours: a
 ///     fresh session in a fresh process never returned a single frame. With the old direct call
 ///     that froze the capture queue, then `stopCapture`, then every later source switch.
@@ -79,7 +80,7 @@ final class HEVCEncoder {
     /// What the server goes by to leave a frame out for a slower device (DevicePace): when it was shown, in seconds, and whether no later frame needs it
     /// (kCMSampleAttachmentKey_IsDependedOnByOthers said false: "A frame is considered droppable if and only if" it does, CMSampleBuffer.h).
     struct Note { let pts: Double; let leavable: Bool }
-    /// The session stopped returning frames. Called once, on the watchdog's queue. The encoder is
+    /// The session stopped producing frames. Called once, on the watchdog's queue. The encoder is
     /// dead afterwards: it drops every further frame.
     var onHung: (() -> Void)?
     /// For a session given up on (the watchdog, or `abandon`) with a frame still inside: called on a
@@ -121,6 +122,11 @@ final class HEVCEncoder {
     var lastPicture: CVPixelBuffer? { lock.lock(); defer { lock.unlock() }; return lastFrame }
     /// The watchdog gave up on this session (not `abandon`): its deinit says whether the frame came back.
     private var hungReported = false
+    /// Only new captured pictures can extend this run. Idle time and keyframe retries cannot.
+    /// Guarded by `lock`, like the mailbox.
+    private var errorRun: (first: CFTimeInterval, last: CFTimeInterval)?
+    private var errorsReported = false
+    private let canRecoverFromErrors: () -> Bool
     /// Stats for Nerds (docs/stats-plan.md): the time each frame that came back encoded spent inside VideoToolbox since
     /// the last `takeEncodeTimes`, as a count, a sum and the longest: the turnaround `frameReturned` measures already
     /// for the slow state, added up, nothing more per frame. And `age`, from its capture to its coming back: what the Mac's
@@ -149,6 +155,7 @@ final class HEVCEncoder {
     private let watchdogQueue = DispatchQueue(label: "sill.encode.watchdog", qos: .utility)
     private var watchdog: DispatchSourceTimer?
     static let hangAfter: CFTimeInterval = 1.5
+    private static let errorGap: CFTimeInterval = 0.5
     /// A hardware stream session that settles in the slow state is replaced (`EncoderSlowState`).
     /// Measured alone on the engine (CLAUDE.md, "The 33 fps plateau"): the resumed motion ran at
     /// 57 fps against 34 without it. False keeps each session for the stream's life.
@@ -170,11 +177,12 @@ final class HEVCEncoder {
     /// the bitrate it was made with (also the ceiling). Never above `bitrate`.
     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeSpeed: Bool, software: Bool = false,
          quiet: Bool = false, hdr: HDRChoice = .off, room: Double = HDRPolicy.sillsSaid, layers: Bool = false,
-         initialAverage: Int? = nil) throws {
+         initialAverage: Int? = nil, canRecoverFromErrors: @escaping () -> Bool = { true }) throws {
         self.width = width
         self.height = height
         self.software = software
         self.quiet = quiet
+        self.canRecoverFromErrors = canRecoverFromErrors
         self.fps = fps
         self.bitrate = bitrate
         let startAverage = min(bitrate, max(1, initialAverage ?? bitrate))
@@ -300,6 +308,7 @@ final class HEVCEncoder {
     /// The watchdog gave up on this session. The owner checks this after installing an encoder,
     /// because a hang report that arrived mid-switch was ignored (see StreamCoordinator).
     var isDead: Bool { lock.lock(); defer { lock.unlock() }; return mailbox.dead }
+    var failedByErrors: Bool { lock.withLock { errorsReported } }
 
     /// Give up on this session quietly: no watchdog report, no `enc.hung`. A probe calls this when
     /// its frame has not come back in time, since the owner already knows. True when that frame
@@ -553,6 +562,7 @@ final class HEVCEncoder {
         var retired: VTCompressionSession?
         if let next = replacement {
             replacement = nil
+            errorRun = nil
             retired = session
             session = next.session
             self.session = next.session
@@ -577,7 +587,10 @@ final class HEVCEncoder {
         lock.lock()
         let now = CACurrentMediaTime()
         let handOver = mailbox.handOver(id, pts: frame.pts, now: now)
-        if handOver != nil, retired != nil { slowState?.swapped(at: now) }
+        if handOver != nil, retired != nil {
+            errorRun = nil  // The final callback from the retired session has now drained.
+            slowState?.swapped(at: now)
+        }
         lock.unlock()
         guard let handOver else { return }   // the watchdog gave up during the preflight
         if handOver.ptsFixed { bump("enc.ptsFixed") }
@@ -617,7 +630,7 @@ final class HEVCEncoder {
             // would call a transient error a hang and drop the stream to the software encoder.
             bump("enc.refused")
             if forced { retryKeyframe() }
-            frameReturned(id, bytes: nil, captured: nil)
+            frameReturned(id, bytes: nil, captured: captured)
         }
     }
 
@@ -658,6 +671,21 @@ final class HEVCEncoder {
             }
         }
         let outcome = mailbox.returned(id, now: now)
+        switch outcome {
+        case .freed, .next:
+            if bytes != nil {
+                errorRun = nil
+            } else if captured != nil, !quiet {
+                if canRecoverFromErrors() {
+                    let first = errorRun.flatMap { now - $0.last <= Self.errorGap ? $0.first : nil } ?? now
+                    errorRun = (first, now)
+                } else {
+                    errorRun = nil
+                }
+            }
+        case .late, .duplicate:
+            break
+        }
         // Queued before the lock is released, like every frame let in (`admitLocked`).
         if case .next(let frame, let next) = outcome { encodeQueue.async { [weak self] in self?.submit(frame, id: next) } }
         lock.unlock()
@@ -685,16 +713,34 @@ final class HEVCEncoder {
     /// point; that thread is abandoned with the session.
     private func checkWatchdog() {
         lock.lock()
-        let hung = mailbox.giveUpIfHung(now: CACurrentMediaTime(), after: Self.hangAfter)
+        let now = CACurrentMediaTime()
+        let hung = mailbox.giveUpIfHung(now: now, after: Self.hangAfter)
+        var failed = false
+        if !mailbox.dead, replacement == nil, let run = errorRun,
+           run.last - run.first >= Self.hangAfter, now - run.last <= Self.errorGap {
+            if canRecoverFromErrors() {
+                failed = true
+                errorsReported = true
+                mailbox.giveUp()
+            } else {
+                errorRun = nil
+            }
+        }
         var spare: VTCompressionSession?
-        if hung { hungReported = true; lastFrame = nil; spare = replacement?.session; replacement = nil }   // lastFrame: 8+ MB at Retina size, no longer needed
+        if hung || failed {
+            hungReported = hung
+            lastFrame = nil   // 8+ MB at Retina size, no longer needed
+            spare = replacement?.session
+            replacement = nil
+        }
         lock.unlock()
-        guard hung else { return }
+        guard hung || failed else { return }
         if let spare { Self.retire(spare) }
         watchdog?.cancel()
         bump("enc.hung")
         if !quiet {
-            print("Encoder (\(software ? "software" : "hardware") HEVC \(width)×\(height)) returned nothing for \(Int(Self.hangAfter * 1000)) ms: giving up on this session")
+            let result = failed ? "returned errors without a frame" : "returned nothing"
+            print("Encoder (\(software ? "software" : "hardware") HEVC \(width)×\(height)) \(result) for \(Int(Self.hangAfter * 1000)) ms: giving up on this session")
         }
         onHung?()
     }
