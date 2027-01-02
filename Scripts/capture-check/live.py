@@ -96,11 +96,14 @@ class Client:
         """(host seconds, active) for each window list that arrived."""
         out = []
         try:
-            for row in open(os.path.join(self.dir, "messages.tsv")):
-                f = row.rstrip("\n").split("\t")
-                if len(f) > 1 and f[1] == "2":
-                    m = re.search(r"active=(.*)$", row)
-                    out.append((self.t0 + float(f[0]), (m.group(1) if m else "").strip()))
+            with open(os.path.join(self.dir, "messages.tsv")) as stream:
+                start = stream.readline().removeprefix("# t0 ")
+                origin = float(start) - self.host.start
+                for row in stream:
+                    f = row.rstrip("\n").split("\t")
+                    if len(f) > 1 and f[1] == "2":
+                        m = re.search(r"active=(.*)$", row)
+                        out.append((origin + float(f[0]), (m.group(1) if m else "").strip()))
         except OSError:
             pass
         return out
@@ -135,8 +138,8 @@ def nothing(active):
     return active.replace(" ", "").startswith('{"none"')
 
 
-# A list's host time is the client's start plus the client's own seconds, which begin at its connection, a little
-# after its start: a list sent at a stop can read up to this much before the stop's line.
+# The dump's epoch aligns the two clocks; scheduling or buffering the host's stdout can still delay
+# when its matching line is read.
 SKEW = 0.5
 
 
@@ -193,7 +196,7 @@ def case_stopping(out):
     if gave:
         after = [t for t in st if t > gave[0][0]]
         verdict(not after, f"stopping: nothing started after giving up ({after})")
-        nones = [t for t, a in client.lists() if nothing(a) and t > gave[0][0] - 0.1]
+        nones = [t for t, a in client.lists() if nothing(a) and t > gave[0][0] - SKEW]
         verdict(bool(nones), "stopping: the device told nothing streams")
         verdict(gave[0][0] - stops[0] < 40, f"stopping: given up {gave[0][0] - stops[0]:.1f} s after the first stop (the waits' 30.25 s and the six runs)")
 
