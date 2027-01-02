@@ -51,3 +51,10 @@ devices and quiet-GPU conditions remain unverified.
 
 [Per-case evidence](https://drive.google.com/file/d/1tUxd8fb2cXSuwgj7gmWVeUV6lhxf7gdl/view) ·
 [Per-format evidence](https://drive.google.com/file/d/1V-3r1d-LnIr982bekYkK9TlnSeWhDAzX/view)
+One guarded intermediate-display smoke case requested 120 on a virtual Desktop
+limited to 80 Hz. It opened at 60 while the viewport settled, moved to 80 at
+1.10 s, and did not restart again (78.28 delivered fps; 49 ms maximum gap).
+The joined comparator timed out on the timing lock and did not run. The initial
+matrix at `4c14b3ef` was stopped after 38 valid cases on purpose; it is not
+included in the `90daa64d` results.The macOS diagnostic release host, generic iOS Simulator Release build (no boot),
+five focused suites and all 25 repository rules passed.
