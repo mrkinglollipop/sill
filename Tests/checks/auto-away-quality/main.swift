@@ -204,4 +204,57 @@ check(cappedSoftware.choice == .init(bits: 1_200_000, scale: 0.5, fps: 60),
 cappedSoftware.softwareEncoderStalled()
 check(cappedSoftware.choice == .init(bits: 1_200_000, scale: 0.5, fps: 60),
       "a watchdog restart does not raise a lower bitrate or pixel limit")
+func checkAdaptiveCadence() {
+    let adaptive = AutoAwayQuality.Limits(bitsPer60: 8_000_000, scale: 1, rates: [120, 60, 30],
+                                          adaptiveCadence: true)
+    var quality = AutoAwayQuality(limits: adaptive, protectOpening: true)
+    check(quality.choice.fps == 60 && quality.heldFPS == 60, "an adaptive away opening uses 60 fps")
+    func second(ready: Bool = true, age: Int? = 70, gap: Bool = false,
+                drops: Int = 0, ms: Double = 4, captured: Int? = nil) -> AutoAwayQuality.Move? {
+        var reading = AutoBitrate.Second(link: .init(sent: quality.choice.fps, withheld: 0, taken: 100_000,
+                                                     waiting: 0, heard: true),
+                                           ageMs: age, carriedKbps: nil, cameKbps: nil,
+                                           capturedFrames: captured ?? quality.choice.fps, videoBytes: 100_000)
+        reading.cadenceGap = gap
+        return quality.close(reading, keyframe: 0, cadenceHasRoom: ready,
+                             cadenceLoad: .init(averageMs: ms, dropped: drops))
+    }
+    for _ in 0..<9 { _ = second(ready: false) }
+    check(quality.choice.fps == 60, "picture age alone does not prove room for 120")
+    for _ in 0..<9 { _ = second(age: nil) }
+    check(quality.choice.fps == 60, "stale or missing age cannot promote")
+    for _ in 0..<9 { _ = second(ms: 11) }
+    check(quality.choice.fps == 60, "an encoder above the 120 fps budget cannot promote")
+    var rise: AutoAwayQuality.Move?
+    for _ in 0..<6 where rise == nil { rise = second() }
+    check(rise?.to.fps == 120 && rise?.from.scale == rise?.to.scale && rise?.from.bits == rise?.to.bits,
+          "after steady reports and measured room, promote cadence without size or bitrate")
+    let runningHigh = quality
+    _ = second(captured: 0)
+    check(second(gap: true) == nil && quality.choice.fps == 120,
+          "the first repaint after a still picture is not a delivery gap")
+    quality = runningHigh
+    _ = second(captured: 30)
+    check(second(gap: true, captured: 30)?.to.fps == 60,
+          "a moving 30 fps source at 120 still falls back on a receive gap")
+    quality = runningHigh
+    let rejected = second(gap: true)
+    check(rejected?.to.fps == 60 && rejected?.from.scale == rejected?.to.scale,
+          "one receiver gap drops cadence at the same size")
+    let lowProposal = quality
+    quality = runningHigh
+    quality.deferCadenceFallback(from: lowProposal)
+    check(quality.choice.fps == 120, "a denied elective change leaves the running capture untouched")
+    check(second()?.to.fps == 60, "a denied fallback stays due even after the gap has passed")
+    for _ in 0..<7 { _ = second() }
+    check(quality.choice.fps == 60, "a first failure prevents immediate retrial")
+    for _ in 0..<15 where quality.choice.fps == 60 { _ = second() }
+    check(quality.choice.fps == 120, "steady delivery earns another try after a wait")
+    let busy = second(drops: 12, ms: 11)
+    check(busy?.to.fps == 60 && busy?.from.scale == busy?.to.scale, "encoder pressure sheds cadence without shrinking a fresh picture")
+    for _ in 0..<25 { _ = second() }
+    check(quality.choice.fps == 60, "each failure lengthens the wait before the next trial")
+}
+checkAdaptiveCadence()
+
 exit(failures == 0 ? 0 : 1)

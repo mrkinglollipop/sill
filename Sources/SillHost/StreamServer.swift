@@ -148,6 +148,8 @@ final class StreamServer {
         var backlogFloor = 0         // pre-existing remote-door pacing on the LAN
         var remoteLastReached: Int?
         var remoteUsualAge: (ms: Int, at: TimeInterval)?
+        var remoteAgeSteady = false
+        var remoteGapAt = -TimeInterval.infinity
         /// Home clients: frame pacing, in-flight keyframe wave and deferred recovery requests.
         var homePacing = HomePacing()
         /// Its link (docs/remote-bundle-plan.md §6): this second's frames sent and withheld (not
@@ -2078,10 +2080,16 @@ final class StreamServer {
                 client.remoteLastReached = ack
                 let usual = client.remoteUsualAge.flatMap { uptime - $0.at < 1.6 ? $0.ms : nil }
                 // A relay can ACK for the device. Its TCP reading cannot tell us what that device carries.
-                let carried = client.route.origin == .relay ? nil : client.remoteQueue.carriedBits.map { $0 / 1000 }
+                let direct = client.route.origin != .relay
+                let carried = direct ? client.remoteQueue.carriedBits.map { $0 / 1000 } : nil
+                let cadenceCapacity = direct ? (client.remoteQueue.recentCarriedKbps(at: uptime)
+                                                ?? client.openingACK.recentKbps(at: uptime)) : nil
                 let sample = AutoBitrate.Second(link: second, ageMs: usual, carriedKbps: carried, cameKbps: nil,
                                                 queued: remoteWaiting(client, reached: ack), crossed: crossed, videoBytes: videoTaken,
-                                                openingHasRoom: client.route.origin != .relay && client.openingACK.proven(at: uptime))
+                                                openingHasRoom: direct && client.openingACK.proven(at: uptime),
+                                                cadenceCapacityKbps: cadenceCapacity, cadenceAgeStable: usual != nil && client.remoteAgeSteady,
+                                                cadenceGap: uptime - client.remoteGapAt < 1.6)
+                client.remoteGapAt = -.infinity
                 awaySeconds.append((client.connection, sample, client.lastRemoteKeyframe.bytes))
             }
             // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
@@ -2765,7 +2773,14 @@ final class StreamServer {
                         if client.route.isAway {
                             let uptime = ProcessInfo.processInfo.systemUptime
                             client.remoteQueue.report(rttMs: stats.rttMs, now: uptime)
+                            if (stats.frameGapMs ?? 0) >= 250 { client.remoteGapAt = uptime }
+                            let lastAge = client.remoteUsualAge
                             client.remoteUsualAge = AutoBitrate.usual(ageMs: stats.frameAgeMs, rttMs: stats.rttMs).map { ($0, uptime) }
+                            if let lastAge, let age = client.remoteUsualAge {
+                                client.remoteAgeSteady = uptime - lastAge.at < 1.6 && abs(Double(age.ms) - Double(lastAge.ms)) <= 30
+                            } else {
+                                client.remoteAgeSteady = false
+                            }
                         }
                         self.onClientStats?(c, stats)
                     }

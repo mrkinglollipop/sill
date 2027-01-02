@@ -44,6 +44,11 @@ struct AutoBitrate: Equatable {
         var videoBytes: Int? = nil
         /// Existing startup picture and catalog traffic proved room on this receiver's route.
         var openingHasRoom = false
+        /// Recent acknowledged capacity, where it cannot instead be a relay's.
+        var cadenceCapacityKbps: Int? = nil
+        var cadenceAgeStable = false
+        /// The receiver measured an inter-frame gap, independent of wall clock/age.
+        var cadenceGap = false
     }
 
     /// How old the usual picture was, from the device's report. That age is by two clocks, and one of them may be wrong by a second. The round trip

@@ -47,6 +47,7 @@ final class ClientStatsReporter: ObservableObject {
                                 // a name changed during a session reaches the Mac within a second.
                                 name: CustomDeviceName.sent(stored: UserDefaults.standard.string(forKey: CustomDeviceName.key),
                                                             pinned: client.sessionPinnedMacID != nil))
+        stats.frameGapMs = s.frameGapMs
         // Share Camera's second, once the camera has run this session (StreamClient+Camera).
         client.cameraStatsFields(&stats)
         // A line for the Mac's log (StreamClient.noteForMac), to a paired Mac alone.
