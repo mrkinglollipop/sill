@@ -136,7 +136,10 @@ def never():
         one = Device(host.port, "sound-one")
         t0 = one.first(FRAME)
         until(t0 + 7); one.pick()
-        until(t0 + 15); two = Device(host.port, "sound-two"); t1 = time.time()
+        until(t0 + 15)
+        # The host can admit the peer and publish its updated note before Device returns.
+        t1 = time.time()
+        two = Device(host.port, "sound-two")
         until(t1 + 6); end = time.time()
         one.close(); two.close()
     finally:
