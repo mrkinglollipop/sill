@@ -80,8 +80,25 @@ package final class StreamCoordinator {
     /// keeps its share of bits.
     private var configuredStreamBitrate: Int { StreamBits.bitrate(per60: bitrate, fps: fps) }
     private var streamBitrate: Int { min(configuredStreamBitrate, awayChoice?.bits ?? configuredStreamBitrate) }
-    private var awayAuto: AutoAwayQuality?
-    private var awayAverageRefused = false
+    // Opening small or stalling in software does not change the hardware encoder's choices.
+    private var hardwareAwayAuto: AutoAwayQuality?
+    private var softwareAwayAuto: AutoAwayQuality?
+    private var awayAuto: AutoAwayQuality? {
+        get { useSoftwareEncoder ? softwareAwayAuto : hardwareAwayAuto }
+        set {
+            if useSoftwareEncoder { softwareAwayAuto = newValue }
+            else { hardwareAwayAuto = newValue }
+        }
+    }
+    private var hardwareAwayAverageRefused = false
+    private var softwareAwayAverageRefused = false
+    private var awayAverageRefused: Bool {
+        get { useSoftwareEncoder ? softwareAwayAverageRefused : hardwareAwayAverageRefused }
+        set {
+            if useSoftwareEncoder { softwareAwayAverageRefused = newValue }
+            else { hardwareAwayAverageRefused = newValue }
+        }
+    }
     private var awayChoice: AutoAwayQuality.Choice? { awayRunning ? awayAuto?.choice : nil }
     private var awayHeldFPS: Int? { awayRunning ? awayAuto?.heldFPS : nil }
     /// The quality the pipeline runs: the away pair while it runs the away quality (`awayRunning`),
@@ -1502,7 +1519,11 @@ package final class StreamCoordinator {
                 // A chosen size: the picture the devices left allow, and a measure of the encoder that waited for none.
                 self.lookAtVirtualDesktopBudget()
                 self.routes[id] = nil
-                if self.routes.isEmpty { self.awayAuto = nil; self.awayAverageRefused = false }
+                if self.routes.isEmpty {
+                    self.clearAwayQuality()
+                    self.hardwareAwayAverageRefused = false
+                    self.softwareAwayAverageRefused = false
+                }
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
                 self.desktopInputGeometry?.viewers.remove(id)
@@ -2491,7 +2512,7 @@ package final class StreamCoordinator {
     /// settings changed; a flip alone prints nothing here (`routesChanged` said it).
     private func adopt(_ next: HostConfig, away: Bool) {
         if !away || next.awayBitrate != config.awayBitrate || next.awayCaptureScale != config.awayCaptureScale || next.maxFPS != config.maxFPS {
-            awayAuto = nil
+            clearAwayQuality()
         }
         awayRunning = away
         let old = config
@@ -3106,12 +3127,17 @@ package final class StreamCoordinator {
         awayAuto?.restarted()
     }
 
+    private func clearAwayQuality() {
+        hardwareAwayAuto = nil
+        softwareAwayAuto = nil
+    }
+
     /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
     /// preference, is ever changed. A watching home device can share the resulting picture.
     private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
         guard let encoder else { return }
         let captured = encoder.takeCapturedForLink()
-        guard awayRunning, awayWanted, hasLiveCapture, !switching,
+        guard awayRunning, awayWanted, hasLiveCapture, encoder.software == useSoftwareEncoder, !switching,
               !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
               !status.snapshot.devices.contains(where: \.recording), !deferHeadlessRestart() else { return }
         if !awayAverageRefused, let error = encoder.averageError {
@@ -3171,7 +3197,7 @@ package final class StreamCoordinator {
     }
 
     private func retryRefusedAverage(on enc: HEVCEncoder, error: Int32) async {
-        guard encoder === enc, awayRunning, awayWanted, !awayAverageRefused, !switching,
+        guard encoder === enc, enc.software == useSoftwareEncoder, awayRunning, awayWanted, !awayAverageRefused, !switching,
               !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
               !status.snapshot.devices.contains(where: \.recording),
               watchingScreens.contains(where: { routes[$0]?.isAway == true }), !deferElectiveRestart(active, replay: false) else { return }
@@ -3191,7 +3217,8 @@ package final class StreamCoordinator {
         let hz = screens.compactMap(\.hz) + [displayHz.map { Int($0.rounded()) }].compactMap { $0 }
         let rates = AutoAwayQuality.rateSteps(top: top, screens: hz, canUse80: canUse80)
         let scale = useSoftwareEncoder ? min(1, config.awayCaptureScale) : config.awayCaptureScale
-        return AutoAwayQuality.Limits(bitsPer60: config.awayBitrate, scale: Double(scale), rates: rates)
+        return AutoAwayQuality.Limits(bitsPer60: config.awayBitrate, scale: Double(scale), rates: rates,
+                                      softwareEncoder: useSoftwareEncoder)
     }
 
     /// The shared stream listens to the worst active receiver, not whichever callback ran last.
@@ -10851,6 +10878,7 @@ package final class StreamCoordinator {
             return
         }
         if enc.software {
+            softwareAwayAuto?.softwareEncoderStalled()
             let now = CFAbsoluteTimeGetCurrent()
             if now - lastSoftwareHangAt > 60 { softwareRestarts = 0 }   // three hangs within a minute stop the stream
             lastSoftwareHangAt = now
@@ -10883,6 +10911,7 @@ package final class StreamCoordinator {
                 recheckInterval = Self.recheckFirstInterval
             }
         }
+        softwareAwayAuto = nil
         useSoftwareEncoder = true
         status.update { $0.softwareEncoder = true }
         Stats.shared.bump("enc.fallback")
@@ -11025,20 +11054,22 @@ package final class StreamCoordinator {
     /// display's own scale (CaptureScale), as the stream would be.
     private var hardwareProbeSizeAsked: (width: Int, height: Int) {
         if let size = Self.testProbeSize { return size }
+        let cap = config.effective(away: awayRunning).captureScale
+        // Probe the size hardware would resume, not the software encoder's smaller picture.
+        let hardwareKnob = awayRunning ? min(cap, hardwareAwayAuto.map { CGFloat($0.choice.scale) }
+            ?? CGFloat(AutoAwayQuality.openingScale(ceiling: Double(cap), softwareEncoder: false))) : cap
         if active != .none, let enc = encoder {
-            // The software encoder runs at points: the hardware's stream would run at the knob, both
-            // held to the display's own scale (on a 1x display the two are one size).
-            let hardware = CaptureScale.effective(knob: scale, displayScale: streamDisplayScale)
-            let software = CaptureScale.effective(knob: min(scale, 1.0), displayScale: streamDisplayScale)
+            let hardware = CaptureScale.effective(knob: hardwareKnob, displayScale: streamDisplayScale)
+            let software = CaptureScale.effective(knob: captureScale, displayScale: streamDisplayScale)
             let factor = enc.software ? hardware / software : 1
             return (evenPixels(CGFloat(enc.width) * factor), evenPixels(CGFloat(enc.height) * factor))
         }
-        if synthetic { return (evenPixels(1512 * scale), evenPixels(949 * scale)) }
+        if synthetic { return (evenPixels(1512 * hardwareKnob), evenPixels(949 * hardwareKnob)) }
         if let d = catalog.display {
-            let s = CaptureScale.effective(knob: scale, displayScale: Self.displayScale(of: SCContentFilter(display: d, excludingWindows: [])))
+            let s = CaptureScale.effective(knob: hardwareKnob, displayScale: Self.displayScale(of: SCContentFilter(display: d, excludingWindows: [])))
             return (evenPixels(CGFloat(d.width) * s), evenPixels(CGFloat(d.height) * s))
         }
-        return (evenPixels(1920 * scale), evenPixels(1080 * scale))
+        return (evenPixels(1920 * hardwareKnob), evenPixels(1080 * hardwareKnob))
     }
 
     /// A re-check found the hardware keeping up: the next pipeline uses it, and a running stream

@@ -7,6 +7,7 @@ struct AutoAwayQuality {
         var bitsPer60: Int
         var scale: Double
         var rates: [Int]
+        var softwareEncoder = false
     }
 
     struct Choice: Equatable {
@@ -47,7 +48,8 @@ struct AutoAwayQuality {
 
     init(limits: Limits, keeping old: AutoAwayQuality? = nil, protectOpening: Bool = false) {
         self.limits = limits
-        openingMayRise = old?.openingMayRise ?? protectOpening
+        openingMayRise = !limits.softwareEncoder && (old?.openingMayRise ?? protectOpening)
+        if limits.softwareEncoder { wait = 2 * AutoBitrate.firstWait }
         let rate = limits.rates.first ?? 60
         let small = min(limits.scale, 0.67)
         var spatial = [limits.scale]
@@ -70,8 +72,10 @@ struct AutoAwayQuality {
             settle = AutoBitrate.settles
         } else if protectOpening {
             // A first keyframe has to cross before we know what the link really carries.
-            // Start no larger than Standard, without reducing the requested cadence.
-            level = shapes.firstIndex { $0.scale <= 1 } ?? 0
+            // Start no larger than Standard. Software also cuts pixels to get the first
+            // frame through under CPU load, without changing the requested cadence.
+            let openingScale = Self.openingScale(ceiling: limits.scale, softwareEncoder: limits.softwareEncoder)
+            level = shapes.firstIndex { $0.scale <= openingScale } ?? 0
             settle = AutoBitrate.settles
             fpsCeiling = nil
         } else {
@@ -87,6 +91,10 @@ struct AutoAwayQuality {
         } else {
             bits = AutoBitrate(top: top, floor: floor, starting: opening)
         }
+    }
+
+    static func openingScale(ceiling: Double, softwareEncoder: Bool) -> Double {
+        min(ceiling, softwareEncoder ? 0.67 : 1)
     }
 
     var choice: Choice {
@@ -119,6 +127,16 @@ struct AutoAwayQuality {
         bits.restarted()
     }
 
+    /// Retry a small first frame after a software watchdog stop. Keep any lower choices
+    /// already made for the link, and wait longer before another size change.
+    mutating func softwareEncoderStalled() {
+        guard limits.softwareEncoder else { return }
+        let small = shapes.firstIndex { $0.scale <= 0.67 } ?? level
+        trial = nil
+        wait = min(AutoBitrate.mostWait, 2 * wait)
+        _ = step(to: max(level, small), bits: min(choice.bits, 1_600_000), reason: "software encoder stalled")
+    }
+
     /// Called once per second in motion with the most constrained watching device's link.
     mutating func close(_ second: AutoBitrate.Second, keyframe: Int, openingHasRoom: Bool = false) -> Move? {
         if settle > 0 { settle -= 1; return nil }
@@ -131,7 +149,11 @@ struct AutoAwayQuality {
         let late = second.ageMs.map { $0 > min(ages.min() ?? $0, AutoBitrate.bestMost) + AutoBitrate.lateBy } ?? false
         let bad = late || LinkJudge.isShort(second.link)
         let used = Double(AutoBitrate.pictureBytes(second)) * 8 >= AutoBitrate.used * Double(before.bits)
-        good = !bad && used ? good + 1 : 0
+        // A fast link is not enough while the software encoder cannot deliver most of
+        // the repaints. A window repainting at 30 still counts when nearly all 30 cross.
+        let repaints = min(before.fps, second.capturedFrames ?? before.fps)
+        let encodingSteadily = !limits.softwareEncoder || second.link.sent >= max(1, 3 * repaints / 4)
+        good = !bad && used && encodingSteadily ? good + 1 : 0
 
         // This one larger step spends only room established by startup traffic already sent.
         // With no qualified measurement the usual ladder still sees exactly the same second.

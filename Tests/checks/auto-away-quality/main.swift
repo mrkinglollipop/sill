@@ -167,4 +167,41 @@ var startupStillRule = AutoAwayQuality(limits: startupLimits, protectOpening: tr
 for _ in 0..<3 { _ = startupStillRule.close(startupStill, keyframe: 2_600, openingHasRoom: true) }
 check(startupStillRule.choice.bits == 1_600_000, "early startup ACKs alone cannot raise a still picture")
 
+// The software fallback has less encoder headroom. It gets the small picture without
+// changing cadence or the saved ceiling, and a new session is a deliberate, rare trial.
+let softwareLimits = AutoAwayQuality.Limits(bitsPer60: 4_000_000, scale: 1, rates: [60, 30], softwareEncoder: true)
+let softwareSmall = AutoAwayQuality.Choice(bits: 1_600_000, scale: 0.67, fps: 60)
+var software = AutoAwayQuality(limits: softwareLimits, protectOpening: true)
+check(software.choice == softwareSmall && software.limits == softwareLimits && software.heldFPS == nil,
+      "software opens small at 1.6 Mbps and the requested rate, without changing settings")
+for _ in 0..<29 { _ = software.close(startupMotion, keyframe: 2_600, openingHasRoom: true) }
+check(software.choice == softwareSmall, "software does not rush a new session even with opening ACK headroom")
+_ = software.close(idle, keyframe: 0)
+var softwareFallingBehind = startupMotion
+softwareFallingBehind.link.sent = 12
+for _ in 0..<35 { _ = software.close(softwareFallingBehind, keyframe: 2_600) }
+check(software.choice == softwareSmall, "software must actually deliver its repaints before trying more pixels")
+for _ in 0..<29 { _ = software.close(startupMotion, keyframe: 2_600) }
+check(software.choice == softwareSmall, "software needs 30 consecutive steady seconds before growing")
+_ = software.close(startupMotion, keyframe: 2_600)
+check(software.choice == .init(bits: 1_600_000, scale: 1, fps: 60),
+      "the existing structural trial grows pixels without increasing bitrate or cadence")
+software.softwareEncoderStalled()
+check(software.choice == softwareSmall, "software watchdog retry opens small again")
+for _ in 0..<(AutoBitrate.settles + 59) { _ = software.close(startupMotion, keyframe: 2_600) }
+check(software.choice == softwareSmall, "a software stall delays the next growth trial")
+let rebuiltSoftware = AutoAwayQuality(limits: softwareLimits, keeping: software)
+check(rebuiltSoftware.choice == softwareSmall, "a software quality rebuild keeps the small picture")
+_ = software.close(startupMotion, keyframe: 2_600)
+check(software.choice.scale == 1, "a software stall does not permanently prevent growth")
+var unchangedHardware = AutoAwayQuality(limits: startupLimits, protectOpening: true)
+unchangedHardware.softwareEncoderStalled()
+check(unchangedHardware.choice == .init(bits: 1_600_000, scale: 1, fps: 60),
+      "nothing changes in hardware when the software rule is called")
+var cappedSoftware = AutoAwayQuality(limits: .init(bitsPer60: 1_200_000, scale: 0.5, rates: [60], softwareEncoder: true), protectOpening: true)
+check(cappedSoftware.choice == .init(bits: 1_200_000, scale: 0.5, fps: 60),
+      "software opening respects lower bitrate and pixel ceilings")
+cappedSoftware.softwareEncoderStalled()
+check(cappedSoftware.choice == .init(bits: 1_200_000, scale: 0.5, fps: 60),
+      "a watchdog restart does not raise a lower bitrate or pixel limit")
 exit(failures == 0 ? 0 : 1)
