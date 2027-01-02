@@ -127,10 +127,40 @@ package final class StreamCoordinator {
     /// first, and any that differ, are a new frame size for the devices (`parameterSetsSent`).
     private var lastParameterSets: Data?
     let catalog = WindowCatalog()
-    let capture = WindowCapture()
+    private(set) var capture = WindowCapture()
+    /// An SDR replacement waits beside, not in place of, the working HDR picture.
+    private var sdrReplacement: WindowCapture?
+    private var nextSDRRecoveryAt = 0.0
+
+    private struct PicturePlan {
+        var filter: SCContentFilter?
+        let crop: CGRect?
+        let scale: CGFloat?
+        let width: Int
+        let height: Int
+        let describe: String
+        let title: String
+        let kind: HostStatusSnapshot.Stream.Kind
+        let picture: LockPolicy.Picture
+    }
+    private var picturePlan: PicturePlan?
+
+    /// VideoToolbox can deliver a late callback even after a capture stops. Close the
+    /// old publisher before queueing the reset, so its frames cannot follow the new keyframe.
+    private final class PictureOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private var open = true
+
+        func send(_ body: () -> Void) {
+            lock.withLock { if open { body() } }
+        }
+
+        func close() { lock.withLock { open = false } }
+    }
+    private var pictureOutput: PictureOutput?
     /// `--synthetic`: the Desktop source streams a test pattern instead of the screen.
     let synthetic: Bool
-    let syntheticCapture = SyntheticCapture()
+    private(set) var syntheticCapture = SyntheticCapture()
     /// A locked Mac's placeholder (LockPolicy): a black still, no ScreenCaptureKit.
     let stillCapture = StillCapture()
     /// The Connection Test's picture, in the capture's place while a test asks for it (docs/connection-test-plan.md).
@@ -1599,6 +1629,7 @@ package final class StreamCoordinator {
                 }
                 self.routesChanged(joined: nil, endpoint: nil)
                 self.lookAtVirtualDesktop()
+                self.lookAtHDR()
                 await self.applyViewerFormat()
                 self.paceDevices()
             }
@@ -1615,6 +1646,7 @@ package final class StreamCoordinator {
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 if count == 0 {
                     self.capture.cancelPendingStart()
+                    self.cancelSDRReplacement()
                     self.cancelPictureRecovery()
                     CaptureLeftoverOwner.shared.pictureDemand(false)
                     self.captureRestart.devicesLeft()
@@ -1792,25 +1824,7 @@ package final class StreamCoordinator {
             self?.server.broadcast(StreamMessage(kind: .appIcon, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeIcon(bundleID: id, png: png)))
         }
-        capture.onStopped = { [weak self] error in
-            print("Capture stopped: \(error.localizedDescription)")
-            // A user switch takes this session's displays away before its notifications arrive (0.12 s on
-            // 2026-11-01), and a device asks for the Desktop again the moment nothing streams: the lock is
-            // read again first, so that pick meets the new reading (LockPolicy; the placeholder off console).
-            SessionLock.shared.lookNow(cause: "the capture stopped")
-            // Started again by the host, or nothing selected as before, by why it stopped (CaptureRestart).
-            Task { @MainActor in await self?.captureStopped(error) }
-        }
-        // HDR: the first frame of a capture says another curve than the stream would, so it is no HDR to send.
-        capture.onWrongCurve = { [weak self] stream, what in
-            Task { @MainActor in
-                guard let self, self.capture.filterStream === stream,
-                      self.config.hdr.isOn, !self.hdrRefused else { return }
-                self.hdrRefused = true
-                print(HDRPolicy.refusedLine(what))
-                self.lookAtHDR()        // nothing while the start is still awaited: its end looks again
-            }
-        }
+        watchCapture(capture)
         // Status for the menu bar app. The server's callbacks hop here from its network queue; the
         // stats tick runs on the main queue, which under the CLI's dispatchMain is drained by a
         // worker thread, so it hops too instead of assuming main-actor isolation (that traps).
@@ -3885,6 +3899,7 @@ package final class StreamCoordinator {
         defer { curtainWindowsChanged() }
         if (now != was && (now.locked || was != nil)) || view != wasView {
             capture.cancelPendingStart()
+            cancelSDRReplacement()
             cancelPictureRecovery()
             CaptureLeftoverOwner.shared.pictureDemand(false)
         }
@@ -4964,6 +4979,7 @@ package final class StreamCoordinator {
         case .stay: return
         }
         if elective, source == active, deferElectiveRestart(source, replay: true) { return }
+        cancelSDRReplacement()
         pendingPermissionFormat = nil
         cancelPictureRecovery()
         MainWork.began("a switch of what streams")
@@ -5062,6 +5078,9 @@ package final class StreamCoordinator {
         }
 
         testPicture.stop(givesBack: false)      // a Connection Test's picture ends with the stream it measured
+        pictureOutput?.close()
+        pictureOutput = nil
+        picturePlan = nil
         await capture.stop()
         await syntheticCapture.stop()
         await stillCapture.stop()
@@ -5936,6 +5955,7 @@ package final class StreamCoordinator {
             guard stillWanted() else { return }
             guard applied else { await restart(); return }
             desktopFilterCurtain = built.curtain
+            picturePlan?.filter = built.filter
             delay = 0.25
         }
     }
@@ -6014,7 +6034,7 @@ package final class StreamCoordinator {
         // A black placeholder has no screen capture to protect or to admit. Keep the
         // lock's picture, but let it take the current viewers' format before they unlock.
         if placeholderStreams, !lockAllowed.display { return false }
-        guard hasLiveCapture else { return true }
+        guard hasLiveCapture, !needsSDRPicture, sdrReplacement == nil else { return true }
         if deferHeadlessRestart() { return true }
         if let recordingAccess, recordingAccess.settled != .yes {
             if replay {
@@ -6262,7 +6282,7 @@ package final class StreamCoordinator {
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
-                               asItIs: AsItIs?, hdr: HDRChoice) async throws {
+                               asItIs: AsItIs?, hdr: HDRChoice, replacement: WindowCapture? = nil) async throws {
         let asked = (width: width, height: height)
         var width = width, height = height
         if !useSoftwareEncoder {
@@ -6315,29 +6335,34 @@ package final class StreamCoordinator {
                 await self?.encoderHung(enc)
             }
         }
-        let server = self.server
+        let server = self.server, output = PictureOutput()
         enc.rests = { server.pictureRests }
         enc.linkHasRoom = { server.awaySourceHasRoom(countWithheld: $0) }
         let desktopGeometry = source == .desktop && picture == .display
             ? DesktopInputGeometry(display: desktopStreamDisplay, points: desktopStreamPoints, scale: displayScale) : nil
         enc.onEncoded = { [weak self, weak enc] data, isKey, parameterSets, note in
-            let now = Date().timeIntervalSince1970
-            if let sets = parameterSets?.encoded() {
-                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, hdr: hdr.isOn)
-                let sentAt = CFAbsoluteTimeGetCurrent()
-                Task { @MainActor in self?.parameterSetsSent(sets, at: sentAt) }
-            }
-            let accepted: ((ObjectIdentifier) -> Void)?
-            if isKey, parameterSets != nil, let desktopGeometry {
-                accepted = { [weak self, weak enc] viewer in
+            output.send {
+                let now = Date().timeIntervalSince1970
+                if let sets = parameterSets?.encoded() {
+                    server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, hdr: hdr.isOn)
+                    let sentAt = CFAbsoluteTimeGetCurrent()
                     Task { @MainActor in
-                        guard let enc else { return }
-                        self?.picturePublished(by: enc, geometry: desktopGeometry, to: viewer)
+                        guard let self, let enc, self.encoder === enc else { return }
+                        self.parameterSetsSent(sets, at: sentAt)
                     }
                 }
-            } else { accepted = nil }
-            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, hdr: hdr.isOn,
-                             note: note, onKeyframeTaken: accepted)
+                let accepted: ((ObjectIdentifier) -> Void)?
+                if isKey, parameterSets != nil, let desktopGeometry {
+                    accepted = { [weak self, weak enc] viewer in
+                        Task { @MainActor in
+                            guard let enc else { return }
+                            self?.picturePublished(by: enc, geometry: desktopGeometry, to: viewer)
+                        }
+                    }
+                } else { accepted = nil }
+                server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, hdr: hdr.isOn,
+                                 note: note, onKeyframeTaken: accepted)
+            }
         }
         if source == .desktop, picture != .placeholder, desktopStartsToFail > 0 {
             // TEST ONLY (SILL_TEST_DESKTOP_FAIL, a --synthetic host): this start fails where the capture
@@ -6350,33 +6375,26 @@ package final class StreamCoordinator {
         // stops by itself later, with ScreenCaptureKit's code, as macOS's capture can (CaptureRestart.Script).
         if picture == .display, filter == nil { try await scriptedTestStart() }
         guard canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
-        if picture == .placeholder {
-            // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
-            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts, repaint: false) }
-            stillCapture.start(width: width, height: height)
-        } else if let filter {
-            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
-                  source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw CancellationError() }
-            let reading = lockReading, offConsole = lockGate.offConsoleView
-            capture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            try await capture.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
-                                    showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), hdr: hdr,
-                                    of: captureOf(source, staged: sourceRect != nil && asItIs == nil), again: restartOf == source)
-            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
-                  reading == lockReading, offConsole == lockGate.offConsoleView,
-                  canServePicturePick(source, device: selecting?.device) else {
-                capture.cancelPendingStart()
-                throw CancellationError()
-            }
-            // Nothing is awaited from here to `active`: a stop of the stream before this line fails the start, one after it
-            // finds `active` set and is started again (CaptureStart, #646).
-            try capture.commit()
-            captureRestartStarted()
-        } else {
-            syntheticCapture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            syntheticCapture.start(width: width, height: height, fps: fps, displayHz: displayHz, sills: refresh.sills, hdr: hdr)
+        let plan = PicturePlan(filter: filter, crop: sourceRect, scale: displayScale, width: asked.width,
+                               height: asked.height, describe: describe, title: title, kind: kind, picture: picture)
+        if let filter, picture != .placeholder {
+            try await startCaptureForPipeline(source: source, filter: filter, plan: plan, width: width, height: height,
+                                             displayHz: displayHz, sills: refresh.sills, asItIs: asItIs, hdr: hdr,
+                                             encoder: enc, replacement: replacement)
+        } else if let replacement {
+            guard canCommitSDR(replacement, source: source) else { throw CancellationError() }
+            let old = syntheticCapture
+            syntheticCapture = SyntheticCapture()
+            Task { @MainActor in await old.stop() }
         }
+        if replacement != nil {
+            testPicture.stop(givesBack: false)  // the test fed the old encoder
+            if filter == nil { pictureOutput?.close() }
+            server.resetForNewStream()
+            lastParameterSets = nil
+        }
+        picturePlan = plan
+        pictureOutput = output
         CaptureLeftoverOwner.shared.pictureDemand(false)
         saidCaptureStalled = false
         encoder = enc
@@ -6389,6 +6407,13 @@ package final class StreamCoordinator {
         fullScreenFollow = FullScreenPick.Follow()
         outOfReach = nil
         desktopInputGeometry = nil      // the new encoder is not yet showing a picture to any peer
+        if picture == .placeholder {
+            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts, repaint: false) }
+            stillCapture.start(width: width, height: height)
+        } else if filter == nil {
+            syntheticCapture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
+            syntheticCapture.start(width: width, height: height, fps: fps, displayHz: displayHz, sills: refresh.sills, hdr: hdr)
+        }
         active = source
         if filter != nil, picture != .placeholder { capture.publishFrames() }
         streamDisplayScale = displayScale
@@ -6405,6 +6430,55 @@ package final class StreamCoordinator {
         }
         if enc.isDead { Task { @MainActor in await self.encoderHung(enc) } }
         paceDevices()
+    }
+
+    private func startCaptureForPipeline(source: StreamSource, filter: SCContentFilter, plan: PicturePlan,
+                                         width: Int, height: Int, displayHz: Double?, sills: Bool, asItIs: AsItIs?,
+                                         hdr: HDRChoice, encoder enc: HEVCEncoder, replacement: WindowCapture?) async throws {
+        guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+              canServePicturePick(source, device: selecting?.device),
+              source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw CancellationError() }
+        let incoming = replacement ?? capture
+        let keeping = replacement == nil ? nil : capture.filterStream
+        if replacement != nil, keeping == nil { throw CancellationError() }
+        if replacement != nil { watchCapture(incoming) }
+        let reading = lockReading, offConsole = lockGate.offConsoleView
+        incoming.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
+        do {
+            try await incoming.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: sills,
+                                     showsCursor: false, sourceRect: plan.crop,
+                                     scaleWords: CaptureScale.words(knob: captureScale, displayScale: plan.scale), hdr: hdr,
+                                     of: captureOf(source, staged: plan.crop != nil && asItIs == nil), again: restartOf == source || replacement != nil,
+                                     requiresStartAnswer: replacement != nil, keeping: keeping)
+            if let replacement {
+                // A successful answer is not a picture; keep the old stream until a
+                // complete frame has also arrived. The candidate cannot publish yet.
+                let deadline = MainWork.uptime() + 2
+                while !incoming.hasBufferedSDRFrame, MainWork.uptime() < deadline, canCommitSDR(replacement, source: source) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                guard canCommitSDR(replacement, source: source), picturePlan?.filter === filter else { throw CancellationError() }
+                guard incoming.hasBufferedSDRFrame else { throw AnswerWithin.NoAnswer(what: "an SDR picture", seconds: 2) }
+            }
+            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+                  reading == lockReading, offConsole == lockGate.offConsoleView,
+                  canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
+            try incoming.commit()
+        } catch {
+            incoming.cancelPendingStart()
+            incoming.onFrame = nil
+            throw error
+        }
+        if replacement != nil {
+            // No await between accepting the new stream, discarding the old publisher
+            // and making the new stream current. A queued old-stop callback is ignored.
+            let old = capture
+            pictureOutput?.close()
+            capture = incoming
+            old.detach()
+            old.onFrame = nil
+        }
+        captureRestartStarted()
     }
 
     /// Each device its own rate of the one stream (DevicePace): the server leaves frames out for one that asks for fewer, and while there is one the
@@ -6868,6 +6942,31 @@ package final class StreamCoordinator {
     private func captureWords(_ source: StreamSource) -> String {
         if case .window = source { return status.snapshot.stream?.title ?? "the window" }
         return "the whole desktop"
+    }
+
+    private func watchCapture(_ capture: WindowCapture) {
+        capture.onStopped = { [weak self, weak capture] error in
+            print("Capture stopped: \(error.localizedDescription)")
+            // A user switch takes this session's displays away before its notifications arrive (0.12 s on
+            // 2026-11-01), and a device asks for the Desktop again the moment nothing streams: the lock is
+            // read again first, so that pick meets the new reading (LockPolicy; the placeholder off console).
+            SessionLock.shared.lookNow(cause: "the capture stopped")
+            // Started again by the host, or nothing selected as before, by why it stopped (CaptureRestart).
+            Task { @MainActor in
+                guard let self, let capture, self.capture === capture else { return }
+                await self.captureStopped(error)
+            }
+        }
+        // HDR: the first frame of a capture says another curve than the stream would, so it is no HDR to send.
+        capture.onWrongCurve = { [weak self] stream, what in
+            Task { @MainActor in
+                guard let self, self.capture.filterStream === stream,
+                      self.config.hdr.isOn, !self.hdrRefused else { return }
+                self.hdrRefused = true
+                print(HDRPolicy.refusedLine(what))
+                self.lookAtHDR()        // nothing while the start is still awaited: its end looks again
+            }
+        }
     }
 
     /// ScreenCaptureKit's stream stopped by itself after it started (or the test pattern's, TEST ONLY): the rule says
@@ -8100,6 +8199,7 @@ package final class StreamCoordinator {
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         pendingStageCaptureRefresh = nil
+        cancelSDRReplacement()
         capture.handOverForQuit()
         audio.shutdown()   // "Audio stopped: Sill is quitting." (and its stream goes to the leftover owner to stop)
         CaptureLeftoverOwner.shared.finishQuit()
@@ -8554,6 +8654,7 @@ package final class StreamCoordinator {
     /// of it for a window, and its display callback can come before its screens say the new room. The same answer in two looks
     /// running, so that a window on its way across starts nothing.
     private func hdrLook() {
+        if needsSDRPicture { lookAtHDR(); return }
         guard config.hdr.isOn, hdrMacCan, !switching, hdrOwes() else { hdrOwed = false; return }
         guard hdrOwed else { hdrOwed = true; return }
         hdrOwed = false
@@ -8574,6 +8675,11 @@ package final class StreamCoordinator {
         guard !shuttingDown else { return }
         publishHDR()
         guard !switching, !virtualDesktopChanging else { return }
+        if needsSDRPicture {
+            Task { @MainActor in await self.recoverSDRPicture() }
+            return
+        }
+        if sdrReplacement != nil { cancelSDRReplacement() }
         if HDRPolicy.remakes(hdrSeen()), desktopLife.role == .virtualDesktop {
             lookAtVirtualDesktop()
             // Only kept for a device: it waits until one shows it, and what streams now is looked at for itself.
@@ -8588,8 +8694,64 @@ package final class StreamCoordinator {
         guard !connections.isEmpty, hdrOwes() else { return }
         Task { @MainActor in
             guard !self.connections.isEmpty, !self.switching, !self.virtualDesktopChanging, !self.shuttingDown,
-                  self.hdrOwes(), !self.deferElectiveRestart(self.active, replay: false) else { return }
+                  !self.needsSDRPicture, self.hdrOwes(), !self.deferElectiveRestart(self.active, replay: false) else { return }
             await self.select(self.active)      // a restart: nothing comes forward on the Mac
+        }
+    }
+
+    /// The server will not send Main 10 to a peer that cannot show HDR. This is
+    /// first-picture recovery, not a preference change; a pending preflight cannot hold it.
+    private var needsSDRPicture: Bool {
+        guard hdrRuns.isOn else { return false }
+        // WindowCapture also withholds every frame if macOS supplied the wrong curve.
+        if hdrRefused, server.pictureWanted(by: nil) { return true }
+        let now = CFAbsoluteTimeGetCurrent()
+        return watchingScreens.contains { id in
+            guard let hello = hdrDevices[id] else { return false }
+            return HDRPolicy.takes(helloSaid: hello.said, connectedFor: now - hello.at) == .no
+        }
+    }
+
+    private func canCommitSDR(_ replacement: WindowCapture, source: StreamSource) -> Bool {
+        guard sdrReplacement === replacement, !switching, !shuttingDown, !virtualDesktopChanging,
+              active == source, hasLiveCapture,
+              needsSDRPicture, source == .desktop ? lockAllowed.display : lockAllowed.windows else { return false }
+        // Never put an older Desktop filter back after the privacy curtain changed.
+        return synthetic || source != .desktop
+            || (!updatingDesktopFilter && desktopFilterCurtain == darken.curtainWindowNumbers)
+    }
+
+    private func cancelSDRReplacement() {
+        sdrReplacement?.cancelPendingStart()
+        sdrReplacement = nil
+    }
+
+    private func recoverSDRPicture() async {
+        guard sdrReplacement == nil, let plan = picturePlan, MainWork.uptime() >= nextSDRRecoveryAt else { return }
+        // This is the actual capture owner's capacity limit, not the optional
+        // format gate. Do not evict the running picture to make room.
+        if plan.filter != nil {
+            guard let keeping = capture.filterStream, CaptureLeftoverOwner.shared.canStartPicture(keeping: keeping) else { return }
+        }
+        let source = active, replacement = WindowCapture()
+        sdrReplacement = replacement
+        defer { if sdrReplacement === replacement { sdrReplacement = nil } }
+        guard canCommitSDR(replacement, source: source) else { return }
+        do {
+            try await startPipeline(source: source, filter: plan.filter, sourceRect: plan.crop, displayScale: plan.scale,
+                                    width: plan.width, height: plan.height, describe: plan.describe, title: plan.title,
+                                    kind: plan.kind, picture: plan.picture, asItIs: asItIs, hdr: .off, replacement: replacement)
+            nextSDRRecoveryAt = 0
+            Task { @MainActor in await self.applyViewerFormat() }
+        } catch is CancellationError {
+            // A pick, lock, or departure superseded this attempt.
+        } catch {
+            // No teardown or server reset took place. The HDR viewer still has a
+            // working stream. Retry while an SDR viewer still needs the picture.
+            nextSDRRecoveryAt = MainWork.uptime() + 2
+            if !(error is CaptureBook.Deferred) {
+                print("HDR: could not start the compatible SDR picture; keeping the current stream (\(error)).")
+            }
         }
     }
 
@@ -10450,6 +10612,7 @@ package final class StreamCoordinator {
         nativeTouch.quit()
         macKeys.quit()
         injector.releaseAll()
+        cancelSDRReplacement()
         capture.handOverForQuit()
         audio.handOverForQuit()
         CaptureLeftoverOwner.shared.finishQuit()
@@ -10462,6 +10625,7 @@ package final class StreamCoordinator {
         shuttingDown = true
         CaptureLeftoverOwner.shared.beginQuit()
         cancelPictureRecovery()
+        cancelSDRReplacement()
         capture.handOverForQuit()
         audio.handOverForQuit()
         privacy.quit()

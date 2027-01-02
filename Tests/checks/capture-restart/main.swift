@@ -690,13 +690,19 @@ do {
           fallback.contains("await beginPermissionRetry(for: .window(id), error: error)"),
           "a permission refusal on the first fallback enters capture recovery before the slide-only guard")
 
-    let commits = code.components(separatedBy: "try capture.commit()")
-    eq(code.components(separatedBy: "try await capture.start(").count - 1, 1, "the coordinator starts the capture in one place")
+    let candidate = body("private func startCaptureForPipeline(", before: "private func paceDevices()")
+    let pipeline = body("let asked = (width: width, height: height)", before: "private func startCaptureForPipeline(")
+    let commits = candidate.components(separatedBy: "try incoming.commit()")
+    eq(code.components(separatedBy: "try await incoming.start(").count - 1, 1, "the coordinator starts the capture in one place")
     eq(commits.count - 1, 1, "and commits it in one place")
     let after = commits.count == 2 ? commits[1] : ""
-    let turn = after.range(of: "\n        active = source\n").map { String(after[..<$0.lowerBound]) }
-    check(turn != nil && !turn!.contains("await"), "nothing is awaited between the commit and `active`")
-    check(turn?.contains("captureRestartStarted()") == true, "the start is counted in the same turn, before any stop of it")
+    let realTurn = pipeline.components(separatedBy: "encoder: enc, replacement: replacement)\n")
+        .last?.components(separatedBy: "\n        active = source\n").first
+    check(!after.contains("await") && realTurn != nil &&
+          realTurn!.components(separatedBy: "}\n        if replacement != nil").last?.contains("await") == false,
+          "the macOS capture is committed and published in the same turn")
+    check(after.contains("captureRestartStarted()") && commits.first?.contains("captureRestartStarted()") == false,
+          "the start is counted after it holds, before any stop of it")
 }
 
 // MARK: 20,000 random runs
@@ -1015,6 +1021,29 @@ do {
     let audioProbe = issued(Stream(), .audio, in: &capacity, at: 38)
     _ = capacity.startAnswered(audioProbe, error: nil, at: 39)
     check(!capacity.canStart(.audio, at: 600), "overflow probes do not replace the working sound")
+
+    var compatibility = L()
+    let protected = Stream()
+    let protectedID = running(protected, .picture, in: &compatibility)
+    let candidate = Stream()
+    let opening = compatibility.admit(candidate, lane: .picture, at: 0.2, keeping: protected)?.id ?? -1
+    check(compatibility.issue(opening), "the compatibility start runs beside the working HDR capture")
+    check(!compatibility.canStart(.picture, at: 1, keeping: protected), "only one compatibility start is live at once")
+    _ = compatibility.abandon(opening, error: timeout, at: 10.2)
+    check(!compatibility.canStart(.picture, at: 10.69, keeping: protected), "compatibility retries respect the capture backoff")
+    check(!compatibility.canStart(.picture, at: 10.71), "an ordinary start cannot use the compatibility reservation")
+    let retryID = compatibility.admit(Stream(), lane: .picture, at: 10.71, keeping: protected)?.id ?? -1
+    check(compatibility.issue(retryID), "a retained hung candidate does not block a fresh compatibility start")
+    _ = compatibility.abandon(retryID, error: timeout, at: 30.71)
+    check(!compatibility.canStart(.picture, at: 45.7, keeping: protected), "past the two start slots, a compatibility probe is spaced")
+    let later = compatibility.admit(Stream(), lane: .picture, at: 45.72, keeping: protected)?.id ?? -1
+    check(compatibility.issue(later), "a spaced compatibility probe can run without evicting the HDR capture")
+    check(compatibility.acceptsSamples(protected) && !compatibility.acceptsSamples(candidate),
+          "the old running picture still sends; an abandoned candidate never can")
+    _ = compatibility.startAnswered(later, error: sck(-3801), at: 45.9)
+    _ = compatibility.stopped(protectedID, error: sck(-3805), at: 46)
+    check(compatibility.canStart(.picture, at: 200), "ordinary restart is possible with no live capture left")
+    check(!compatibility.canStart(.picture, at: 200, keeping: protected), "a stopped picture cannot grant another compatibility reservation")
 
     var silent = L()
     silent.pictureDemand(true, at: 0)

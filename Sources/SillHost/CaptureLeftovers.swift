@@ -96,26 +96,37 @@ struct CaptureLeftovers<Stream: AnyObject> {
         }.min()
     }
 
-    private func atCapacity(_ lane: Lane) -> Bool {
+    private func keptPicture(_ entry: Owned, keeping: Stream?) -> Bool {
+        guard entry.lane == .picture, entry.stream === keeping else { return false }
+        if case .running = entry.stage { return true }
+        return false
+    }
+
+    private func atCapacity(_ lane: Lane, keeping: Stream? = nil) -> Bool {
         // Two picture slots allow a retry beside one unanswered start. Sound cannot use either,
-        // and normally waits for its first unanswered start.
-        let entries = owned.filter { $0.lane == lane }
+        // and normally waits for its first unanswered start. A compatibility recovery reserves
+        // its existing running picture, rather than spending a start slot on that picture.
+        let entries = owned.filter { $0.lane == lane && !keptPicture($0, keeping: keeping) }
         return entries.count >= 2 || (lane == .audio && entries.contains { !$0.answeredStart })
     }
 
     /// Retention does not bar a fresh start forever. Try past the normal limit of each lane
     /// after 15 s, 30 s, then once a minute. Old streams remain owned.
-    func canStart(_ lane: Lane, at now: Double) -> Bool {
+    func canStart(_ lane: Lane, at now: Double, keeping: Stream? = nil) -> Bool {
         guard !quitting, now >= (backoffs[lane]?.until ?? 0) else { return false }
-        if !atCapacity(lane) { return true }
-        guard let probe = probes[lane], now >= probe.next else { return false }
-        return !owned.contains { entry in
-            guard entry.lane == lane else { return false }
+        let active = owned.contains { entry in
+            guard entry.lane == lane, !keptPicture(entry, keeping: keeping) else { return false }
             switch entry.stage {
             case .starting, .running: return true
             case .abandoned, .stopping: return false
             }
         }
+        if keeping != nil {
+            guard lane == .picture, !active, owned.contains(where: { keptPicture($0, keeping: keeping) }) else { return false }
+        }
+        if !atCapacity(lane, keeping: keeping) { return true }
+        guard let probe = probes[lane], now >= probe.next else { return false }
+        return !active
     }
 
     /// Further starts for the same outstanding picture wish wait longer: 10 s first, then
@@ -167,10 +178,10 @@ struct CaptureLeftovers<Stream: AnyObject> {
         }
     }
 
-    mutating func admit(_ stream: Stream, lane: Lane, at now: Double) -> (id: Int, lines: [String])? {
-        guard canStart(lane, at: now) else { return nil }
+    mutating func admit(_ stream: Stream, lane: Lane, at now: Double, keeping: Stream? = nil) -> (id: Int, lines: [String])? {
+        guard canStart(lane, at: now, keeping: keeping) else { return nil }
         var probe = probes[lane]
-        if atCapacity(lane), let tries = probe?.tries {
+        if atCapacity(lane, keeping: keeping), let tries = probe?.tries {
             probe = Probes(next: now + (tries == 0 ? 30 : 60), tries: min(2, tries + 1))
             probes[lane] = probe
         } else {

@@ -134,6 +134,8 @@ final class Fixture {
     var startingAgain: Source?
     var interruptibleRestarts = 0
     var desktopFilterCurtain: Set<UInt32>? = []
+    struct PicturePlan { var filter: SCContentFilter? }
+    var picturePlan: PicturePlan?
     weak var failedDesktopFilterStream: SCStream?
     var updatingDesktopFilter = false, desktopFilterUpdateAgain = false
     var captureScale: CGFloat = 1
@@ -274,6 +276,7 @@ struct Check {
             check(settled && stream.asked.isEmpty && f.selected.isEmpty, "\(newer) change while looking up the filter never reaches the old stream")
         }
         let toggle = raised()
+        toggle.picturePlan = Fixture.PicturePlan(filter: nil)
         let stream = toggle.capture.filterStream!
         toggle.curtainWindowsChanged()
         if await eventually({ stream.asked.count == 1 }) {
@@ -286,6 +289,8 @@ struct Check {
         _ = await eventually { !toggle.updatingDesktopFilter }
         check(restoring && stream.asked.last?.excluded == [] && toggle.desktopFilterCurtain?.isEmpty == true,
               "lowering the curtain during a pending update restores all windows on the same stream")
+        check(toggle.picturePlan?.filter?.excluded == [],
+              "a subsequent compatible picture starts from the currently committed curtain filter")
 
         let cached = raised()
         cached.catalog.windows = []

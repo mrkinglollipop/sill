@@ -17,6 +17,23 @@ def body(text, name):
     return match[0] if match else ""
 
 checks = [
+    ("A watching SDR peer's first picture goes to recovery before optional HDR changes",
+     "if needsSDRPicture" in body(coordinator, "lookAtHDR")
+     and "await self.recoverSDRPicture()" in body(coordinator, "lookAtHDR")
+     and body(coordinator, "lookAtHDR").find("if needsSDRPicture")
+         < body(coordinator, "lookAtHDR").find("deferElectiveRestart")),
+    ("An SDR replacement is tried and committed before the old capture is retired",
+     "requiresStartAnswer: replacement != nil" in body(coordinator, "startCaptureForPipeline")
+     and "guard incoming.hasBufferedSDRFrame" in body(coordinator, "startCaptureForPipeline")
+     and "if picture.first, picture.earlyStart { owner.completeFrame(stream) }" in window
+     and 0 <= body(coordinator, "startCaptureForPipeline").find("try incoming.commit()")
+         < body(coordinator, "startCaptureForPipeline").find("capture = incoming")),
+    ("A hung compatibility start cannot consume every retry slot beside the current picture",
+     "atCapacity(lane, keeping: keeping)" in body(read("CaptureLeftovers"), "canStart")
+     and "atCapacity(lane, keeping: keeping)" in body(read("CaptureLeftovers"), "admit")
+     and "owner.start(" in body(window, "start")
+     and "keeping: keeping" in body(window, "start")
+     and "canStartPicture(keeping: keeping)" in body(coordinator, "recoverSDRPicture")),
     ("A 7 s answer is within the original picture wait", "static let startAnswer: TimeInterval = 10" in window),
     ("A replacement can never adopt a past capture or its filter", "owner.claim" not in window and "struct CaptureStartKey" not in owner),
     ("A different pick or connection cancels the current start before the queued pick runs",
@@ -31,8 +48,9 @@ checks = [
     ("No caller of the owner waits on macOS's stop call", "stopQueue.async" in owner),
     ("A still screen's first picture waits for commit, and can go out without another sample",
      "pendingFrame = (pixelBuffer, pts)" in window and "queue.async { [weak self] in self?.flushPendingFrame" in window
-     and 0 <= coordinator.find("active = source", coordinator.find("try capture.commit()"))
-     < coordinator.find("capture.publishFrames()")),
+     and "try incoming.commit()" in body(coordinator, "startCaptureForPipeline")
+     and 0 <= coordinator.rfind("try await startCaptureForPipeline", 0, coordinator.find("capture.publishFrames()"))
+     < coordinator.rfind("active = source", 0, coordinator.find("capture.publishFrames()"))),
     ("A discarded frame cannot force the replacement to change HDR",
      "onWrongCurve?(stream, what)" in window and "self.capture.filterStream === stream" in coordinator),
     ("The host can recover without needing the device to try again",

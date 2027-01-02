@@ -19,6 +19,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// not in the network or in a new capture's encoder.
     private var pendingFrame: (CVPixelBuffer, CMTime)?
     private var publishing = false
+    private var requiresStartAnswer = false
     private let streamLock = NSLock()
     private let owner = CaptureLeftoverOwner.shared
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
@@ -70,7 +71,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     @MainActor
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, displayHz: Double? = nil, sillsDisplay: Bool = false, showsCursor: Bool,
                sourceRect: CGRect? = nil, scaleWords: String? = nil, hdr: HDRChoice = .off,
-               of: CaptureAsk.Of, again: Bool) async throws {
+               of: CaptureAsk.Of, again: Bool, requiresStartAnswer: Bool = false, keeping: SCStream? = nil) async throws {
         func startedLineNow() -> String {
             let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
             return "Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
@@ -103,10 +104,11 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.frames = frames
             self.pendingFrame = nil
             self.publishing = false
+            self.requiresStartAnswer = requiresStartAnswer
         }
         do {
             let start = try owner.start(stream, output: self, lane: .picture, of: of, again: again,
-                                        seconds: Self.startAnswer, what: "a start", runningFailure: { [weak self, weak stream] error in
+                                        seconds: Self.startAnswer, what: "a start", keeping: keeping, runningFailure: { [weak self, weak stream] error in
                 if let stream { self?.startFailedAfterFrame(stream, error: error) }
             })
             try await start.wait()
@@ -173,6 +175,14 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// across the look and the update, never a reference to a newer stream that took its place.
     var filterStream: SCStream? { streamLock.withLock { streams.current } }
     var isRunning: Bool { streamLock.withLock { streams.current != nil && !streams.isStarting } }
+    var hasBufferedSDRFrame: Bool {
+        streamLock.withLock {
+            guard let (frame, _) = pendingFrame else { return false }
+            let format = CVPixelBufferGetPixelFormatType(frame)
+            return format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                || format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        }
+    }
 
     /// In place, never `updateConfiguration`. A rejected or unanswered request leaves the caller
     /// free to restart this stream. A callback after the deadline cannot change that decision.
@@ -225,7 +235,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { frames?.end(); c.resume() } }
     }
 
-    func handOverForQuit() {
+    func handOverForQuit() { detach() }
+
+    /// Retire this capture without awaiting its frame queue, once its publisher is closed.
+    func detach() {
         if let frames = handOver() { queue.async { frames.end() } }
     }
 
@@ -249,10 +262,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         // .idle frames (nothing changed) are skipped, which is what we want.
         guard status == .complete else { Stats.shared.bump(status == .idle ? "cap.idle" : "cap.status\(statusRaw)"); return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { Stats.shared.bump("cap.noPixels"); return }
-        guard let picture = streamLock.withLock({ () -> (first: Bool, curve: HDRChoice)? in
+        guard let picture = streamLock.withLock({ () -> (first: Bool, curve: HDRChoice, earlyStart: Bool)? in
             guard streams.current === stream, !wrong else { return nil }
             framesSeen += 1
-            return (framesSeen == 1, asked)
+            return (framesSeen == 1, asked, !requiresStartAnswer)
         }) else { return }
         if picture.first {
             // Where on the Mac's screens macOS says it took it: another display's place says this stream shows that one
@@ -279,7 +292,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         // The first valid complete picture can finish the start. Retain it before lifting
         // the owner's wait; a still screen may never deliver a second frame.
-        if picture.first { owner.completeFrame(stream) }
+        if picture.first, picture.earlyStart { owner.completeFrame(stream) }
         if ready {
             flushPendingFrame(for: stream)
             frames.came(pixelBuffer, pts)

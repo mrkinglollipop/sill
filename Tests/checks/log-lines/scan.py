@@ -33,7 +33,7 @@ check(len(re.findall(r"\.askStop\(", at("WindowCapture.swift"))) == 0
       and len(re.findall(r"\.askStop\(", at(OWNER))) == 1,
       "the picture's stop, the sound's stop, and the late one all go through the leftover owner's askStop")
 check("print(" not in at(OWNER) and "HostLog.shared.append" in at(OWNER), "the leftover owner's lines go to Sill's log alone")
-check("again: restartOf == source)" in at("StreamCoordinator.swift"), "a restart is told from a start")
+check("again: restartOf == source || replacement != nil," in at("StreamCoordinator.swift"), "a restart is told from a start")
 
 sends = [(r, m[0]) for r in rels for m in re.finditer(r"(?<!func )\bsendTextFocus\((?!to: connection\)).*", code[r])]
 check(len(sends) == 3 and all("why: why?.words)" in s or "why: textFocus.why?.words, joined: true)" in s for _, s in sends), f"each word of text focus goes with its reason: {len(sends)} places")

@@ -56,7 +56,7 @@ checks = [
      and ordered(dio, ["guard type == .screen", "owner.sampled(stream)",
                        "guard let frames = streamLock", "guard status == .complete",
                        "guard let pixelBuffer =", "pendingFrame = (pixelBuffer, pts)",
-                       "if picture.first { owner.completeFrame(stream) }"])),
+                       "if picture.first, picture.earlyStart { owner.completeFrame(stream) }"])),
     ("The owner checks the monotonic deadline before adopting a complete frame",
      complete_owner != ""
      and "book.frameCompleted" in complete_owner

@@ -113,9 +113,9 @@ MUTANTS = [
     (START, "S11 a stream given up on still the current one", "        if current === stream { current = nil }\n", ""),
     (START, "S12 a stream taken still the current one", "        defer { current = nil; pending = nil }\n", "        defer { pending = nil }\n"),
     (START, "S13 a stream taken still to commit", "        defer { current = nil; pending = nil }\n", "        defer { current = nil }\n"),
-    (COORD, "S14 the coordinator does not commit the start", "            try capture.commit()\n", ""),
-    (COORD, "S15 something awaited between the commit and active", "            try capture.commit()\n", "            try capture.commit()\n            await catalog.refreshWindows()\n"),
-    (COORD, "S16 the start counted before it holds", "            try capture.commit()\n            captureRestartStarted()\n", "            captureRestartStarted()\n            try capture.commit()\n"),
+    (COORD, "S14 the coordinator does not commit the start", "            try incoming.commit()\n", ""),
+    (COORD, "S15 something awaited between the commit and active", "            try incoming.commit()\n", "            try incoming.commit()\n            await catalog.refreshWindows()\n"),
+    (COORD, "S16 the start counted before it holds", "            try incoming.commit()\n", "            captureRestartStarted()\n            try incoming.commit()\n"),
     # Every stream Sill gives up on (CaptureLeftovers)
     (LEFT, "L1 notRunning ignores the domain", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.code == Self.notRunningCode\n"),
     (LEFT, "L2 notRunning ignores the code", "        return e.domain == Self.errorDomain && e.code == Self.notRunningCode\n", "        return e.domain == Self.errorDomain\n"),
@@ -225,6 +225,18 @@ WIRING = [
      "viewers: watching, displayHz: streamDisplayHz", "viewers: watchingAway, displayHz: streamDisplayHz"),
     ("W37 a placeholder wrongly waits on the capture gate", "StreamCoordinator",
      "        if placeholderStreams, !lockAllowed.display { return false }\n", ""),
+    ("W38 a watching SDR peer is sent back through the elective gate", "StreamCoordinator",
+     """        if needsSDRPicture {
+            Task { @MainActor in await self.recoverSDRPicture() }
+            return
+        }
+""", ""),
+    ("W39 a candidate SDR capture can replace HDR before macOS answers", "StreamCoordinator",
+     "requiresStartAnswer: replacement != nil, keeping: keeping)", "requiresStartAnswer: false, keeping: keeping)"),
+    ("W40 a candidate SDR capture can replace HDR before showing a frame", "StreamCoordinator",
+     '                guard incoming.hasBufferedSDRFrame else { throw AnswerWithin.NoAnswer(what: "an SDR picture", seconds: 2) }\n', ""),
+    ("W41 a hung SDR start takes the only retry slot beside the running capture", "CaptureLeftovers",
+     "        if !atCapacity(lane, keeping: keeping) { return true }\n", "        if !atCapacity(lane) { return true }\n"),
 
 ]
 if sys.argv[1:]:

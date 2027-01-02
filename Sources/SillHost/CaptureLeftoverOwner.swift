@@ -78,17 +78,20 @@ final class CaptureLeftoverOwner: @unchecked Sendable {
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    func canStartPicture() -> Bool { lock.withLock { book.canStart(.picture, at: Self.now) } }
+    func canStartPicture(keeping: SCStream? = nil) -> Bool {
+        lock.withLock { book.canStart(.picture, at: Self.now, keeping: keeping) }
+    }
     func pictureDemand(_ on: Bool) { lock.withLock { book.pictureDemand(on, at: Self.now) } }
     func pictureStalled() -> Bool { lock.withLock { book.pictureStalled(at: Self.now) } }
 
     func start(_ stream: SCStream, output: AnyObject, lane: Book.Lane, of: CaptureAsk.Of, again: Bool,
                seconds: TimeInterval, what: String, late: ((TimeInterval) -> Void)? = nil,
+               keeping: SCStream? = nil,
                runningFailure: ((Error) -> Void)? = nil) throws -> Start {
         let (admitted, start) = try lock.withLock {
             guard !book.quitting else { throw CancellationError() }
             let start = Start(seconds: book.startWait(for: lane, base: seconds), what: what, late: late)
-            guard let admitted = book.admit(stream, lane: lane, at: Self.now) else { throw Book.Deferred() }
+            guard let admitted = book.admit(stream, lane: lane, at: Self.now, keeping: keeping) else { throw Book.Deferred() }
             entries[admitted.id] = Entry(of: of, stream: stream, output: output, start: start, runningFailure: runningFailure)
             return (admitted, start)
         }
