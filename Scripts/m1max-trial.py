@@ -38,7 +38,6 @@ BUNDLE_ID = "com.mrkinglollipop.sill.trial.mac"
 SERVICE = BUNDLE_ID + ".remote"
 KEY_TAG = SERVICE + ".host-key"
 TEAM_ID = "XGLHMG3629"
-LOCK_PATH = Path("/Volumes/Development/studio-cache/sill-turn.lock")
 MEMORY_WRAPPER = Path("/Volumes/Development/Unbound-Handoffs/run-with-memory-limit")
 LAUNCH_AGENTS = Path.home() / "Library/LaunchAgents"
 DEFAULT_INSTALLED = Path.home() / "Applications/Sill Studio.app"
@@ -127,6 +126,14 @@ def apply_trial_variant(root: Path) -> None:
     replace_exact(host / "StreamServer.swift",
                   'let computer = NameRules.macName(Host.current().localizedName ?? "")',
                   'let computer = NameRules.macName((Host.current().localizedName ?? "Mac") + " (Trial)")')
+
+    # Own remote port in the compiled defaults too, so no defaults file is needed to
+    # keep away from official Sill's 7455 and Sill Studio's 7456.
+    cfg = host / "HostConfig.swift"
+    replace_exact(cfg, "remoteAccess: false, remotePort: 7455, internetAccess: false,",
+                  "remoteAccess: false, remotePort: 7457, internetAccess: false,")
+    replace_exact(cfg, "package static let defaultRemotePort = 7455",
+                  "package static let defaultRemotePort = 7457")
 
     # No update checks in the trial; the trial must not offer or install official Sill.
     replace_exact(menu / "HostSettings.swift", "Key.updateCheck: true,", "Key.updateCheck: false,")
@@ -257,34 +264,49 @@ def cmd_build(args: argparse.Namespace) -> int:
         raise Stop("--out already exists and is not empty: %s" % out)
     if args.dry_run:
         say("WOULD build Mac-only %s from %s (build number %s)" % (APP_NAME, commit, build))
-        say("  stage + trial variant patches; build under lockf %s in Matthew's Aqua session" % LOCK_PATH)
+        say("  stage + trial variant patches; run through build-slot (one build at a time, never sill-turn.lock) in Matthew's Aqua session")
         say("  sign with installed Studio app's Apple Development identity; output %s/mac/%s.app" % (out, APP_NAME))
         return 0
-    if os.environ.get("SILL_TRIAL_LOCKED") != "1":
-        say("waiting for the Sill build turn (%s)..." % LOCK_PATH)
-        env = dict(os.environ)
-        env["SILL_TRIAL_LOCKED"] = "1"
-        child = [sys.executable, str(Path(__file__).resolve()), "build", "--commit", commit,
-                 "--out", str(out), "--repo", str(repo), "--build", build]
-        if args.keep_run:
-            child.append("--keep-run")
-        return subprocess.run(["/usr/bin/lockf", "-k", str(LOCK_PATH)] + child, env=env).returncode
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    run_dir = out.parent / (".%s-run-%s-%s" % (out.name, stamp, os.getpid()))
+    state = Path.home() / "Library/Application Support/SillTrialBuild"
+    # The Aqua-session worker cannot write to /Volumes/Development from launchd
+    # ("Operation not permitted"), so stage and build under home and use ditto
+    # from this outer process to put the finished app and logs at --out.
+    run_dir = state / "runs" / ("%s-%s-%s" % (out.name, stamp, os.getpid()))
     source = run_dir / "src"
     logs = run_dir / "logs"
-    job = run_dir / "job"
     tmp = run_dir / "tmp"
-    for d in (logs, job, tmp):
+    for d in (logs, tmp):
         d.mkdir(parents=True, exist_ok=True)
+    stamp_label = "com.mrkinglollipop.sill.trial-build.%s.%s" % (stamp, os.getpid())
+    # launchd could not spawn a script stored on /Volumes/Development (spawn failed,
+    # EX_CONFIG), so the tiny launcher and its redirection files live under home;
+    # the staged source, logs and output stay on /Volumes/Development.
+    aqua_job = Path.home() / "Library/Application Support/SillTrialBuild" / "jobs" / stamp_label
+    aqua_job.mkdir(parents=True, exist_ok=True, mode=0o700)
     say("staging %s into %s" % (commit[:12], run_dir))
     stage_source(repo, commit, source)
     info = plistlib.loads((source / "Packaging/Info.plist").read_bytes())
     version = str(info.get("CFBundleShortVersionString", ""))
     if not version:
         raise Stop("Packaging/Info.plist has no version")
+    # Check the staged source markers before building (the binary verification
+    # cannot show numeric defaults such as the port or updateCheck false).
+    checks = {
+        "Sources/SillHost/HostConfig.swift": ["remotePort: 7457", "defaultRemotePort = 7457"],
+        "Sources/SillMenuBar/HostSettings.swift": ["Key.updateCheck: false"],
+        "Sources/SillHost/KeychainIdentityStore.swift": [SERVICE, KEY_TAG, "Sill Trial Remote Access"],
+        "Sources/StreamProtocol/DesktopDisplays.swift": ["sillVendor: UInt32 = 0x5112", "stageProduct: UInt32 = 0x0101", "desktopProduct: UInt32 = 0x0102"],
+        "Sources/SillHost/SillDisplayRole.swift": ['case .stage: return "Sill Trial"', 'case .desktop: return "Sill Trial Desktop"', "case .stage: return 0x0101", "case .desktop: return 0x0102"],
+        "Sources/SillHost/VirtualDisplay.swift": ['bool(forKey: "trialTreatBuiltInAsNoScreen")'],
+    }
+    for name, needles in checks.items():
+        path = source / name
+        text = path.read_text() if path.is_file() else ""
+        for needle in needles:
+            if needle not in text:
+                raise Stop("staged source %s lacks %r" % (name, needle))
 
     installed = DEFAULT_INSTALLED
     if not installed.exists():
@@ -299,9 +321,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     shutil.copyfile(MEMORY_WRAPPER, wrapper)
     os.chmod(wrapper, 0o755)
 
-    mac_out = out / "mac" / (APP_NAME + ".app")
-    shell = job / "build.sh"
-    done = job / "done.txt"
+    mac_out = run_dir / "out" / "mac" / (APP_NAME + ".app")
+    shell = aqua_job / "build.sh"
+    done = aqua_job / "done.txt"
     log = logs / "mac-build.log"
     shell.write_text(
         "#!/bin/bash\n"
@@ -310,6 +332,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         "export PATH=/Applications/Xcode.app/Contents/Developer/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin\n"
         "export TMPDIR=%s\n"
         "export LC_ALL=C\n"
+        "export UNBOUND_STOP_GB=30\n"
         "unset SILL_CAMERA_EXTENSION SILL_UNIVERSAL SILL_RELEASE_NIGHTLY SILL_RELEASE_DRY_RUN SILL_PROVISION_PROFILE SILL_INSTALL_DIR\n"
         "export SILL_SIGN_IDENTITY=%s\n"
         "export SILL_APP_OUT=%s\n"
@@ -324,7 +347,7 @@ def cmd_build(args: argparse.Namespace) -> int:
            shquote(build), shquote(commit), shquote(str(source)), shquote(str(wrapper)),
            shquote(str(log)), shquote(str(done))))
     os.chmod(shell, 0o700)
-    label = "com.mrkinglollipop.sill.trial-build.%s.%s" % (stamp, os.getpid())
+    label = stamp_label
     plist = LAUNCH_AGENTS / (label + ".plist")
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_text("""<?xml version="1.0" encoding="UTF-8"?>
@@ -338,7 +361,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 <key>StandardOutPath</key><string>%s</string>
 <key>StandardErrorPath</key><string>%s</string>
 </dict></plist>
-""" % (label, shell, job / "launchd.out", job / "launchd.err"))
+""" % (label, shell, aqua_job / "launchd.out", aqua_job / "launchd.err"))
     p = subprocess.run(["/bin/launchctl", "bootstrap", "gui/%d" % os.getuid(), str(plist)],
                        text=True, capture_output=True, timeout=30)
     if p.returncode != 0:
@@ -368,18 +391,21 @@ def cmd_build(args: argparse.Namespace) -> int:
         raise Stop("Mac trial build failed (exit %s); last lines of %s:\n%s" % (rc, log, tail))
     if not mac_out.is_dir():
         raise Stop("build did not leave %s" % mac_out)
-    report = verify_app(mac_out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "mac" / (APP_NAME + ".app")
+    dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(mac_out, dest, symlinks=True)
+    run(["/usr/bin/ditto", str(mac_out), str(dest)], timeout=300)
+    report = verify_app(dest)
     (out / "logs").mkdir(exist_ok=True)
     for f in logs.glob("*"):
         shutil.copy2(f, out / "logs" / f.name)
     report.update({
         "created_at": now_iso(), "commit": commit, "version": version, "build": build,
         "identity": identity, "team": TEAM_ID, "app": str(dest),
+        "source_checks": checks, "remote_port_default": 7457, "update_check_default": False,
         "note": "Mac-only trial variant; login-keychain service isolated; no install or launch done.",
     })
     (out / "build.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -390,6 +416,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     say("  output: %s" % out)
     if not args.keep_run:
         shutil.rmtree(run_dir, ignore_errors=True)
+        shutil.rmtree(aqua_job, ignore_errors=True)
     return 0
 
 

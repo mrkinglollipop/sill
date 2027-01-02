@@ -185,3 +185,41 @@ uploaded to Apple.
   61119/61120, 7457 free, only Built-in online), shared keychain/paths/TCC,
   Login/keychain/Bonjour/audio/memory risks, lock/password/unlock left to Studio.
   No trial build, install or live stream was run now.
+
+## M1 Max trial builds and Jan 2 preparation
+
+- Trial variant patches fit `our-sill` `1b0e8402` and final `dd722ca2`; log
+  wording in the plan checked against both (no product wording fault).
+- Build helper fixes found while building: Aqua launchd worker cannot write to
+  `/Volumes/Development` (Operation not permitted), so launcher/work/logs run
+  under `~/Library/Application Support/SillTrialBuild` and outer SSH process
+  copies the app/logs to `/Volumes/Development`; source checks use exact paths
+  (two HostSettings.swift files); shallow repo gave build 1, so private repo was
+  unshallowed; compiled default remote port 7457 added (HostConfig remotePort
+  and defaultRemotePort), update checks default false. Builds run through
+  `build-slot`, one at a time, not `sill-turn.lock`.
+- Built and checked `Sill Trial` 0.8.0 (4849) from `1b0e8402`, then rebuilt
+  final `Sill Trial` 0.8.0 (4850) from `dd722ca2`; signature Apple Development
+  `YS66F4G38M`, team `XGLHMG3629`, requirement/entitlements verified, Info
+  name/ID/commit, keychain service/tag, display identity names and trial marker
+  strings verified; `--pair-code --help` smoke ran without starting host.
+- Final evening folder on Studio:
+  `/Volumes/Development/studio-cache/sill-m1max-trial-20270102` (`Sill Trial.app`,
+  `Sill Trial.zip` SHA-256 `633911e5b5062558b5ea376c7ed199d3d62462e9b184d35b9e64f6c32a35190a`,
+  executable `5e32091a03d4815680c815b2798eecfa30a26b5bcdef635391d2da65d6b36503`,
+  `SHA256SUMS`, `Sill-Trial-build.json`, `simulator/Sill.app`). Older
+  `1b0e8402` evening copy replaced; old build retained under trial build prefix.
+- Simulator app built at `1b0e8402` (Debug, arm64, `me.saffer.sill` 0.8.0 build
+  4, families 1 and 2, SillWidgets embedded); `dd722ca2` changes no
+  iOSClient/Package.swift/StreamProtocol/SillAudio source, so it remains valid
+  and no rebuild was needed. Not booted/run on Studio.
+- Studio install build at `1b0e8402` succeeded and `check --build` passed: Mac
+  0.8.0 (4849) requirement matches installed, iOS/widget 0.8.0 (202701020849),
+  profile `b35cb329-4386-4bb0-a982-ab73b2752149`, both devices included, App
+  Group omitted; not installed; running Sill Studio pid 2294 untouched.
+  Output: `/Volumes/Development/studio-cache/sill-studio-release-20270102-1b0e8402/build-1b0e8402`
+  (KEEP + SHA256SUMS).
+- Untested because trial must not start on Studio: runtime launch, permissions
+  prompts/TCC, keychain item creation/pairing, port 7457 listener, display
+  creation/Virtual Desktop/headless pass, capture/streaming, simulator install
+  and connect; all remain for the M1 Max evening.

@@ -1,11 +1,11 @@
 # M1 Max Sill trial plan
 
-Prepared 2027-01-01 for the proposed Jan 2, 7:00–9:30 PM ET window. Nothing
-has been installed, launched or changed on the M1 Max. Read-only checks were
-made over SSH. The trial build is from the finished join with the away picture,
-branch `our-sill-away` (currently `710af4e4`; the final commit comes early
-tomorrow after its tests). Build and check it early tomorrow on the owner's
-word, not in the evening.
+Prepared 2027-01-01, updated 2027-01-02 for the Jan 2, 7:00–9:30 PM ET window.
+Nothing has been installed, launched or changed on the M1 Max. Read-only checks
+were made over SSH. The finished join with the away picture is `our-sill` at
+`dd722ca2` (120 fps away off by default). The trial copy was built from
+`dd722ca2` after a first build at `1b0e8402`; builds go through `build-slot`,
+one at a time, never `sill-turn.lock`.
 
 ## Bottom line
 
@@ -77,7 +77,7 @@ the trial read and overwrite the same login-keychain paired-device list and
 recognition key as Sill Studio. The trial variant patches the keychain service,
 tag and label, all support/log/Terminal paths, and the display identity.
 
-### Trial variant (built from `our-sill-away`)
+### Trial variant (built from `our-sill`)
 
 Built Mac-only by `Scripts/m1max-trial.py` (no iOS device install, no profile or
 certificate creation, no Apple upload). Changes applied to the staging copy:
@@ -190,24 +190,23 @@ it back to false before cleanup if desired.
 
 ## Build early tomorrow (on the owner's word, not in the evening)
 
-The target is the finished join with the away picture, `our-sill-away`
-(currently `710af4e4`; the final commit comes early tomorrow after its tests).
-The trial patches were dry-run staged against `710af4e4` now. Build and check
-early tomorrow on the owner's word, on the Studio, outside the unavailable
-Studio slots (until 8:00 PM ET Jan 1 and 11:45 PM–1:05 AM ET Jan 1/2). Do not
-touch the running Sill Studio, its settings or permissions.
+The target is the finished join with the away picture, `our-sill` at
+`dd722ca2` (120 fps away off by default). Patches were dry-run staged against
+`dd722ca2` and the trial copy was rebuilt from it after the `1b0e8402` build.
+Builds go through `build-slot`, one build at a time, never `sill-turn.lock`;
+do not touch the running Sill Studio, its settings or permissions.
 
 ```sh
 git -C /path/to/sill fetch origin
-SHA=$(git -C /path/to/sill rev-parse <final-our-sill-away-commit>)
+SHA=dd722ca25cba6b640fe58a38cb276bc4b87decba
 OUT="/Volumes/Development/studio-cache/sill-trial.$(date +%Y%m%d-%H%M%S)"
 python3 Scripts/m1max-trial.py build --commit "$SHA" --out "$OUT" --dry-run
-python3 Scripts/m1max-trial.py build --commit "$SHA" --out "$OUT"
+/Volumes/Development/Unbound-Handoffs/build-slot -- python3 Scripts/m1max-trial.py build --commit "$SHA" --out "$OUT"
 python3 Scripts/m1max-trial.py check --app "$OUT/mac/Sill Trial.app"
 ```
 
 The script applies the variant patches, builds only the Mac app under
-`lockf -k /Volumes/Development/studio-cache/sill-turn.lock` with
+`build-slot` (one build at a time; it does not use `sill-turn.lock`) with
 `run-with-memory-limit`, signs inside Matthew's Aqua session through a
 temporary LaunchAgent using the installed Studio app's Apple Development
 identity, verifies the app, and copies it to `$OUT/mac/Sill Trial.app` with
@@ -368,7 +367,7 @@ screen; their pixels are rendered/decoded on the Studio, not the M1 Max.
 ## Test list (M1 Max; lock/password/unlock moved to Studio)
 
 Take a trial log line baseline before each test; record only new lines. Exact
-phrases below are from the joined source at `710af4e4`; confirm final joined
+phrases below were checked against the joined source at `dd722ca2`; confirm final joined
 wording at build time. Where a line starts with a quoted phrase, match that
 substring, not invented values.
 
@@ -384,7 +383,7 @@ substring, not invented values.
 | 7 | 50 quick reconnects: terminate/relaunch (or background/foreground) the paired simulator app 50 times with ~1–2 s gap, keep trial running | 50 clean connections; picture returns after each; all connections end (allow keepalive if kill closes without FIN); no stuck/black client; no accumulating leftover capture streams; trial healthy | Each cycle has `Client connected: ...` and each connection ends with `Client left: ...` by the end; repeated `Capture ask N: ...` / `Capture started: ...` / `Capture: first frame ...`; abandoned starts end with `Capture: keeping a stream whose start Sill stopped waiting for ...`, `Capture: that abandoned start answered; stopping it` or `... sent a sample; stopping it`, and `Capture: macOS stopped the stream Sill had given up on (... no streams still open).` or `macOS reported the abandoned stream stopped (... no streams still open).`; no lasting `1 stream still open`; final `[1s] ... net.sent N ...` | 8 m |
 | 8 | Leftover recordings/captures: rapid source switches Desktop↔trial windows, device size changes and a few abrupt simulator terminations under load; then graceful quit | Abandoned starts are owned and stopped; no black/frozen picture; after quit no capture stream left; macOS's recorder has no queue for trial without a reader; next launch captures promptly | Same abandonment/stop lines as #7; graceful quit: `Capture: Sill is quitting with <n> capture streams left to settle.` then `Capture: every capture stream stopped before Sill quit.` (failure only if `Sill quit with <n> stream(s) still open.`); `replayd` remains running (never kill it); check `log show --last ... --predicate 'process == "replayd"'` has no active trial stream after quit and next `Capture ask` answers normally | 8 m |
 | 9 | Connected run: one simulator streams Desktop (or a test window) continuously for **60 min** (**30 min in the short version**); log watcher + memory/swap/WindowServer checks every 5–10 min; no other device | Connection stays up for the full run, steady picture/fps, no crash/restart, no new Sill display left, existing Sills stay 0 clients and old logs clean, memory free acceptable (baseline 65%; stop if clearly worse), WindowServer connections not unexpected, desktop not odd | One `Client connected: ...` at start, no `Client left:` until end; continuous `[1s] ... net.sent ... · 1 client`; no `Capture: macOS has not answered a picture start for five minutes` or repeated restarts; final `Client left: ...`; `[30s] idle · 0 clients`; existing logs unchanged/idle | 60 m (30 cut) |
-| 10 | **Last pass — forced headless role (15 min max):** after normal tests/soak, save window manifest, close trial windows, stop normal trial; write `trialTreatBuiltInAsNoScreen -bool true`; restart trial, connect simulator (phone or iPad), verify headless display and a quick size change/resize, then quit trial and remove display; compare window manifest afterward and restore moved windows via Accessibility if needed. Not optional unless something behaved oddly before. | `Sill Trial Desktop` appears in headless role; follows device size/density (or calm refusal); built-in stays Online, Main-independent/not mirrored/untouched; no existing Sill display; all non-trial windows match the manifest afterward (restored if needed); desktop behaves normally | `Headless display: created <w>×<h> pt @<s>× at <hz> Hz (id <id>) for <device>, its screen.`; `Headless display: <device> chose another Desktop Size; followed in place ...` (or `not followed in place ... kept the display.`); `Capture: first frame ...`; trial quit `Capture: every capture stream stopped before Sill quit.`; post-pass `system_profiler` only Built-in; window manifest diff empty or every move restored | 15 m |
+| 10 | **Last pass — forced headless role (15 min max):** after normal tests/soak, save window manifest, close trial windows, stop normal trial; write `trialTreatBuiltInAsNoScreen -bool true`; restart trial, connect simulator (phone or iPad), verify headless display and a quick size change/resize, then quit trial and remove display; compare window manifest afterward and restore moved windows via Accessibility if needed. Not optional unless something behaved oddly before. | `Sill Trial Desktop` appears in headless role; follows device size/density (or calm refusal); built-in stays Online, Main-independent/not mirrored/untouched; no existing Sill display; all non-trial windows match the manifest afterward (restored if needed); desktop behaves normally | `Headless display: created <w>×<h> pt @<s>× at <hz> Hz (id <id>) for <device>, its screen.` (the display name `Sill Trial Desktop` is checked in display names/system_profiler, not that log line); `Headless display: <device> chose another Desktop Size; followed in place ...` (or `not followed in place ... kept the display.`); `Capture: first frame ...`; trial quit `Capture: every capture stream stopped before Sill quit.`; post-pass `system_profiler` only Built-in; window manifest diff empty or every move restored | 15 m |
 | 11 | Cleanup and verification (see below) | Only Built-in display online; no trial process/listener/window/keychain/TCC/defaults/support/log/temporary LaunchAgent; existing Sills still running with same ports/TCC/pairings; built-in untouched | `lsof` only existing Sills; `system_profiler` only Built-in; trial log `Sill is quitting...`/`every capture stream stopped...`; TCC query old 2s/no trial; keychain metadata; `sfltool dumpbtm` no trial login item; mac-servers WindowServer count recorded | 8 m |
 
 **Lock, password typed and unlock** are done in the Studio part with Matthew
