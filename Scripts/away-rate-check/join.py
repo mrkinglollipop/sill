@@ -46,7 +46,8 @@ def run(out, *, mixed):
             return
         away_port, url = match.groups()
         home_port, = set(h.ports) - {away_port}
-        client(h, str(out), "pair", h.now(), 1,
+        # Pair only; a zero-duration client exits before it opens a viewing session.
+        client(h, str(out), "pair", h.now(), 0,
                args=("none", f"--identity={ident}", f"--pair-url={url}"), port=away_port).join()
         if "PAIR ok" not in read_client(out, "pair"):
             verdict(False, "the VPN fixture paired through the ephemeral link")
@@ -62,8 +63,9 @@ def run(out, *, mixed):
         t = h.now()
         before_join = len(h.all(r"^Catalog →"))
         # No Desktop pick in the mixed case: the join itself must move the already-running stream.
+        source = ("none", "--no-select") if mixed else ("desktop",)
         away = client(h, str(out), "away", t, 6, port=away_port, args=(
-            "none" if mixed else "desktop", "--tls", f"--identity={ident}", "--fps=60", "--device=Away iPhone"))
+            *source, "--tls", f"--identity={ident}", "--fps=60", "--device=Away iPhone"))
         away.join()
         leave = h.now()
         away_log = read_client(out, "away")
