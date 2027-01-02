@@ -80,6 +80,8 @@ enum Behavior {
     case blockCall
     /// The encode call blocks this long, then refuses the frame: an error status, no output.
     case refuse(after: Double)
+    /// Accepted, but the output callback immediately reports an error.
+    case error
 }
 
 struct Call {
@@ -187,6 +189,10 @@ final class VTCompressionSession {
             call.refused = true
             FakeVT.lock.run { FakeVT.calls.append(call) }
             return -12902
+        case .error:
+            FakeVT.lock.run { FakeVT.calls.append(call) }
+            callbacks.async { handler(-12903, [], nil) }
+            return noErr
         case .blockCall:
             FakeVT.lock.run { FakeVT.calls.append(call) }
             withExtendedLifetime(pb) { never.wait() }   // never returns: this thread holds the frame for good

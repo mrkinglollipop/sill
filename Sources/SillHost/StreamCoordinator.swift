@@ -6308,7 +6308,8 @@ package final class StreamCoordinator {
         func makeEncoder(ceiling: Int, initialAverage: Int?) throws -> HEVCEncoder {
             try HEVCEncoder(width: width, height: height, fps: fps, bitrate: ceiling, prioritizeSpeed: prioritizeSpeed,
                             software: useSoftwareEncoder, hdr: hdr, room: shown.said,
-                            layers: layers, initialAverage: initialAverage)
+                            layers: layers, initialAverage: initialAverage,
+                            canRecoverFromErrors: { [gate = lockGate] in picture != .placeholder && !gate.locked })
         }
         let enc: HEVCEncoder
         do {
@@ -11033,10 +11034,14 @@ package final class StreamCoordinator {
     /// and restart the source; the re-check brings it back. If even the software encoder dies
     /// repeatedly, stop streaming rather than loop.
     private func encoderHung(_ enc: HEVCEncoder, attempt: Int = 0) async {
-        if !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
+        // Unlike a hang, prompt errors only indict this session. Wait for a switch to
+        // settle before they can change encoder mode, in case it installs a successor.
+        let live = enc === encoder && active != .none
+        if (!enc.failedByErrors || (live && !switching)),
+           !enc.software, !useSoftwareEncoder, enc.serial > returnSerial {
             enterSoftwareFallback(afterHang: true)
         }
-        guard enc === encoder, active != .none else { return }
+        guard live else { return }
         if switching {
             // Reported in the tail of a switch: `select` would drop it. Try again once it has settled.
             guard attempt < 50 else { print("Encoder hang report could not be applied: a switch never finished."); return }

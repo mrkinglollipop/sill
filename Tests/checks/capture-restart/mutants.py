@@ -237,6 +237,12 @@ WIRING = [
      '                guard incoming.hasBufferedSDRFrame else { throw AnswerWithin.NoAnswer(what: "an SDR picture", seconds: 2) }\n', ""),
     ("W41 a hung SDR start takes the only retry slot beside the running capture", "CaptureLeftovers",
      "        if !atCapacity(lane, keeping: keeping) { return true }\n", "        if !atCapacity(lane) { return true }\n"),
+    ("W42 a replaced encoder can change the live encoder mode on prompt errors", "StreamCoordinator",
+     "if (!enc.failedByErrors || (live && !switching)),", "if (!enc.failedByErrors || !switching),"),
+    ("W43 prompt errors can force fallback while a switch is still underway", "StreamCoordinator",
+     "if (!enc.failedByErrors || (live && !switching)),", "if (!enc.failedByErrors || live),"),
+    ("W44 the locked encoder can run the prompt error watchdog", "StreamCoordinator",
+     "in picture != .placeholder && !gate.locked", "in picture != .placeholder"),
 
 ]
 if sys.argv[1:]:

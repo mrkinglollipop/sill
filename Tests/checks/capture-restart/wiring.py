@@ -157,6 +157,14 @@ checks = [
      and "self.useSoftwareEncoder && MainWork.uptime() < $0" in body(coordinator, "retryPictureWhenReady")
      and "tryEncoderPictureAgain" not in coordinator
      and "why: encoderReadyAt == nil ? .captureBack : .encoderRetry" in body(coordinator, "retryPictureWhenReady")),
+    ("Only the live encoder after any switch may enter software fallback for prompt errors",
+     "let live = enc === encoder && active != .none" in body(coordinator, "encoderHung")
+     and "if (!enc.failedByErrors || (live && !switching))," in body(coordinator, "encoderHung")
+     and "await encoderHung(enc, attempt: attempt + 1)" in body(coordinator, "encoderHung")
+     and "if enc.software {" in body(coordinator, "encoderHung")
+     and "softwareRestarts += 1" in body(coordinator, "encoderHung")),
+    ("A placeholder or a locked Mac cannot report sustained encoder errors",
+     "canRecoverFromErrors: { [gate = lockGate] in picture != .placeholder && !gate.locked }" in coordinator),
     ("No capture restart of the app; recovery checks whether any device wants the picture",
      "server.pictureWanted(by: device)" in body(coordinator, "pictureDemand")
      and "if watching, !waitForEncoder, !self.switching" in body(coordinator, "retryPictureWhenReady")
