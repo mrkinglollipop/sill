@@ -28,6 +28,25 @@ enum OwnApp {
         "Sill itself was asked for by \(device): not opened and not moved. Sill's own windows are never shown to a device."
     }
 
+    // MARK: The Desktop picture
+
+    /// How the Desktop picture leaves out the privacy curtain's black windows while showing every other window of
+    /// Sill's (Settings, the log, the pairing window).
+    enum DesktopFilter: Equatable {
+        /// Show every window but these curtain windows (usually none).
+        case allWindows(except: Set<CGWindowID>)
+        /// Fall back to leaving Sill's whole app out, when a curtain window could not be resolved: never show black.
+        case excludingOwnApp
+    }
+
+    /// The filter for the Desktop picture: a curtain that is up but not fully resolved falls back to leaving Sill's
+    /// app out, so the device never sees only the black that darkens the Mac's screen.
+    static func desktopFilter(curtain: Set<CGWindowID>, found: Set<CGWindowID>) -> DesktopFilter {
+        let resolved = curtain.intersection(found)
+        guard resolved == curtain else { return .excludingOwnApp }
+        return .allWindows(except: resolved)
+    }
+
     // MARK: Accessibility
 
     /// `make`'s element for the app `pid`, or nil, and nothing made, when that is this process.

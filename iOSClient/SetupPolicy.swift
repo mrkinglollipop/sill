@@ -135,8 +135,8 @@ struct SetupPicks: Equatable {
     var keyboardByItself = true
     /// Mute, this device's own.
     var muted = false
-    /// The Mac's Virtual Desktop, on; else its own screens alone.
-    var ownDesktop = true
+    /// The Mac's Virtual Desktop, on; else its own screens alone. Off by default: the whole desktop.
+    var ownDesktop = false
     var icon = AppIconChoice.standard
     var camera = CameraCorner.defaultStyle
 
@@ -149,7 +149,7 @@ struct SetupPicks: Equatable {
         self.touch = touch.flatMap(TouchMode.init(rawValue:)) ?? TouchMode.stored(touch, mac: mac)
         keyboardByItself = keyboard == nil && !again || TextFieldKeyboard.on(stored: keyboard)
         self.muted = muted
-        ownDesktop = desktop ?? true
+        ownDesktop = desktop ?? false
         icon = AppIconChoice.current(alternateIconName: iconName)
         self.camera = CameraCorner.stored(camera)
     }

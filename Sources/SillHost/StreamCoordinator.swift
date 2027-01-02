@@ -40,7 +40,8 @@ package final class StreamCoordinator {
     }
     private var wantedFPS: Int { ruling(software: nil).rate }
     /// What the next pipeline will run at: the software encoder is not asked for more than 60.
-    private var effectiveFPS: Int { ruling(software: useSoftwareEncoder ? softwareMost : nil).rate }
+    private var nominalFPS: Int { ruling(software: useSoftwareEncoder ? softwareMost : nil).rate }
+    private var effectiveFPS: Int { min(nominalFPS, awayHeldFPS ?? nominalFPS) }
     /// The rate the devices ask, held to the Frame Rate limit, to the software encoder's most while it carries the stream
     /// and, when given, to a display's refresh rate, and which of them holds it (StreamRate.ruling).
     private func ruling(software: Int?, displayHz: Double? = nil) -> StreamRate.Ruling {
@@ -77,10 +78,35 @@ package final class StreamCoordinator {
     }
     /// The bitrate knob is per 60 fps; a faster stream gets proportionally more so each frame
     /// keeps its share of bits.
-    private var streamBitrate: Int { StreamBits.bitrate(per60: bitrate, fps: fps) }
+    private var configuredStreamBitrate: Int { StreamBits.bitrate(per60: bitrate, fps: fps) }
+    private var streamBitrate: Int { min(configuredStreamBitrate, awayChoice?.bits ?? configuredStreamBitrate) }
+    // Opening small or stalling in software does not change the hardware encoder's choices.
+    private var hardwareAwayAuto: AutoAwayQuality?
+    private var softwareAwayAuto: AutoAwayQuality?
+    private var awayAuto: AutoAwayQuality? {
+        get { useSoftwareEncoder ? softwareAwayAuto : hardwareAwayAuto }
+        set {
+            if useSoftwareEncoder { softwareAwayAuto = newValue }
+            else { hardwareAwayAuto = newValue }
+        }
+    }
+    private var hardwareAwayAverageRefused = false
+    private var softwareAwayAverageRefused = false
+    private var awayAverageRefused: Bool {
+        get { useSoftwareEncoder ? softwareAwayAverageRefused : hardwareAwayAverageRefused }
+        set {
+            if useSoftwareEncoder { softwareAwayAverageRefused = newValue }
+            else { hardwareAwayAverageRefused = newValue }
+        }
+    }
+    private var awayChoice: AutoAwayQuality.Choice? { awayRunning ? awayAuto?.choice : nil }
+    private var awayHeldFPS: Int? { awayRunning ? awayAuto?.heldFPS : nil }
     /// The quality the pipeline runs: the away pair while it runs the away quality (`awayRunning`),
     /// else the home pair (HostConfig.effective).
-    private var scale: CGFloat { config.effective(away: awayRunning).captureScale }
+    private var scale: CGFloat {
+        let cap = config.effective(away: awayRunning).captureScale
+        return min(cap, awayChoice.map { CGFloat($0.scale) } ?? cap)
+    }
     private var bitrate: Int { config.effective(away: awayRunning).bitrate }
     private var prioritizeSpeed: Bool { config.prioritizeSpeed }
 
@@ -101,10 +127,40 @@ package final class StreamCoordinator {
     /// first, and any that differ, are a new frame size for the devices (`parameterSetsSent`).
     private var lastParameterSets: Data?
     let catalog = WindowCatalog()
-    let capture = WindowCapture()
+    private(set) var capture = WindowCapture()
+    /// An SDR replacement waits beside, not in place of, the working HDR picture.
+    private var sdrReplacement: WindowCapture?
+    private var nextSDRRecoveryAt = 0.0
+
+    private struct PicturePlan {
+        var filter: SCContentFilter?
+        let crop: CGRect?
+        let scale: CGFloat?
+        let width: Int
+        let height: Int
+        let describe: String
+        let title: String
+        let kind: HostStatusSnapshot.Stream.Kind
+        let picture: LockPolicy.Picture
+    }
+    private var picturePlan: PicturePlan?
+
+    /// VideoToolbox can deliver a late callback even after a capture stops. Close the
+    /// old publisher before queueing the reset, so its frames cannot follow the new keyframe.
+    private final class PictureOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private var open = true
+
+        func send(_ body: () -> Void) {
+            lock.withLock { if open { body() } }
+        }
+
+        func close() { lock.withLock { open = false } }
+    }
+    private var pictureOutput: PictureOutput?
     /// `--synthetic`: the Desktop source streams a test pattern instead of the screen.
     let synthetic: Bool
-    let syntheticCapture = SyntheticCapture()
+    private(set) var syntheticCapture = SyntheticCapture()
     /// A locked Mac's placeholder (LockPolicy): a black still, no ScreenCaptureKit.
     let stillCapture = StillCapture()
     /// The Connection Test's picture, in the capture's place while a test asks for it (docs/connection-test-plan.md).
@@ -255,7 +311,7 @@ package final class StreamCoordinator {
             // One line each time the source changes (#532, for #346), with why: `select`'s caller's reason, or
             // the one a path set for this change (`nextSourceWhy`); a source `select` did not reach could not start.
             if active != oldValue {
-                let why = SourceChange.why(set: nextSourceWhy, selecting: selecting, now: active, name: sourceName)
+                let why = SourceChange.why(set: nextSourceWhy, selecting: selecting.map { (target: $0.target, why: $0.why) }, now: active, name: sourceName)
                 let name = sourceName(active)
                 print(SourceChange.line(from: activeName, to: name, why: why))
                 activeName = name
@@ -280,7 +336,7 @@ package final class StreamCoordinator {
         }
     }
     /// The source `select` is going to and its caller's reason (SourceChange), while it runs; nil outside it.
-    private var selecting: (target: StreamSource, why: SourceChange.Why)?
+    private var selecting: (target: StreamSource, why: SourceChange.Why, device: NWConnection?)?
     /// The reason for the next change of `active` when it is not `select`'s caller's (the lock mid-switch).
     private var nextSourceWhy: SourceChange.Why?
     /// What streams, as the log names it: kept, because a closed window is no longer in the catalog to be named.
@@ -297,7 +353,7 @@ package final class StreamCoordinator {
         }
     }
     private var rectCache: (id: CGWindowID, rect: CGRect, at: CFAbsoluteTime)?
-    private var pendingLaunch: String?
+    private var pendingLaunch: (bundleID: String, device: NWConnection?)?
     private var switching = false
     /// The stage generation whose latest catalog look still needs judging. Kept across a switch,
     /// but discarded when that stage is released or replaced.
@@ -366,10 +422,33 @@ package final class StreamCoordinator {
     private var newestViewport: ObjectIdentifier?
     /// The screens of devices that just left (VirtualDesktopSize.ScreensLeft).
     private var screensLeft = VirtualDesktopSize.ScreensLeft()
-    private var desktopAsker: ObjectIdentifier?
+    private var desktopAsker: ObjectIdentifier? {
+        didSet { if desktopAsker != oldValue, desktopAsker != nil { headlessDeviceAsked() } }
+    }
     /// Sill's display's last confirmed refresh rate (a test host's said one): the Desktop's rate is held to it
     /// while the Desktop shows it (`streamRate`, VirtualDesktopSize.refreshHeld).
     private var headlessHz: Double?
+    /// Only one mode-changing operation; the desired mode is read from the active device's live viewport.
+    private var headlessFit: HeadlessFit?
+    private var headlessFitTask: Task<Void, Never>?
+    private var headlessFitEpoch = 0
+    private var headlessInitialDevice: ObjectIdentifier?
+    private var headlessOwnerFingerprint: Data?
+    // A replacement can be waiting for a start slot even though no capture is active. Keep
+    // the last published geometry, not the catalog size a pending start is trying.
+    private var headlessCommittedSize: VirtualDesktopSize.Size?
+    private var headlessUnlisted = HeadlessFit.Unlisted()
+    private var headlessRestartHeld = false
+    private var headlessCause: VirtualDesktopSize.Cause = .device
+    private var headlessSettleUntil: Double = 0
+    private let testHeadlessListingFile: String?
+    /// Failed makes retry on the stand-in after 2, 5, 15, 30 s and then once a minute.
+    private var headlessRetry = HeadlessMakeRetry()
+    private var headlessRetryPauses: [Double] = HeadlessMakeRetry.pauses
+    private var headlessRetrySlow: Double = HeadlessMakeRetry.slow
+    private var headlessRetryTask: Task<Void, Never>?
+    private var headlessMaking = false
+    private var testHeadlessMakeFailures = 0
     /// The rate Sill's headless display would not take (`raiseHeadlessRate`): not asked for again at every viewport, only
     /// once a device connects after the last one left, or of another display. Nil: none.
     private var headlessRefusedHz: Int?
@@ -486,7 +565,7 @@ package final class StreamCoordinator {
     // for in `desktopLaunches`, each with its Fill the Desktop (an app waited for without one is Open Apps on the Virtual
     // Desktop's).
     private var desktopPickers = Set<ObjectIdentifier>()
-    private var bringFills: [String: Bool] = [:]
+    private var bringFills: [String: (fill: Bool, connection: NWConnection)] = [:]
     // Start on the Virtual Desktop (DesktopDisplays.startsOnVirtual): the devices whose hello asked to start there, from
     // their hello until a stream starts (`select`'s end): a device that joins a stream, or whose first one has started, is
     // moved nowhere by it later. True: a quick launch's, whatever stop still stands (DesktopDisplays.startOutright).
@@ -542,15 +621,48 @@ package final class StreamCoordinator {
     private var pickArrivedWhileSwitching: StreamSource?
     /// The window whose start is tried again (`startWindowAgain`): a pick of something else meanwhile is kept, and ends it.
     private var startingAgain: StreamSource?
+    private let recordingAccess: ScreenRecordingAccess?
+    /// A working picture kept at its old rate while the permission service is unsettled.
+    private var pendingPermissionFormat: StreamSource?
+    /// A pick held by a confirmed refusal (never by an unanswered preflight).
+    private var pendingPermissionPick: (source: StreamSource, why: SourceChange.Why?, device: NWConnection?)?
+    /// Reconsiders picks and optional format changes held by the permission service.
+    private var permissionWatch: Task<Void, Never>?
+    /// True around the select of a CaptureRestart try, which reports its own failed start to the rule.
+    private var inCaptureRestartTry = false
     /// Its reason, for the log's line (SourceChange).
     private var pickArrivedWhy: SourceChange.Why?
+    private var pickArrivedFrom: NWConnection?
+    private var lockEnforcementOwed = false
     /// The display the Desktop's capture was built on (`desktopCapture`). When the catalog's Desktop
     /// display moves off it (the display a device stepped to plugged in again, a new ID after a sleep),
     /// the Desktop restarts there, so input never lands on a display the devices are not shown.
     private var desktopStreamDisplay: UInt32?
+    private struct DesktopInputGeometry: Equatable {
+        let display: UInt32?
+        let points: CGSize?
+        let scale: CGFloat?
+    }
+    private var desktopInputGeometry: (geometry: DesktopInputGeometry, viewers: Set<ObjectIdentifier>)?
+    /// The curtain window numbers the running Desktop capture filter was built for: the Desktop's filter
+    /// is rebuilt when the privacy curtain's windows change.
+    private var desktopFilterCurtain: Set<CGWindowID>?
+    /// A failed update may still be applied late by macOS. Never submit another to that stream.
+    private weak var failedDesktopFilterStream: SCStream?
+    private var updatingDesktopFilter = false
+    private var selectionRevision = 0
+    private typealias CaptureBook = CaptureLeftoverOwner.Book
+    private var saidCaptureStalled = false
+    /// TEST ONLY: the end of a scripted admission hold; real capture uses CaptureLeftoverOwner.
+    private var testPictureSlotAfter: CFAbsoluteTime = 0
+    private var pictureRecovery: (source: StreamSource, elective: Bool,
+                                  pick: (why: SourceChange.Why?, caller: String, device: NWConnection?)?,
+                                  encoderReadyAt: TimeInterval?, task: Task<Void, Never>)?
     /// TEST ONLY (SILL_TEST_DISPLAYS, DesktopDisplaysHook): each test stop's pixel scale, for the test
     /// pattern's size. Empty on every other host.
     private var testDisplayScales: [UInt32: CGFloat] = [:]
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE): the test stop that goes while the host runs, and when.
+    private var testDisplayGone: DesktopDisplaysHook.Gone? = nil
     /// The client's last stream panel size and text scale. One stream, so with several clients
     /// the last one to report wins. Only ever one a host takes (ViewportBounds); a refused one
     /// leaves it as it was.
@@ -984,10 +1096,27 @@ package final class StreamCoordinator {
         let inputLog = InputInjector.testInputLog(synthetic: synthetic, environment: env)
         let noScreen = PointerTestHooks.noScreen(synthetic: synthetic, environment: env)
         WindowCatalog.screenless = noScreen.on
+        // TEST ONLY: a synthetic screenless loopback host substitutes a file for the macOS service.
+        if synthetic, testHooks, noScreen.on, env["SILL_TEST_LOOPBACK"] == "1", let path = env["SILL_TEST_SCREEN_RECORDING"] {
+            recordingAccess = ScreenRecordingAccess(probe: {
+                let words = (try? String(contentsOfFile: path, encoding: .utf8))?.split(whereSeparator: \.isWhitespace) ?? []
+                print("TEST ONLY: Screen Recording probe started (\(words.joined(separator: " "))).")
+                if words.first == "hang" { DispatchSemaphore(value: 0).wait() }
+                if let delay = words.first.flatMap({ Double($0) }), delay > 0 { Thread.sleep(forTimeInterval: delay) }
+                let yes = words.last != "no"
+                print("TEST ONLY: Screen Recording probe answered \(yes ? "yes" : "no").")
+                return yes
+            })
+        } else {
+            recordingAccess = synthetic ? nil : .shared
+        }
         let keyframeIgnore = Self.keyframeIgnoreHook(synthetic: synthetic, environment: env)
         let desktopFail = Self.desktopFailHook(synthetic: synthetic, environment: env)
         let displaysHook = DesktopDisplaysHook.read(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
                                                     environment: env)
+        let goneHook = DesktopDisplaysHook.gone(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
+                                                environment: env)
+        testDisplayGone = goneHook.gone
         // TEST ONLY: a test host's Sill Camera (CameraTestHook), with its switch on.
         let cameraHook = CameraTestHook.read(testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks),
                                              environment: env)
@@ -1009,6 +1138,16 @@ package final class StreamCoordinator {
         let testHeadless = HeadlessDesktopPolicy.testHeadless(environment: env,
                                                               testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks))
         testHeadlessFile = testHeadless.path
+        testHeadlessListingFile = testHeadless.path == nil ? nil : env["SILL_TEST_HEADLESS_LISTING"]
+        // TEST ONLY: SILL_TEST_HEADLESS_RETRY=0.2,0.3 (seconds, on a said headless display) for a check that need not wait 52 s.
+        if testHeadless.path != nil, let raw = env["SILL_TEST_HEADLESS_RETRY"] {
+            let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+            let pauses = parts.compactMap { Double($0) }
+            if !parts.isEmpty, pauses.count == parts.count, pauses.allSatisfy({ $0.isFinite && $0 >= 0 }) {
+                headlessRetryPauses = Array(pauses.prefix(4))
+                if pauses.count > 4 { headlessRetrySlow = pauses[4] }
+            }
+        }
         // The guard for #380: Sill.app's, else a test host's own folder (TEST ONLY, never Sill.app's).
         let guardHook = Self.makeGuardHook(environment: env, testHost: DoorPolicy.isTestHost(advertises: !synthetic, bundled: !testHooks))
         self.displayGuard = displayGuard ? DisplayMakeGuard.Store.app() : guardHook.store
@@ -1062,7 +1201,7 @@ package final class StreamCoordinator {
         testTitleLights = titleBarHook.lights
         let focusHook = TextFocusTestApp.read(synthetic: synthetic, picture: Self.testPatternRect, environment: env)
         testHookLines = [path.line, software.line, inputLog.line, userActive.line, keyframeIgnore.line, desktopFail.line,
-                         noScreen.line, firewallTest.line, displayAsleep.line, displaysHook.line, testHeadless.line,
+                         noScreen.line, firewallTest.line, displayAsleep.line, displaysHook.line, goneHook.line, testHeadless.line,
                          guardHook.line, cameraHook.line, penClock.line, micHook.line, cable.line].compactMap { $0 } + vdHook.lines + [vdSteps.line, encoderHook.line, appsHook.line].compactMap { $0 } + fileHooks.lines
             + [padHook.line, touchHook.line, titleBarHook.line, focusHook.line].compactMap { $0 }
         status = HostStatus()
@@ -1193,6 +1332,10 @@ package final class StreamCoordinator {
         darken.sillDisplayGoes = { [weak self] within in self?.sillDisplayGoes(within: within) ?? false }
         // Lock this Mac when the last device leaves, rule 10: what a device needs to get in again on a Mac with no screen.
         privacy.wayBack = { [weak self] in self?.wayBackIn() ?? PrivacyPolicy.WayBack() }
+        privacy.freshScreenRecording = { [weak self] since in
+            guard let self else { return .no }
+            return self.recordingAccess?.freshPermission(since: since) ?? .yes
+        }
         privacy.testRoles = { [weak self] in self?.testHeadlessRoles }
         catalog.isLocked = { !gate.allowed.windows }    // the off-console view lists windows and takes thumbnails
         // TEST ONLY: a test host's stops in place of this Mac's displays (SILL_TEST_DISPLAYS).
@@ -1214,6 +1357,8 @@ package final class StreamCoordinator {
         SessionLock.shared.onUnlocking = { [weak self] in Task { @MainActor in self?.darken.unlockingChanged() } }
         // And each settled unlock, at the Mac or from a device, told to the lock (Not if you unlocked it here meanwhile).
         darken.onUnlockedHere = { [weak self] here in self?.privacy.unlocked(here: here) }
+        // The privacy curtain's black windows came or went: the Desktop filter follows them.
+        darken.onCurtainWindowsChanged = { [weak self] in self?.curtainWindowsChanged() }
         // The Unlock a device offers, once a witness says the lock is one (LockPolicy.lockSeen), or no longer.
         SessionLock.shared.onLockSeen = { [weak self] in Task { @MainActor in self?.lockSeenChanged() } }
         SessionLock.shared.start(testHost: server.isTestHost)
@@ -1362,6 +1507,9 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in self?.linkChanged(id, verdict) }
         }
+        server.onLinkSecond = { [weak self] reads in
+            Task { @MainActor in await self?.qualitySecond(reads) }
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -1393,6 +1541,7 @@ package final class StreamCoordinator {
                 self.viewports[id] = nil
                 if self.newestViewport == id { self.newestViewport = nil }
                 if self.desktopAsker == id { self.desktopAsker = nil }
+                if self.headlessInitialDevice == id { self.headlessInitialDevice = nil }
                 // The Virtual Desktop's matched device left: its size stays, until the device the make's rule names next
                 // asks for the Desktop on it (adoptVirtualDesktopDevice), or it is made again (plan §5).
                 if self.virtualDesktopNow?.device == id { self.virtualDesktopNow?.device = nil }
@@ -1400,8 +1549,15 @@ package final class StreamCoordinator {
                 // A chosen size: the picture the devices left allow, and a measure of the encoder that waited for none.
                 self.lookAtVirtualDesktopBudget()
                 self.routes[id] = nil
+                if self.routes.isEmpty {
+                    self.clearAwayQuality()
+                    self.hardwareAwayAverageRefused = false
+                    self.softwareAwayAverageRefused = false
+                }
                 self.lastPairingWanted[id] = nil
                 self.connections[id] = nil
+                self.desktopInputGeometry?.viewers.remove(id)
+                self.dropPicturePick(from: connection)
                 self.titleBarLetsGo(id)
                 self.touching[id] = nil
                 self.staleFingers.remove(id)
@@ -1444,19 +1600,14 @@ package final class StreamCoordinator {
                     print(RecordingNotice.text(line, device: self.deviceName(connection)))
                 }
                 self.status.update { $0.devices.removeAll { $0.id == id } }
-                // The last device at home left devices away behind: the away quality, at once.
-                let flipped = self.routesChanged(joined: nil, endpoint: nil)
+                // Reconsider quality for the picture the remaining devices watch.
+                self.routesChanged(joined: nil, endpoint: nil)
                 // Darken this Mac's screen: the last session that darkens leaving starts its wait (a dropped connection's
                 // the old cover, run 9).
                 self.darkenSessions(departure: departure)
-                // A 120 Hz device left a 60 Hz one behind: come down to its rate. The restart takes
-                // the flip too (select's commit), so a device that leaves costs one.
-                if self.active != .none, self.catalog.clientCount > 1, self.streamRate(for: self.active) != self.fps {
-                    await self.select(self.active)
-                } else if flipped {
-                    await self.applyPending()
-                }
+                await self.applyViewerFormat()
                 self.paceDevices()
+                self.headlessPump()  // another route of the same paired device may already be here
             }
         }
         // A device nobody looks at asks for no rate, as one that left: the display and the stream come down once it has been so for the display's own
@@ -1464,16 +1615,22 @@ package final class StreamCoordinator {
         server.onPictureTaken = { [weak self] connection, takes in
             Task { @MainActor in
                 guard let self else { return }
+                if !takes { self.dropPicturePick(from: connection) }
                 let id = ObjectIdentifier(connection)
-                guard let v = self.viewports[id], takes == self.unwatched.contains(id) else { return }
+                guard self.connections[id] === connection, takes == self.unwatched.contains(id) else { return }
                 if takes {
                     self.unwatched.remove(id)
                 } else {
-                    self.screensLeft.left(Self.screenHz(v), asks: v.fps ?? 60, at: CFAbsoluteTimeGetCurrent(), hold: self.desktopLife.graceSeconds)
+                    if let v = self.viewports[id] {
+                        self.screensLeft.left(Self.screenHz(v), asks: v.fps ?? 60,
+                                              at: CFAbsoluteTimeGetCurrent(), hold: self.desktopLife.graceSeconds)
+                    }
                     self.unwatched.insert(id)
                 }
+                self.routesChanged(joined: nil, endpoint: nil)
                 self.lookAtVirtualDesktop()
-                if self.active != .none, !self.switching, self.streamRate(for: self.active) != self.fps { await self.select(self.active) }
+                self.lookAtHDR()
+                await self.applyViewerFormat()
                 self.paceDevices()
             }
         }
@@ -1487,18 +1644,36 @@ package final class StreamCoordinator {
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
                 SessionLock.shared.devices(count)
                 self.catalog.clientCount = count          // the catalog idles itself at 0
+                if count == 0 {
+                    self.capture.cancelPendingStart()
+                    self.cancelSDRReplacement()
+                    self.cancelPictureRecovery()
+                    CaptureLeftoverOwner.shared.pictureDemand(false)
+                    self.captureRestart.devicesLeft()
+                    self.picks &+= 1    // invalidate a pick still waiting on the Dock
+                    self.showCaptureNote()
+                    self.pendingPermissionPick = nil
+                    self.pendingPermissionFormat = nil
+                    // This count was queued on the network queue. It cannot erase a pick from
+                    // a newer connection that has already received its catalog and picked.
+                    if self.pickArrivedFrom.flatMap({ self.connections[ObjectIdentifier($0)] }) == nil {
+                        self.pickArrivedWhileSwitching = nil
+                        self.pickArrivedWhy = nil
+                        self.pickArrivedFrom = nil
+                    }
+                }
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
                 // The fallback display stays between devices while no real screen works, and goes once one has
                 // worked two seconds (HeadlessDesktopPolicy.Watch), devices or not; when the last leaves, after
                 // `select(.none)` has stopped the capture.
                 if count == 0 { self.viewport = nil; self.clientFPS = [:]; self.unwatched = []; self.fitScales = [:] }   // the next device starts from scratch
                 if count == 0 { self.viewports = [:]; self.newestViewport = nil; self.desktopAsker = nil; self.headlessRefusedHz = nil }
-                if count == 0 { self.gestureChords.forget() }                 // and did not open a view it could close
+                if count == 0 { self.gestureChords.forget(); self.headlessRetryReset() }  // no make retry until a device is here
                 // On the software encoder, the hardware is checked only while someone watches.
                 if count == 0 { self.stopRecheck() } else { self.devicesPresent(firstArrived: wasEmpty) }
                 // With nobody left, no window comes back at the unlock (LockPolicy.Restore).
                 if count == 0 { self.restore.devicesLeft() }
-                if count > 0 {
+                if count > 0 || !self.connections.isEmpty {
                     self.deselectWhenSettled = false
                 } else if self.switching {
                     self.deselectWhenSettled = true     // `select` would refuse it now; its tail applies it
@@ -1642,28 +1817,14 @@ package final class StreamCoordinator {
             self?.server.broadcast(StreamMessage(kind: .thumbnail, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeThumbnail(windowID: id, jpeg: jpeg)))
         }
+        recordingAccess?.onRefusal = { [weak self] confirmed, activity in
+            Task { @MainActor in self?.catalog.noteScreenRecordingAnswer(confirmed: confirmed, activity: activity) }
+        }
         catalog.onNewIcon = { [weak self] id, png in
             self?.server.broadcast(StreamMessage(kind: .appIcon, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeIcon(bundleID: id, png: png)))
         }
-        capture.onStopped = { [weak self] error in
-            print("Capture stopped: \(error.localizedDescription)")
-            // A user switch takes this session's displays away before its notifications arrive (0.12 s on
-            // 2026-11-01), and a device asks for the Desktop again the moment nothing streams: the lock is
-            // read again first, so that pick meets the new reading (LockPolicy; the placeholder off console).
-            SessionLock.shared.lookNow(cause: "the capture stopped")
-            // Started again by the host, or nothing selected as before, by why it stopped (CaptureRestart).
-            Task { @MainActor in await self?.captureStopped(error) }
-        }
-        // HDR: the first frame of a capture says another curve than the stream would, so it is no HDR to send.
-        capture.onWrongCurve = { [weak self] what in
-            Task { @MainActor in
-                guard let self, self.config.hdr.isOn, !self.hdrRefused else { return }
-                self.hdrRefused = true
-                print(HDRPolicy.refusedLine(what))
-                self.lookAtHDR()        // nothing while the start is still awaited: its end looks again
-            }
-        }
+        watchCapture(capture)
         // Status for the menu bar app. The server's callbacks hop here from its network queue; the
         // stats tick runs on the main queue, which under the CLI's dispatchMain is drained by a
         // worker thread, so it hops too instead of assuming main-actor isolation (that traps).
@@ -1862,7 +2023,7 @@ package final class StreamCoordinator {
         guard let step = ask.step.flatMap(ConnectionTestWire.Step.init(rawValue:)) else { return }
         let id = ObjectIdentifier(connection)
         let blocked = serverSkips ?? testBlocked(id)
-        let still = encoder == nil || active == .none || placeholderStreams
+        let still = !hasLiveCapture
         var answer = ConnectionTestWire.Answer(test: ask.test, to: step)
         switch step {
         case .start:
@@ -1995,6 +2156,8 @@ package final class StreamCoordinator {
 
     /// Bonjour registered this name (nil: the registration went away, to come back).
     private func serviceRegistered(_ name: String?) {
+        // A callback queued before a replacement cannot make its new listener look advertised.
+        guard server.registeredServiceName == name else { return }
         status.update {
             if let name {
                 $0.network = .advertising(name)
@@ -2063,6 +2226,7 @@ package final class StreamCoordinator {
         watchLid()                                              // the lid: its lock, Sill's display as main, the release
         watchWakes()                                            // a wake: the displays may still be changing
         watchTestHeadless()                                     // TEST ONLY: SILL_TEST_HEADLESS's changes, as macOS's
+        watchTestDisplayGone()                                  // TEST ONLY: SILL_TEST_DISPLAY_GONE's stop going
         lookAtDisplays()                                        // what the displays are now, before any change
         refreshVirtualDesktop()                                 // the Virtual Desktop's stop, and whether it can be made
         if !synthetic, promptForPermissions { InputInjector.ensureAccessibility() }   // prompts once; input is dropped silently without it
@@ -2117,7 +2281,8 @@ package final class StreamCoordinator {
         if config.sendAudio { audio.prepare() }       // the codec, loaded before the first chunk needs it
         server.start()
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
-        if promptForPermissions || CGPreflightScreenCaptureAccess() { await catalog.refreshWindows() }
+        let recording = recordingAccess?.permission(activity: "starting up")
+        if promptForPermissions || recording == .yes { await catalog.refreshWindows() }
         if let match = preselect?.lowercased(),
            let w = catalog.infos.first(where: { $0.appName.lowercased().contains(match) || $0.title.lowercased().contains(match) }) {
             await select(.window(w.id), bringForward: true, why: .commandLine)   // a pick, made on the command line
@@ -2244,6 +2409,17 @@ package final class StreamCoordinator {
         return true
     }
 
+    /// Recompute a route/viewport change against the viewers that are here now. A pending
+    /// home/away flip and an FPS change belong to the same selection, not two restarts.
+    private func applyViewerFormat() async {
+        guard !switching, !shuttingDown else { return }
+        if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) {
+            await applyPending()
+        } else if hasLiveCapture, server.pictureWanted(by: nil), needsViewerFormatChange(active) {
+            await select(active, elective: true)
+        }
+    }
+
     /// Takes what waits for the pipeline: settings (`pendingConfig`), and a flip between the home and
     /// the away quality (`awayWanted` against `awayRunning`) unless it waits for a joined device's
     /// first viewport (`flipWait`), which then brings both in one restart. At once when nothing
@@ -2258,19 +2434,21 @@ package final class StreamCoordinator {
         guard restartNeeded(for: new, away: away) else { pendingConfig = nil; adopt(new, away: away); return }
         // A restart, not a pick. Turning the virtual display off still brings the staged window
         // forward as it comes home: select's commit decides that, from the value it actually takes.
-        await select(active)   // committed inside select
+        await select(active, elective: true)   // committed inside select
     }
 
-    /// Home or away (docs/remote-bundle-plan.md §5.4): a device registered (`joined`, before its
-    /// catalog) or one left (nil). The away quality becomes the target once every connected device
-    /// is away, the home one once any is at home; with nobody connected the flag stays (AwayPolicy).
-    /// A flip prints its line; one from a device that joined waits for that device's first viewport
-    /// (`flipAwaits`), one from a device that left is the caller's to apply. Returns whether it
-    /// flipped.
+    /// Home or away quality for the shared picture: a device registered (`joined`, before its
+    /// catalog), stopped or started watching, or left (nil). A watching away device gives the
+    /// shared picture the away quality; other connections do not make its link carry home quality.
+    /// A flip from a join waits for that device's first viewport (`flipAwaits`); one from the change
+    /// of an existing session is the caller's to apply. Returns whether the target flipped.
     @discardableResult
     private func routesChanged(joined: ObjectIdentifier?, endpoint: String?) -> Bool {
         let before = awayWanted
-        awayWanted = AwayPolicy.wanted(devicesAway: routes.values.map(\.isAway), current: awayWanted)
+        // StreamServer already admitted the peer. Do not require `connections` here: its
+        // entry is published only after that peer's initial catalog and settings are sent.
+        let viewers = routes.filter { id, _ in !revoked.contains(id) && server.pictureWanted(id: id) }
+        awayWanted = AwayPolicy.wanted(devicesAway: viewers.values.map(\.isAway), current: awayWanted)
         let flipped = awayWanted != before
         if flipped {
             print(awayWanted ? AwayPolicy.awayLine(target) : AwayPolicy.homeLine(target, endpoint: endpoint ?? "a device"))
@@ -2325,11 +2503,16 @@ package final class StreamCoordinator {
     private func restartNeeded(for new: HostConfig, away: Bool) -> Bool {
         guard active != .none else { return false }
         let wanted = StreamRate.ruling(asked: streamAsked, limit: new.maxFPS, software: nil, displayHz: nil).rate
-        let effective = useSoftwareEncoder ? min(wanted, softwareMost) : wanted
+        let nominal = useSoftwareEncoder ? min(wanted, softwareMost) : wanted
+        let sameAwayQuality = away && awayRunning && new.awayBitrate == config.awayBitrate
+            && new.awayCaptureScale == config.awayCaptureScale && new.maxFPS == config.maxFPS
+        if awayChoice != nil, away && awayRunning, !sameAwayQuality { return true }
+        if !away, awayRunning, streamBitrate != configuredStreamBitrate { return true }
+        let effective = sameAwayQuality ? min(nominal, awayHeldFPS ?? nominal) : nominal
         if active == .desktop, new.headlessDisplay, headlessRaise(wanted: effective) != nil { return true }
         let newFPS = streamRate(for: active, wanted: effective)
         let pair = new.effective(away: away)
-        let newScale = useSoftwareEncoder ? min(pair.captureScale, 1.0) : pair.captureScale
+        let newScale = sameAwayQuality ? captureScale : useSoftwareEncoder ? min(pair.captureScale, 1.0) : pair.captureScale
         if newFPS != fps || newScale != captureScale { return true }
         if pair.bitrate != bitrate || new.prioritizeSpeed != config.prioritizeSpeed { return true }
         if new.virtualDisplay != config.virtualDisplay, case .window = active { return true }
@@ -2342,6 +2525,9 @@ package final class StreamCoordinator {
     /// or at once when nothing running depends on what changed. Logs one "Settings:" line when the
     /// settings changed; a flip alone prints nothing here (`routesChanged` said it).
     private func adopt(_ next: HostConfig, away: Bool) {
+        if !away || next.awayBitrate != config.awayBitrate || next.awayCaptureScale != config.awayCaptureScale || next.maxFPS != config.maxFPS {
+            clearAwayQuality()
+        }
         awayRunning = away
         let old = config
         guard next != old else { return }
@@ -2473,7 +2659,7 @@ package final class StreamCoordinator {
     /// #61; a monitor asleep counts: HeadlessDesktopPolicy.realDisplays), made only once the displays have settled and
     /// while the screens are awake: HeadlessDesktopPolicy.Watch says when, and this looks again then
     /// (`headlessDisplaySettled`), making it on that look alone. Returns at once while a real screen is there.
-    private func ensureHeadlessDisplayIfNeeded() async {
+    private func ensureHeadlessDisplayIfNeeded(waitForCatalog: Bool = true) async {
         lookAtDisplays()
         // The lid closed and the monitors asleep, not gone (macOS's display sleep): they count as real screens, and a
         // person's tap on a device wakes them (DisplayWake). 0.6.1 (1414) made Sill's display here; one line says
@@ -2499,27 +2685,34 @@ package final class StreamCoordinator {
             }
             return
         }
+        // A mode change owns this display until its readback ends. A temporary offline reading
+        // in that window isn't permission to remove the Mac's only display.
+        if desktopLife.role == .headless, virtualDesktopResizing, hasHeadlessDisplay { return }
         // The system removed it on its own (sleep and wake can, as VirtualStage's `onLost` knows): made again, not
         // kept as a display that is no longer there, with the Desktop on macOS's stand-in until Sill quits.
         if let d = headlessDisplay, CGDisplayIsOnline(d.displayID) == 0 {
             print("Headless display: the virtual Desktop display (id \(d.displayID)) is gone; making it again.")
             displays.remove(.desktop)
             desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
+            clearHeadlessFit()
             headlessHz = nil
             status.update { $0.sillDisplay = nil }
         }
         if !hasHeadlessDisplay {
+            guard !headlessMaking else { return }
+            headlessMaking = true
             // A closing with no real screen left: at once, before macOS's Clamshell Sleep (LidLock.Closing); else once the
             // displays have settled and the screens are awake.
             if !lidClosing.atOnce(realScreens: displayWatch.real) {
-                guard await headlessDisplaySettled() else { return }
+                guard await headlessDisplaySettled() else { headlessMaking = false; return }
             }
             // The device's size (Noah, 2026-11-18): the device that asked for the Desktop, else the one whose viewport
-            // came last, else #200's 1920×1080; at the rate of the fastest screen connected (VirtualDesktopSize.headlessRate). Decided here, once: never
-            // resized while it is the Mac's only display (phase 2b follows a device's turn, in place and unlocked).
-            let matched = VirtualDesktopSize.matched(asker: desktopAsker, newest: newestViewport, sent: Set(viewports.keys))
+            // came last, else #200's 1920×1080; at the rate of the fastest screen connected (VirtualDesktopSize.headlessRate).
+            // Its backing holds every iPad and iPhone size (Most Space both ways); it can follow without being removed.
+            let matched = headlessDevice ?? newestViewport
             let vp = matched.flatMap { viewports[$0] }
-            let asked = VirtualDesktopSize.device(space: vp.map(Self.space)) ?? VirtualDesktopSize.fallback
+            let asked = vp.flatMap(deviceSize) ?? VirtualDesktopSize.fallback
+            let backing = VirtualDesktopSize.backing(made: asked, follows: true)
             let hz = VirtualDesktopSize.headlessRate(screens: deviceScreens, asked: devicesAsk, limit: maxFPS)
             let device = vp == nil ? nil : matched.map { deviceName(id: $0) }
             // HDR from its first settings, or never in its life: the Virtual Desktop's rule (HDRPolicy). The settle above is longer
@@ -2530,6 +2723,21 @@ package final class StreamCoordinator {
             // SillDisplays: `make`'s throw, `waitUntilUp`, a test host's `say`).
             displays.willMake(.desktop)
             if testHeadlessFile != nil {
+                // TEST ONLY: a said make that fails (SILL_TEST_VD_STEPS=make-refused or make-fails-N): the picture stays on
+                // macOS's stand-in and the retry pauses run.
+                let knobs = testVirtualDesktopKnobs
+                var fail = knobs.makeRefused
+                if let n = knobs.makeFails, testHeadlessMakeFailures < n {
+                    testHeadlessMakeFailures += 1
+                    fail = true
+                }
+                if fail {
+                    displays.makeFailed()
+                    headlessMaking = false
+                    print("Headless display: could not create virtual display (TEST ONLY: said to fail).")
+                    headlessMakeFailed()
+                    return
+                }
                 // TEST ONLY: said, never made (SillDisplays.say); listed as Sill's from now on (`displaysNow`), at the size and
                 // rate a Mac's would be asked for.
                 displays.say(.desktop)
@@ -2538,12 +2746,15 @@ package final class StreamCoordinator {
                 let cameHz = testVirtualDesktopKnobs.madeHz ?? hz       // SILL_TEST_VD_STEPS=made-30: macOS brings it up slower
                 headlessHz = Double(cameHz)
                 headlessRefusedHz = nil
-                testVirtualDisplay = VirtualDesktopSize.TestDisplay(made: asked, backing: .init(wide: asked.widthPt * asked.scale, high: asked.heightPt * asked.scale),
-                                                                    hz: cameHz, knobs: testVirtualDesktopKnobs)
+                testVirtualDisplay = VirtualDesktopSize.TestDisplay(made: asked, backing: backing, hz: cameHz, knobs: testVirtualDesktopKnobs)
                 catalog.keepsSills = true
                 print(VirtualDesktopSize.createdLine(came: asked, asked: asked, hz: cameHz, id: nil, device: device))
                 if hdr { print("HDR: that display is said to be an HDR one (TEST ONLY).") }
                 status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale, hz: cameHz, device: device) }
+                resetHeadlessFit(made: asked, for: matched)
+                headlessMaking = false
+                headlessRetryReset()
+                headlessPump()
                 lookAtDisplays(changed: true)
                 return
             }
@@ -2552,10 +2763,12 @@ package final class StreamCoordinator {
                 // Made where every display of Sill's is (SillDisplays): the Desktop's identity ("Sill Desktop", 0x5111,
                 // 0x0002, serial 2: DesktopDisplays.role's `.sillDesktop`).
                 made = try displays.make(.desktop, widthPt: asked.widthPt, heightPt: asked.heightPt, scale: asked.scale,
-                                         refreshHz: Double(hz), hdr: hdr)
+                                         refreshHz: Double(hz), backing: (backing.wide, backing.high), hdr: hdr)
             } catch {
-                if hdr { await makeHeadlessWithoutHDR("\(error)"); return }
+                if hdr { headlessMaking = false; await makeHeadlessWithoutHDR("\(error)"); return }
                 print("Headless display: could not create virtual display (\(error)).")
+                headlessMaking = false
+                headlessMakeFailed()
                 return
             }
             desktopLife.made(.headless, at: CFAbsoluteTimeGetCurrent())   // a change of the Desktop's display, for the spacing
@@ -2565,15 +2778,17 @@ package final class StreamCoordinator {
             let d = await displays.waitUntilUp(made, as: .desktop, timeout: 3).display
             // Removed meanwhile (its switch turned off, this session off the console, Quit): SillDisplays destroyed it at
             // once, and the line that removed it said so.
-            guard headlessDisplay === d else { return }
+            guard headlessDisplay === d else { headlessMaking = false; return }
             let b = d.bounds
             guard b.width > 0 else {
                 // It never came up: nothing to show on it. Removed; the Desktop stays on what macOS shows.
                 displays.remove(.desktop)
                 desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
                 catalog.keepsSills = false
+                headlessMaking = false
                 if hdr { await makeHeadlessWithoutHDR("the display never came up"); return }
                 print("Headless display: it never came up (asked \(asked.widthPt)×\(asked.heightPt) @\(asked.scale)× at \(hz) Hz); removed it.")
+                headlessMakeFailed()
                 return
             }
             // The mode it came up at, not the one asked for (the stage's rule since 2026-10-27; #200's line said "@2×"
@@ -2587,7 +2802,12 @@ package final class StreamCoordinator {
                 print(HDRPolicy.displayLine("Sill's display for this Mac, which has no screen,", id: d.displayID, reference: VirtualDisplay.isReference, room: VirtualStage.room(of: d.displayID)))
             }
             status.update { $0.sillDisplay = HostStatusSnapshot.SillDisplay(widthPt: came.widthPt, heightPt: came.heightPt, scale: came.scale, hz: cameHz, device: device) }
+            resetHeadlessFit(made: came, for: matched)
+            headlessMaking = false
+            headlessRetryReset()
+            headlessPump()
         }
+        guard waitForCatalog else { return }
         await raiseHeadlessRate()
         // Until the catalog's look has it (macOS's stand-in may still be listed beside it).
         guard let made = headlessDisplay?.displayID else { return }
@@ -2613,7 +2833,8 @@ package final class StreamCoordinator {
     /// viewport comes or the Mac's Frame Rate changes.
     private func headlessRaise(wanted: Int) -> Int? {
         guard VirtualDesktopSize.raisesHeadlessRate(headlessHz, wantedFPS: wanted, refused: headlessRefusedHz),
-              desktopLife.role == .headless, !lockReading.locked, !displayWatch.asleep, !releasingHeadless, headlessGateAllows() else { return nil }
+              desktopLife.role == .headless, !virtualDesktopChanging, !lockReading.locked, !displayWatch.asleep,
+              !releasingHeadless, headlessGateAllows() else { return nil }
         if testHeadlessFile != nil { return testVirtualDisplay == nil ? nil : wanted }     // TEST ONLY: the said display
         // At the size and scale it was asked for: one macOS keeps at another (a small one at 1x) is left as it is.
         guard let d = headlessDisplay, d.hasRequestedMode, d.displayID == CGMainDisplayID(), CGDisplayIsActive(d.displayID) != 0 else { return nil }
@@ -2625,8 +2846,8 @@ package final class StreamCoordinator {
     /// is never removed: it is given its own rate back and asked again once a device connects after the last one left.
     private func raiseHeadlessRate() async {
         guard let to = headlessRaise(wanted: effectiveFPS), let from = headlessHz.map({ Int($0.rounded()) }),
-              let said = status.snapshot.sillDisplay else { return }
-        let size = VirtualDesktopSize.Size(widthPt: said.widthPt, heightPt: said.heightPt, scale: said.scale)
+              let live = headlessReading(), live.size.scale == 2 else { return }
+        let size = live.size
         let display = headlessDisplay
         var machine = VirtualDesktopSize.RateInPlace(size: size, from: from, to: to, at: CFAbsoluteTimeGetCurrent())
         guard let outcome = await driveRate(&machine, on: display, selects: true) else { return }   // gone meanwhile: its own line said so
@@ -2735,7 +2956,7 @@ package final class StreamCoordinator {
             appKitLoop: appKitLoop || scripted,
             synthetic: synthetic && !scripted,
             apiAvailable: scripted || VirtualDisplay.checkPrivateAPI().isEmpty,
-            screenRecording: scripted || CGPreflightScreenCaptureAccess(),  // never a display without it (VirtualStage.prepare's rule)
+            screenRecording: recordingAccess?.permission(activity: "checking whether a headless display can be made") != .no,
             onConsole: LockPolicy.makesDesktopDisplay(lockReading),         // locked too (#298); never off console
             guardHolds: guardHolds ?? (displayGuard?.holds ?? false),       // two runs in a row ended making one (#380)
             switchOn: switchOn ?? config.headlessDisplay                    // the person's switch, on by default
@@ -2749,7 +2970,7 @@ package final class StreamCoordinator {
         let scripted = testHeadlessFile != nil
         return PrivacyPolicy.WayBack(canMake: scripted || (appKitLoop && !synthetic && virtualDesktopAPIProblem == nil),
                                      switchOn: config.headlessDisplay, held: displayGuard?.holds ?? false,
-                                     screenRecording: scripted || CGPreflightScreenCaptureAccess(),
+                                     screenRecording: recordingAccess?.snapshot != .no,
                                      accessibility: scripted || AXIsProcessTrusted(),
                                      paired: status.snapshot.remote?.paired.isEmpty == false)
     }
@@ -2917,6 +3138,112 @@ package final class StreamCoordinator {
     private func judgeLinks(_ quality: LinkJudge.Quality?) {
         if LinkJudge.judgedAfresh(from: judgedQuality, to: quality) { server.resetLinks() }
         judgedQuality = quality
+        awayAuto?.restarted()
+    }
+
+    private func clearAwayQuality() {
+        hardwareAwayAuto = nil
+        softwareAwayAuto = nil
+    }
+
+    /// Automatic Quality is an away-only pipeline override. No setting, saved or announced as a
+    /// preference, is ever changed. A watching home device can share the resulting picture.
+    private func qualitySecond(_ reads: [(NWConnection, AutoBitrate.Second, Int)]) async {
+        guard let encoder else { return }
+        let captured = encoder.takeCapturedForLink()
+        guard awayRunning, awayWanted, hasLiveCapture, encoder.software == useSoftwareEncoder, !switching,
+              !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
+              !status.snapshot.devices.contains(where: \.recording), !deferHeadlessRestart() else { return }
+        if !awayAverageRefused, let error = encoder.averageError {
+            // Also catches a refusal raised before this encoder was installed.
+            await retryRefusedAverage(on: encoder, error: error)
+            return
+        }
+        let watching = watchingScreens
+        let watchingAway = watching.filter { routes[$0]?.isAway == true }
+        let viewers = reads.compactMap { connection, read, keyframe -> (ObjectIdentifier, AutoBitrate.Second, Int)? in
+            let id = ObjectIdentifier(connection)
+            guard watchingAway.contains(id) else { return nil }
+            var sample = read
+            sample.capturedFrames = captured
+            return (id, sample, keyframe)
+        }
+        guard let (who, sample, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
+        let top = ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
+        let limits = awayLimits(top: top, viewers: watching, displayHz: streamDisplayHz)
+        let before = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: fps)
+        let retained = awayAuto.flatMap { $0.limits == limits ? $0 : nil }
+        var next = retained ?? AutoAwayQuality(limits: limits, keeping: awayAuto)
+        // A strong viewer cannot spend headroom for another viewer that has not proven it.
+        // An away viewer absent from this sweep (a clipboard image, for example) is not proof.
+        let openingHasRoom = viewers.count == watchingAway.count && viewers.allSatisfy { _, reading, _ in
+            reading.openingHasRoom && reading.link.heard && reading.crossed && !LinkJudge.isShort(reading.link)
+                && reading.ageMs.map { $0 <= AutoBitrate.bestMost } == true
+        }
+        let move = next.close(sample, keyframe: keyframe, openingHasRoom: openingHasRoom)
+        // Do not interrupt a fresh touch for a structural trial. The source gate keeps the
+        // queue in check while it waits, and a bitrate-only step needs no such pause.
+        if move?.to.scale != move?.from.scale || move?.to.fps != move?.from.fps {
+            let now = CFAbsoluteTimeGetCurrent()
+            if touching.values.contains(where: { now - $0.at < 1 }) { return }
+        }
+        let rate = streamRate(for: active, wanted: min(nominalFPS, next.heldFPS ?? nominalFPS))
+        let cap = useSoftwareEncoder ? min(CGFloat(1), config.awayCaptureScale) : config.awayCaptureScale
+        let nextScale = CaptureScale.effective(knob: min(cap, CGFloat(next.choice.scale)), displayScale: streamDisplayScale)
+        let after = AutoAwayQuality.Choice(bits: min(configuredStreamBitrate, next.choice.bits),
+                                           scale: Double(nextScale), fps: rate)
+        let replace = before.scale != after.scale || before.fps != after.fps
+            || (before.bits != after.bits && (awayAverageRefused || after.bits > encoder.averageCeiling))
+        // Do not commit a stale proposal during the wait. Use the viewers in the next sweep.
+        if replace, deferElectiveRestart(active, replay: false) { return }
+        awayAuto = next
+        guard before != after else { return }
+        func words(_ q: AutoAwayQuality.Choice) -> String {
+            "\(LinkJudge.mbps(kbps: q.bits / 1000)) Mbps, \(CaptureScale.times(q.scale)), \(q.fps) fps"
+        }
+        print("Away quality: \(words(before)) → \(words(after)) for \(deviceName(id: who)) (\(move?.why ?? "display or viewport changed")).")
+        if replace {
+            await select(active)   // the elective gate admitted this proposal before it was committed
+        } else {
+            encoder.setAverage(after.bits)
+            status.update { $0.stream?.mbps = max(1, (after.bits + 500_000) / 1_000_000) }
+        }
+    }
+
+    private func retryRefusedAverage(on enc: HEVCEncoder, error: Int32) async {
+        guard encoder === enc, enc.software == useSoftwareEncoder, awayRunning, awayWanted, !awayAverageRefused, !switching,
+              !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
+              !status.snapshot.devices.contains(where: \.recording),
+              watchingScreens.contains(where: { routes[$0]?.isAway == true }), !deferElectiveRestart(active, replay: false) else { return }
+        awayAverageRefused = true
+        print("Away quality: encoder refused a live bitrate change (\(error)); using an encoder restart.")
+        await select(active)
+    }
+
+    private var watchingScreens: [ObjectIdentifier] {
+        routes.keys.filter { !revoked.contains($0) && server.pictureWanted(id: $0) }
+    }
+
+    private func awayLimits(top: Int, viewers: [ObjectIdentifier], displayHz: Double?) -> AutoAwayQuality.Limits {
+        let screens = viewers.compactMap { viewports[$0]?.screen }
+        let canUse80 = screens.count == viewers.count && !screens.isEmpty
+            && screens.allSatisfy { $0.phone == true && ($0.hz ?? 0) >= 120 }
+        let hz = screens.compactMap(\.hz) + [displayHz.map { Int($0.rounded()) }].compactMap { $0 }
+        let rates = AutoAwayQuality.rateSteps(top: top, screens: hz, canUse80: canUse80)
+        let scale = useSoftwareEncoder ? min(1, config.awayCaptureScale) : config.awayCaptureScale
+        return AutoAwayQuality.Limits(bitsPer60: config.awayBitrate, scale: Double(scale), rates: rates,
+                                      softwareEncoder: useSoftwareEncoder)
+    }
+
+    /// The shared stream listens to the worst active receiver, not whichever callback ran last.
+    private func lessPressure(_ a: AutoBitrate.Second, than b: AutoBitrate.Second) -> Bool {
+        let activeA = a.link.heard && a.crossed && a.link.sent + a.link.withheld > 0
+        let activeB = b.link.heard && b.crossed && b.link.sent + b.link.withheld > 0
+        if activeA != activeB { return activeB }
+        if LinkJudge.isShort(a.link) != LinkJudge.isShort(b.link) { return LinkJudge.isShort(b.link) }
+        let ageA = a.ageMs ?? 0, ageB = b.ageMs ?? 0
+        if ageA != ageB { return ageA < ageB }
+        return (a.carriedKbps ?? Int.max) > (b.carriedKbps ?? Int.max)
     }
 
     /// A device's link changed: behind or stalled becomes its report (the running quality, what was
@@ -3041,7 +3368,12 @@ package final class StreamCoordinator {
         }
         switch message.kind {
         case .selectSource:
-            guard let source = Wire.decode(StreamSource.self, from: message.payload) else { LostInputs.count(.undecodable, from: sender); return }
+            guard let request = Wire.decode(SourceRequest.self, from: message.payload) else { LostInputs.count(.undecodable, from: sender); return }
+            let source = request.source
+            let restartWaiting = captureRestart.phase == .trying || captureRestart.phase == .waitingForDisplay
+            if Self.ignoresAutomaticDesktop(request, active: hasWorkingPicture ? active : .none, selected: selecting?.target, queued: pickArrivedWhileSwitching,
+                                            recovering: pictureRecovery?.source,
+                                            scheduled: restartWaiting, held: pendingPermissionPick?.source) { return }
             // A window picked comes forward on the Mac, which closes a view a gesture opened; the
             // Desktop picked (as a device does before a gesture made over a window) leaves it.
             if case .window = source { gestureChords.forget() }
@@ -3054,7 +3386,8 @@ package final class StreamCoordinator {
             // A pick from the device's switcher, or the device's own request (StreamClient's window
             // list: the Desktop at a connection's start or once the Mac stopped it, and after a move
             // what it watched, the Desktop or a window).
-            await handlePick(source, why: .picked(device: deviceName(id: ObjectIdentifier(connection)), fromNothing: active == .none))
+            await handlePick(source, why: .picked(device: deviceName(id: ObjectIdentifier(connection)), fromNothing: active == .none),
+                             device: connection)
         case .nextDisplay:
             // The Desktop button tapped while the Desktop streams (DesktopDisplays). A synthetic host's
             // Desktop is the test pattern, which has stops only under SILL_TEST_DISPLAYS.
@@ -3083,7 +3416,7 @@ package final class StreamCoordinator {
             // Open Apps on the Virtual Desktop: there, and nothing picked (VirtualDesktopApps.route), for a device without
             // Bring Windows to the Desktop alone (DesktopBring.launchRoute); else as before.
             if await launchOnVirtualDesktop(req.bundleID, asker: ObjectIdentifier(connection)) { return }
-            launchAsBefore(req.bundleID)
+            launchAsBefore(req.bundleID, device: connection)
         case .bringToDesktop:
             // Bring Windows to the Desktop (DesktopBring): a thumbnail's window or an app's, to the Desktop this device shows.
             guard let req = Wire.decode(BringToDesktop.self, from: message.payload)?.checked() else { LostInputs.count(.undecodable, from: sender); return }
@@ -3094,7 +3427,19 @@ package final class StreamCoordinator {
             guard let event = passed?.event else { LostInputs.count(input == nil ? .undecodable : .heldRelease, from: sender); return }
             cursorShapes.used()
             let device = ObjectIdentifier(connection)
-            guard let rect = currentSourceRect() else {
+            // LockPolicy has already taken this input from a paired peer. A password doesn't
+            // have a position in the picture, or belong in a window's pending activation queue.
+            if lockReading == .screenLocked, Self.isKeyboardInput(event) {
+                inject(event, in: .null, from: device)
+                return
+            }
+            guard let rect = currentSourceRect(from: device) else {
+                // The screenless Desktop can still be visible at its old stream size. Keep its
+                // keyboard usable while an absolute pointer position would land in the wrong place.
+                if active == .desktop, !placeholderStreams, Self.isKeyboardInput(event) {
+                    deliver(event, in: .null, from: device)
+                    return
+                }
                 // Nothing streams (between sources, or the stream stopped: the window closed under a
                 // drag): input has nowhere to land. The up of a key or a button the Mac has down still
                 // goes (DroppedInput), a button's where the pointer is (`.null`), so no modifier this
@@ -3130,7 +3475,7 @@ package final class StreamCoordinator {
             // It does not decode, or a lift held back.
             guard let pen = penPassed?.input else { LostInputs.count(pen == nil ? .undecodable : .heldRelease, from: sender); return }
             let device = ObjectIdentifier(connection)
-            guard let rect = currentSourceRect() else {
+            guard let rect = currentSourceRect(from: device) else {
                 // Nowhere to land: the up of a button the Mac has down still goes, where the pointer
                 // is, and the pen's leave (PenTablet.stillGoes), as kind 8's ups do above.
                 guard injector.penStillGoes(pen) else {
@@ -3227,6 +3572,7 @@ package final class StreamCoordinator {
             let before = viewports[id]
             viewports[id] = v; newestViewport = id      // Sill's own display is sized to a device's (VirtualDesktopSize)
             virtualDesktopViewport(v, before: before, from: id)   // the Virtual Desktop follows its matched device's space (rule A)
+            headlessViewport(v, before: before, from: id)         // and a Mac with no screen's only display fits the device in use
             clientFPS[id] = v.fps ?? 60
             // The flip its connection made waited for this, its rate (`flipAwaits`): the restart the
             // rate needs takes the flip too, and the flip alone restarts once when the rate needs none.
@@ -3240,8 +3586,8 @@ package final class StreamCoordinator {
             // The streamed window went back to its own size: the stream restarts at it now, as after a
             // fit (`applyViewportToActiveWindow`), not at the catalog's next look up to 2 s later.
             if restored { await catalog.refreshWindows() }
-            await applyViewportToActiveWindow(retryStage: panelChanged)
             if flipWaited { await applyPending() }
+            await applyViewportToActiveWindow(retryStage: panelChanged)
         case .pairingWanted:
             // "Show your pairing code" (Pair This iPad…): only from a device near the Mac (the home
             // door, from loopback, this network or peer-to-peer Wi-Fi), once per 30 s per connection.
@@ -3550,6 +3896,13 @@ package final class StreamCoordinator {
             : active == .desktop ? .display : .nothing
         guard now != was || view != wasView
               || LockPolicy.reconciles(now, streams: streams, lockedListSent: lockedListSent, offConsoleView: view) else { return }
+        defer { curtainWindowsChanged() }
+        if (now != was && (now.locked || was != nil)) || view != wasView {
+            capture.cancelPendingStart()
+            cancelSDRReplacement()
+            cancelPictureRecovery()
+            CaptureLeftoverOwner.shared.pictureDemand(false)
+        }
         let allowed = LockPolicy.allowed(now, offConsoleView: view)
         let catalogWithheld = catalog.locked
         catalog.locked = !allowed.windows
@@ -3610,6 +3963,7 @@ package final class StreamCoordinator {
         } else if was != nil || catalog.clientCount > 0 {
             await afterUnlock()
         }
+        if desktopLife.role == .headless { headlessPump() }
     }
 
     /// The gate's `lockSeen` changed while the reading stayed a locked one (macOS did not answer, then a witness said
@@ -3627,7 +3981,12 @@ package final class StreamCoordinator {
     /// connected and nothing streaming, the placeholder too. A switch under way calls this again at its end.
     private func enforceLock() async {
         // With no device left, the client count's own select(.none) stops the stream instead.
-        guard lockReading.locked, !switching, catalog.clientCount > 0 else { return }
+        guard !shuttingDown, lockReading.locked, catalog.clientCount > 0 else { return }
+        if switching {
+            lockEnforcementOwed = true
+            return
+        }
+        lockEnforcementOwed = false
         let allowed = lockAllowed
         // The off-console view (docs/off-console-plan.md): a window streams on, never from Sill's virtual display,
         // which would join the other user's displays: a staged one is restarted where it is (`select`).
@@ -3648,6 +4007,11 @@ package final class StreamCoordinator {
     /// SILL_TEST_DISPLAYS has none, and is on it).
     private var desktopOnItsStop: Bool {
         if synthetic, catalog.testDisplays == nil { return true }
+        // ScreenCaptureKit may not list the only display's new mode yet. CoreGraphics can still
+        // verify the working capture is on the main display the lock allows, without stopping it.
+        if lockReading == .screenLocked, desktopLife.role == .headless,
+           let id = headlessDisplay?.displayID, id == desktopStreamDisplay,
+           id == CGMainDisplayID(), CGDisplayIsOnline(id) != 0 { return true }
         return desktopStreamDisplay == catalog.desktopDisplayID
     }
 
@@ -3663,10 +4027,7 @@ package final class StreamCoordinator {
         active = .none
         placeholderStreams = false
         broadcastList()
-        Task { @MainActor in
-            guard self.catalog.clientCount > 0 else { return }   // nobody left to stream the placeholder to
-            await self.select(.desktop, why: .locked)
-        }
+        lockEnforcementOwed = true
     }
 
     /// Unlocked (SessionLock's settle over): the catalog looked at afresh; the icons and the installed apps
@@ -3744,7 +4105,7 @@ package final class StreamCoordinator {
             guard let pen else { return .take }      // one that does not decode is dropped below
             request = .input(letsGo: injector.penStillGoes(pen))
         case .selectSource:
-            request = .pick(Wire.decode(StreamSource.self, from: message.payload) ?? .none)
+            request = .pick(Wire.decode(SourceRequest.self, from: message.payload)?.source ?? .none)
         case .nextDisplay:
             request = .nextDisplay
         case .launchApp, .bringToDesktop:
@@ -3807,10 +4168,17 @@ package final class StreamCoordinator {
 
     // MARK: Where input lands
 
+    private static func isKeyboardInput(_ event: InputEvent) -> Bool {
+        switch event {
+        case .key, .text, .combination, .specialKey, .inputSource: return true
+        default: return false
+        }
+    }
+
     /// The active source's rectangle on screen, in CG global points (top-left origin), which is
     /// what the injector maps the client's fractions onto. Nil when nothing is streaming, so
     /// input that arrives between sources is dropped rather than poked at the wrong window.
-    private func currentSourceRect() -> CGRect? {
+    private func currentSourceRect(from device: ObjectIdentifier? = nil) -> CGRect? {
         switch active {
         case .none:
             return nil
@@ -3818,7 +4186,10 @@ package final class StreamCoordinator {
             // The test pattern with the TEST ONLY scripted pointer: its own space, where a test
             // client's input moves that pointer (a synthetic host posts nothing). Under SILL_TEST_DISPLAYS
             // the shown stop's own space instead, so the dry run's log shows where input lands on each.
-            if synthetic, pointer.hasTestPointer, catalog.testDisplays == nil { return Self.testPatternRect }
+            if synthetic, testHeadlessListingFile == nil, pointer.hasTestPointer, catalog.testDisplays == nil { return Self.testPatternRect }
+            if let device {
+                guard let shown = desktopInputGeometry, shown.viewers.contains(device) else { return nil }
+            }
             return desktopFrame
         case .window(let id):
             // On the virtual display the video is the captured crop, not the whole window: an app
@@ -3839,8 +4210,34 @@ package final class StreamCoordinator {
     /// The Desktop's rectangle: the stop its capture runs on (DesktopDisplays.landing), else the
     /// catalog's display (a test host's stop under SILL_TEST_DISPLAYS).
     private var desktopFrame: CGRect? {
-        DesktopDisplays.landing(streaming: desktopStreamDisplay, among: catalog.desktopCandidates)
-            ?? (catalog.testDisplays != nil ? catalog.desktopStop?.frame : catalog.display?.frame)
+        guard !placeholderStreams, let shown = desktopInputGeometry?.geometry,
+              shown.display == desktopStreamDisplay, shown.points == desktopStreamPoints else { return nil }
+        // A resize can move buttons even if both old and new frames have the same aspect ratio.
+        if desktopLife.role == .headless, testHeadlessListingFile != nil, let live = headlessReading()?.size {
+            return HeadlessFit.inputRect(captured: shown.points, live: CGRect(origin: .zero, size: Self.points(live)))
+        }
+        if !synthetic, let id = shown.display {
+            guard CGDisplayIsOnline(id) != 0 else { return nil }
+            return HeadlessFit.inputRect(captured: shown.points, live: CGDisplayBounds(id))
+        }
+        return DesktopDisplays.landing(streaming: shown.display, among: catalog.desktopCandidates)
+            ?? (shown.display == nil ? catalog.display?.frame : nil)
+    }
+
+    /// A late callback from a replaced encoder cannot move input to its old Desktop.
+    private func picturePublished(by enc: HEVCEncoder, geometry: DesktopInputGeometry, to viewer: ObjectIdentifier) {
+        guard self.encoder === enc, active == .desktop, !placeholderStreams, connections[viewer] != nil else { return }
+        if desktopInputGeometry?.geometry == geometry {
+            desktopInputGeometry?.viewers.insert(viewer)
+            return
+        }
+        desktopInputGeometry = (geometry, [viewer])
+        if let working = headlessWorkingSize { headlessCommittedSize = working }
+        injector.displayScale = geometry.scale
+        pointer.setGeometry(pointerGeometry(), fps: fps)
+        pushNativeTouch()
+        headlessPump()
+        if synthetic, injector.testLog { print("Test input: Desktop position geometry published.") }
     }
 
     private static func liveBounds(of id: CGWindowID) -> CGRect? {
@@ -3963,10 +4360,13 @@ package final class StreamCoordinator {
     /// The desktop and nothing-streaming ignore viewports.
     private func applyViewportToActiveWindow(retryStage: Bool) async {
         defer { paceDevices() }
+        // The ordinary Desktop follower will pick up the rate with the new size. Do not
+        // tear the old capture down just for a viewport's rate while a mode change is underway.
+        if deferHeadlessRestart() { return }
         // A different rate (a ProMotion device joined, Low Power Mode toggled) needs a new capture
         // interval and encoder session: one restart, whatever the source.
         if active != .none, streamRate(for: active) != fps || (active == .desktop && headlessRaise(wanted: effectiveFPS) != nil) {
-            await select(active); return
+            await select(active, elective: true); return
         }
         // In the Mac's full screen its picture has the Mac's shape, whatever the device's (FullScreenPick).
         if asItIs != nil { return }
@@ -4428,25 +4828,92 @@ package final class StreamCoordinator {
 
     // MARK: Source switching
 
-    /// A pick from a device's switcher, and one that waited out a restart (select's defer): one
-    /// rule for both, so a queued pick is not lost to a select that starts before its Task runs.
-    /// While the active source restarts (a settings change, a resize, a rate change, the encoder
-    /// fallback, a lost display), the pick waits for it and runs once it is done: the newest
-    /// wins, and a pick of the source being restarted needs nothing. During a switch to another
-    /// source it is dropped, as before this rule existed: the device's automatic Desktop request
-    /// can land then and must not override the user's pick.
-    ///
-    /// The host cannot tell that request from a Desktop tap. The device holds it back when the
-    /// user has picked since the watched window closed (StreamClient's window list); an older
-    /// device, or a pick made before the device heard of the close, can still let it land during
-    /// a restart that follows the user's pick, and then it is queued like the user's own.
+    // `active` remembers the selected source through a stopped capture's recovery.
+    private var hasLiveCapture: Bool {
+        encoder?.isDead == false && !placeholderStreams && (synthetic ? syntheticCapture.isRunning : capture.isRunning)
+    }
+
+    private var hasWorkingPicture: Bool {
+        hasLiveCapture || (placeholderStreams && encoder?.isDead == false)
+    }
+
+    /// Whether the display a device's asked-for source would show on reads asleep (a test host reads its test display).
+    private func sourceReadsAsleep(_ source: StreamSource) -> Bool {
+        if synthetic { return testDisplayAsleepFile.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+        let display: CGDirectDisplayID
+        switch source {
+        case .desktop: display = catalog.desktopDisplayID ?? desktopStreamDisplay ?? CGMainDisplayID()
+        case .window(let id): display = Self.display(under: id) ?? CGMainDisplayID()
+        case .none: return false
+        }
+        return CGDisplayIsAsleep(display) != 0
+    }
+
+    /// A legacy Desktop pick is ambiguous. While we already owe a picture, favor that
+    /// request rather than treating a window list's automatic fallback as a new user pick.
+    private static func ignoresAutomaticDesktop(_ request: SourceRequest, active: StreamSource,
+                                                selected: StreamSource?, queued: StreamSource?,
+                                                recovering: StreamSource?, scheduled: Bool, held: StreamSource?) -> Bool {
+        guard request.source == .desktop, request.automatic != false else { return false }
+        return (request.automatic == true && active != .none)
+            || queued != nil || recovering != nil || scheduled || held != nil
+            || selected.map { $0 != .none } == true
+    }
+
+    private func canServePicturePick(_ source: StreamSource, device: NWConnection?) -> Bool {
+        guard let device else { return true }
+        let id = ObjectIdentifier(device)
+        guard connections[id] === device, device.state == .ready, !revoked.contains(id) else { return false }
+        let reading = lockReading
+        if case .take = LockPolicy.decide(.pick(source), arrived: reading, now: reading, paired: sessionPaired(id),
+                                       offConsoleView: lockGate.offConsoleView) { return true }
+        return false
+    }
+
+    /// A pick from a device's switcher, including one that waited out a switch (select's defer).
+    /// A different pick can interrupt ScreenCaptureKit, and a pick during deselection must be
+    /// queued even though nothing is being started or restarted.
     ///
     /// `why`: the pick's reason for the log's line (SourceChange): which device, or what opened it.
-    private func handlePick(_ source: StreamSource, why: SourceChange.Why?, caller: String = #function) async {
+    private func handlePick(_ source: StreamSource, why: SourceChange.Why?, caller: String = #function,
+                            device: NWConnection? = nil) async {
+        guard canServePicturePick(source, device: device) else { return }
+        if let why, case .picked(let device, _) = why, source != .none, sourceReadsAsleep(source) {
+            print(DisplayWake.pictureAskedLine(device: device, source: sourceName(source)))
+        }
+        if let recovery = pictureRecovery, recovery.source == source, !recovery.elective, recovery.encoderReadyAt == nil {
+            // The host already owes this source a start. Preserve the pick (including bringing
+            // a window forward), but do not do another display/filter look while the gate is shut.
+            if let device, recovery.pick?.device !== device { CaptureLeftoverOwner.shared.pictureDemand(false) }
+            pictureRecovery?.pick = (why, caller, device)
+            return
+        }
+        if pictureRecovery != nil { CaptureLeftoverOwner.shared.pictureDemand(false) }
+        cancelPictureRecovery()
         captureRestartPicked(source)        // a pick of something else ends the host's own tries (CaptureRestart)
+        // A second connection can ask for the same Desktop with a different fit and owns
+        // that pick. Do not keep it behind the first connection's unanswered start.
+        let newPicker = device != nil && selecting?.device !== device
+        if switching, selecting?.target != source || newPicker { capture.cancelPendingStart() }
+        // A confirmed refusal holds the pick, not a slow or unanswered preflight.
+        if source != .none, recordingAccess?.permission(activity: "handling a device's pick") == .no {
+            // This pick replaces the permission retry even for the same source. Its connection
+            // owns the request that resumes when permission allows another start.
+            captureRestart.picked(nil)
+            pendingPermissionPick = (source, why, device)
+            watchPermission()
+            return
+        }
+        pendingPermissionPick = nil
+        if source != active { pendingPermissionFormat = nil }
         if switching {
-            if let r = restartOf ?? startingAgain, source != r || stageHold?.blocksStaging == true {
+            // A reconnect can arrive during a try begun for the old visit. Keep its pick, even for
+            // the same source: that try may fail, and its invalidated plan won't retry on its behalf.
+            let oldTry = inCaptureRestartTry && captureRestart.phase != .trying
+            if selecting?.target != source || oldTry || stageHold?.blocksStaging == true || newPicker
+                || pickArrivedWhileSwitching != nil {
                 pickArrivedWhileSwitching = source; pickArrivedWhy = why
+                pickArrivedFrom = device
             }
             return
         }
@@ -4455,8 +4922,9 @@ package final class StreamCoordinator {
             // Minimized: out of the Dock first, while what streams goes on; then a pick like any (this rule again, for a
             // restart may have begun meanwhile). A later pick has won.
             let mine = picks
-            guard await bringOutOfDock(id), picks == mine else { return }
-            await handlePick(source, why: why, caller: caller)
+            guard await bringOutOfDock(id), picks == mine, catalog.clientCount > 0, !shuttingDown else { return }
+            guard canServePicturePick(source, device: device) else { return }
+            await handlePick(source, why: why, caller: caller, device: device)
             return
         }
         // A pick of a window the catalog lists is the person's choice of it as it shows now: a tab switch
@@ -4465,7 +4933,20 @@ package final class StreamCoordinator {
         // tab since the device's list) keeps it, and the stream follows to the tab that shows.
         if case .window(let id) = source, catalog.window(id: id) != nil { catalog.tabSwaps[id] = nil }
         screenRefused = nil
-        await select(source, bringForward: true, why: why, caller: caller)
+        // A second device can ask for the Desktop while the screenless Desktop is already playing.
+        // That changes its size owner, not what is captured. The follower will restart if its display
+        // or size actually changes; until then give the requesting device the current picture.
+        if source == .desktop, active == .desktop, hasLiveCapture, let encoder,
+           captureRestart.phase == .idle,
+           desktopLife.role == .headless || headlessMaking || headlessRetryTask != nil,
+           displayWatch.real == 0, !placeholderStreams, !releasingHeadless,
+           !lockReading.locked || (lockReading == .screenLocked && lockAllowed.display && desktopOnItsStop) {
+            // It is still a user pick: don't restore a window that was waiting for the unlock.
+            _ = restore.select(.desktop, active: active, pick: true, reading: lockReading)
+            encoder.requestKeyframe()
+            return
+        }
+        await select(source, bringForward: true, why: why, caller: caller, device: device)
     }
 
     /// Streams `source` in place of whatever streams now. Also how the host restarts the current
@@ -4487,8 +4968,9 @@ package final class StreamCoordinator {
     ///
     /// `why`: the reason a change of source is logged with (SourceChange, #532); a caller that gives none is named by
     /// its function (`caller`).
-    func select(_ source: StreamSource, bringForward: Bool = false, why: SourceChange.Why? = nil, caller: String = #function) async {
-        guard !switching, !shuttingDown else { return }
+    func select(_ source: StreamSource, bringForward: Bool = false, why: SourceChange.Why? = nil,
+                elective: Bool = false, caller: String = #function, device: NWConnection? = nil) async {
+        guard !switching, !shuttingDown, canServePicturePick(source, device: device) else { return }
         var source = source
         var why = why ?? .other(caller: caller)
         switch restore.select(source, active: active, pick: bringForward, reading: lockReading, offConsoleView: lockGate.offConsoleView) {
@@ -4496,14 +4978,21 @@ package final class StreamCoordinator {
         case .desktop: source = .desktop; why = .locked
         case .stay: return
         }
+        if elective, source == active, deferElectiveRestart(source, replay: true) { return }
+        cancelSDRReplacement()
+        pendingPermissionFormat = nil
+        cancelPictureRecovery()
         MainWork.began("a switch of what streams")
+        selectionRevision &+= 1
         switching = true
         // A window in the Desktop's place while a pick's panel is in it: no picture shows the panel any more, so the pick ends.
         if case .window = source, let show = pickShow, let c = connections[show.device] { files.endPick(c, transfer: show.transfer, .nothingChosen) }
         if source != active || bringForward { stageHold = nil }
-        selecting = (source, why)
+        selecting = (source, why, device)
         if source != active { missingPolls = 0 }    // a window's looks off the list are its own
-        restartOf = (source == active && source != .none) ? source : nil
+        let encoderStoppedSource = why == .encoderStopped ? active : nil
+        // The ordinary switch tail queues a new pick while the failed encoder stops.
+        restartOf = (source == active && source != .none) ? source : encoderStoppedSource
         defer {
             switching = false
             let retryStage = viewportSizeChangedWhileSwitching
@@ -4511,57 +5000,87 @@ package final class StreamCoordinator {
             selecting = nil
             restartOf = nil
             var pick = pickArrivedWhileSwitching
-            let pickWhy = pickArrivedWhy
+            let pickWhy = pickArrivedWhy, pickFrom = pickArrivedFrom
+            let pickerPresent = pickArrivedFrom.flatMap { connections[ObjectIdentifier($0)] } != nil
             pickArrivedWhileSwitching = nil
             pickArrivedWhy = nil
+            pickArrivedFrom = nil
             // Requests that arrived mid-switch, applied now that `switching` is clear again (every
             // return path, including the early ones). A last client leaving wins over a viewport
             // and over a queued pick: there is nobody left to fit the window to or stream to.
             if deselectWhenSettled {
                 deselectWhenSettled = false
-                if catalog.clientCount == 0 {
+                if catalog.clientCount == 0, connections.isEmpty {
                     viewportArrivedWhileSwitching = false
                     Task { @MainActor in
+                        guard self.catalog.clientCount == 0, self.connections.isEmpty else { return }
                         if self.active != .none { await self.select(.none, why: .lastDeviceLeft) }
-                        if self.catalog.clientCount == 0 { self.releaseHeadlessDisplayIfDone() }
+                        if self.catalog.clientCount == 0, self.connections.isEmpty { self.releaseHeadlessDisplayIfDone() }
                     }
                 }
             }
-            if catalog.clientCount == 0 { pick = nil }
-            if let pick, pick != active || stageHold?.blocksStaging == true {
+            if (pickFrom != nil && !pickerPresent) || (catalog.clientCount == 0 && !pickerPresent) {
+                pick = nil
+            } else if pick == nil, pendingPermissionPick == nil, !hasWorkingPicture, source != .none, !shuttingDown, lockAllowed.display,
+                      !inCaptureRestartTry, captureRestart.phase != .trying, recordingAccess?.snapshot == .no {
+                // A refusal confirmed in the middle of a fresh pick can prevent its first census or display
+                // from appearing, without producing a capture-start error. Keep the pick in that case too.
+                pendingPermissionPick = (source, why, device)
+                watchPermission()
+            }
+            if let stopped = encoderStoppedSource, pick == nil, pendingPermissionPick == nil,
+               active == .none, !captureContext(for: Self.restartWanted(stopped)).locked,
+               !shuttingDown, server.pictureWanted(by: nil) {
+                retryPictureWhenReady(stopped, why: .encoderRetry, encoderReadyAt: MainWork.uptime() + 30)
+            }
+            if let pick, pick != active || !hasWorkingPicture || stageHold?.blocksStaging == true {
                 // The pick's own select fits the latest viewport. Run after it has started, the
                 // viewport tail would resize the old window, which `active` still names mid-switch.
                 viewportArrivedWhileSwitching = false
                 // Through the handler's rule again, not straight to `select`: another restart can
                 // start before this Task runs (a viewport's new rate, an encoder hang, a lost
                 // display), and `select` would drop the pick; the rule queues it behind that one.
-                Task { @MainActor in await self.handlePick(pick, why: pickWhy) }
+                Task { @MainActor in
+                    if let pickFrom {
+                        guard self.canServePicturePick(pick, device: pickFrom) else { return }
+                    } else {
+                        guard self.catalog.clientCount > 0 else { return }
+                    }
+                    await self.handlePick(pick, why: pickWhy, device: pickFrom)
+                }
             } else if viewportArrivedWhileSwitching {
                 viewportArrivedWhileSwitching = false
                 Task { @MainActor in await self.applyViewportToActiveWindow(retryStage: retryStage) }
             }
-            // Settings, or a flip between the home and the away quality, that came in meanwhile; a
-            // no-op when the pick's select commits them first.
-            if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) { Task { @MainActor in await self.applyPending() } }
+            // Another viewer may have joined or left even after this start chose its rate.
+            // Re-evaluate both route and rate without replaying the old selection.
+            Task { @MainActor in await self.applyViewerFormat() }
             // A stream that did not start (its window gone, capture refused): nothing streams, so
             // the links have nothing to be judged at, and a window sized for it goes back.
             if active == .none { judgeLinks(nil); restoreFits(keeping: nil) }
             // A stream runs: every device connected has begun, and Start on the Virtual Desktop is for a beginning.
-            if active != .none { virtualStarters.removeAll() }
-            // Locked while this switch was under way, and what started is a picture of the Mac (a window,
-            // the display): the placeholder now (LockPolicy). The gate withheld its frames meanwhile.
-            // The off-console view: the placeholder that started meanwhile gives way to this session's picture.
-            if lockReading.locked, active != .none, !placeholderStreams || lockGate.offConsoleView { Task { @MainActor in await self.enforceLock() } }
+            if hasWorkingPicture { virtualStarters.removeAll() }
+            // Only a lock observed during this switch owes a correction. A failed
+            // correction itself must not recursively select Desktop.
+            if lockEnforcementOwed {
+                lockEnforcementOwed = false
+                Task { @MainActor in await self.enforceLock() }
+            }
             if !stage.isStaged { pendingStageCaptureRefresh = nil }
             if pendingStageCaptureRefresh != nil {
                 Task { @MainActor in await self.refreshStageCaptureIfNeeded() }
             }
+            // The privacy curtain changed while this switch was under way: the Desktop filter follows it now.
+            curtainWindowsChanged()
             // The Virtual Desktop: shown now or no longer (its grace starts), looked at once this switch is over; and HDR,
             // where a device came or went meanwhile.
-            Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR() }
+            Task { @MainActor in self.lookAtVirtualDesktop(); self.lookAtHDR(); self.headlessPump() }
         }
 
         testPicture.stop(givesBack: false)      // a Connection Test's picture ends with the stream it measured
+        pictureOutput?.close()
+        pictureOutput = nil
+        picturePlan = nil
         await capture.stop()
         await syntheticCapture.stop()
         await stillCapture.stop()
@@ -4637,6 +5156,10 @@ package final class StreamCoordinator {
         // devices ask, and a window that cannot go there is held below.
         windowHz = nil
         if case .window(let id) = source, !virtualDisplay { windowHz = Self.displayHz(under: id) }
+        if awayRunning, awayAuto == nil, source != .none {
+            let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: watchingScreens, displayHz: windowHz)
+            awayAuto = AutoAwayQuality(limits: limits, protectOpening: true)
+        }
         fps = streamRate(for: source)
         // The devices' links: judged afresh when the stream comes back at another quality or not at
         // all, kept through a restart that keeps it (a window picked, a rotation, a resize).
@@ -4770,7 +5293,7 @@ package final class StreamCoordinator {
                     // Sill's own display is 2x: the knob, as before (CaptureScale.virtualDisplay).
                     let stageScale = CaptureScale.effective(knob: captureScale, displayScale: CaptureScale.virtualDisplay)
                     let prepared = try await stage.prepare(window: w, wanted: want.size, envelope: want.envelope, captureScale: stageScale,
-                                                           refreshHz: fps, home: home, explicitPick: bringForward,
+                                                           refreshHz: awayChoice == nil ? fps : nominalFPS, home: home, explicitPick: bringForward,
                                                            fills: config.fillPicture)
                     _ = fits.take(id)     // the stage puts it back from now on; a staging that failed keeps the record
                     guard !shuttingDown else { stage.release(); active = .none; broadcastList(); return }
@@ -4861,6 +5384,7 @@ package final class StreamCoordinator {
                 // TEST ONLY (SILL_TEST_DISPLAYS): the test pattern at the shown stop's size and scale, with
                 // its number and name drawn on it, its rate held to the stop's (`streamRate`).
                 desktopStreamDisplay = stop.display.id
+                desktopStreamPoints = stop.display.frame.size
                 pickPanelFollows()
                 let pixelScale = CaptureScale.effective(knob: captureScale, displayScale: stop.scale)
                 width = evenPixels(stop.display.frame.width * pixelScale); height = evenPixels(stop.display.frame.height * pixelScale)
@@ -4871,7 +5395,7 @@ package final class StreamCoordinator {
                 run(at: DesktopDisplays.rate(effectiveFPS, refreshHz: stop.display.refreshHz))
                 // The said Virtual Desktop at a chosen size: held to the devices' budgets, as a Mac's (part B).
                 if stop.display.id == Self.testVirtualDesktopID {
-                    (width, height) = virtualDesktopBudgetHold(width: width, height: height, fps: fps)
+                    (width, height) = sillDesktopBudgetHold(width: width, height: height, fps: fps)
                 } else {
                     budgetHold = nil
                 }
@@ -4881,6 +5405,9 @@ package final class StreamCoordinator {
                 if testHeadlessFile != nil {
                     await ensureHeadlessDisplayIfNeeded()
                     holdDesktopRate(onDisplay: nil)
+                    let listed = testHeadlessListed
+                    desktopStreamDisplay = listed == nil ? 0 : Self.testVirtualDesktopID
+                    desktopStreamPoints = listed.map { Self.points($0.size) }
                 }
                 // A 1512×949-point test pattern: the same size as a typical streamed window, so the
                 // encoder and the fallback see realistic load without Screen Recording.
@@ -4894,20 +5421,27 @@ package final class StreamCoordinator {
                 // screens are awake (Watch).
                 await ensureHeadlessDisplayIfNeeded()
                 // The display as the newest look has it, read after every await (`desktopCapture`).
-                guard let plan = await desktopCapture() else { active = .none; broadcastList(); return }
+                picture = .display
+                guard let plan = await desktopCapture() else {
+                    if !shuttingDown, !lockAllowed.display { break }  // the common lock check below starts the placeholder
+                    active = .none
+                    // desktopCapture owns the choice between permission recovery and a
+                    // fresh filter retry. Do not queue another start for the same failure.
+                    broadcastList()
+                    return
+                }
                 if let line = CatalogLook.desktopLine(was: lookBefore.display, now: plan.displayID, age: lookBefore.age) { print(line) }
                 filter = plan.filter
                 displayScale = plan.displayScale
                 width = plan.width; height = plan.height
                 describe = "the whole desktop\(useSoftwareEncoder ? " (software encoder)" : "")"
                 title = "Whole Desktop"; kind = .desktop
-                picture = .display
                 // The stop's own refresh rate, now that its display is known (a look during the awaits can
                 // have moved the Desktop to a stop of another rate), or Sill's own display's: judged at the rate it runs.
                 holdDesktopRate(onDisplay: plan.displayID)
                 // The Virtual Desktop at a chosen size: its picture held to the devices' budgets (part B).
-                if desktopOnSills(plan.displayID), desktopLife.role == .virtualDesktop {
-                    (width, height) = virtualDesktopBudgetHold(width: width, height: height, fps: fps)
+                if desktopOnSills(plan.displayID), desktopLife.role == .virtualDesktop || desktopLife.role == .headless {
+                    (width, height) = sillDesktopBudgetHold(width: width, height: height, fps: fps)
                 } else {
                     budgetHold = nil
                 }
@@ -4930,8 +5464,16 @@ package final class StreamCoordinator {
                                     width: width, height: height, describe: describe, title: title, kind: kind, picture: picture,
                                     asItIs: asItIs)
         } catch {
-            // `picked`, not a catalog lookup: a staged window may have left the on-screen list.
-            if virtualDisplay, stage.isStaged, let w = picked {
+            if await settledPictureWait(error, source: source) { return }
+            let ns = error as NSError
+            let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
+            if cause == .permission {
+                catalog.noteCaptureRefused("starting a capture", error: error)
+                // The same limited retry as a stopped capture (CaptureRestart's 0.25, 1, 2, 4, 8 and 15 s), waiting
+                // only on a confirmed denial before trying ScreenCaptureKit again. A try already
+                // inside CaptureRestart reports its own failure there.
+                await beginPermissionRetry(for: source, error: error)
+            } else if virtualDisplay, stage.isStaged, let w = picked {
                 // The display filter failed to start: send the window home and stream it there.
                 print("Capture on the virtual display failed: \(error); retrying with the real window.")
                 status.update { $0.lastStageFailure = "capture on the display failed" }
@@ -5028,6 +5570,8 @@ package final class StreamCoordinator {
         await select(.desktop)
         guard !shuttingDown else { return false }
         let streamed = active == .desktop
+        // Deferral is not a failed display. Recovery will build the requested stop's filter.
+        if !streamed, desktopStartDeferred { return false }
         catalog.chooseDesktopDisplay(DesktopDisplays.afterStep(stepped: next.uuid, previous: previous, streamed: streamed))
         if !streamed {
             // Its start and the one more try failed: the Desktop goes back to the stop it was on, rather
@@ -5037,7 +5581,12 @@ package final class StreamCoordinator {
             return false
         }
         arrived(onStop: next.uuid)
+        testDisplayWentIfWatched(next.id)
         return true
+    }
+
+    private var desktopStartDeferred: Bool {
+        pictureRecovery?.source == .desktop && pictureRecovery?.elective == false
     }
 
     /// A device asks for the Virtual Desktop itself (kind 47 with its name, DesktopDisplays.toVirtual): shown from any stop and
@@ -5051,7 +5600,7 @@ package final class StreamCoordinator {
         // A fresh look at the displays, as before a step; what began meanwhile is waited for too.
         if !synthetic { await catalog.refreshWindows() }
         while changing(), connections[id] != nil, !shuttingDown, CFAbsoluteTimeGetCurrent() < end { try? await Task.sleep(for: .milliseconds(20)) }
-        guard connections[id] != nil, !shuttingDown, !lockReading.locked else { return }
+        guard let device = connections[id], !shuttingDown, !lockReading.locked else { return }
         guard !changing() else {
             print("Desktop: the \(VirtualDesktopWords.name) not shown, as \(who) asks: the picture is still changing.")
             return
@@ -5065,7 +5614,7 @@ package final class StreamCoordinator {
         case .desktop:
             print("Desktop: \(who) asks for the \(VirtualDesktopWords.name): this Mac has none now, so the Desktop is shown.")
             desktopAsker = id
-            await handlePick(.desktop, why: why)
+            await handlePick(.desktop, why: why, device: device)
             return
         case .goes:
             break
@@ -5077,7 +5626,7 @@ package final class StreamCoordinator {
         if active == .none {
             // Nothing streams: a start there, which waits for the device's own size and for the spacing.
             virtualStarters[id] = true
-            if !(await startOnVirtualDesktop(id)) { await handlePick(.desktop, why: why) }
+            if !(await startOnVirtualDesktop(id)) { await handlePick(.desktop, why: why, device: device) }
             return
         }
         let previous = catalog.desktopDisplayUUID, from = active, mine = picks
@@ -5093,8 +5642,8 @@ package final class StreamCoordinator {
         }
         catalog.chooseDesktopDisplay(DesktopDisplays.virtualDesktopChoice)
         defer { darken.stepped() }          // as after a step (nextDesktopDisplay)
-        await handlePick(.desktop, why: why)
-        guard !shuttingDown, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice else { return }
+        await handlePick(.desktop, why: why, device: device)
+        guard !shuttingDown, !desktopStartDeferred, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice else { return }
         if active != .desktop, !switching {
             // It did not stream: back to what showed, as after a step that does not.
             print("Desktop: the \(VirtualDesktopWords.name) did not stream; back to what showed.")
@@ -5145,12 +5694,12 @@ package final class StreamCoordinator {
         broadcastList()
         await readyToStartOnVirtualDesktop(id)
         // Something else began meanwhile (another device's ask, a window picked), or the device left.
-        guard connections[id] != nil, active == .none, !switching, !shuttingDown else { return true }
+        guard let device = connections[id], active == .none, !switching, !shuttingDown else { return true }
         // Darken this Mac's screen, as after a step (nextDesktopDisplay): the pointer's hide made again once this is done.
         defer { darken.stepped() }
         let why = SourceChange.Why.picked(device: who, fromNothing: true)
-        await handlePick(.desktop, why: why)
-        guard !shuttingDown, catalog.clientCount > 0, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice,
+        await handlePick(.desktop, why: why, device: device)
+        guard !shuttingDown, !desktopStartDeferred, catalog.clientCount > 0, catalog.desktopDisplayUUID == DesktopDisplays.virtualDesktopChoice,
               !lockReading.locked else { return true }
         if !catalog.virtualDesktopStop {
             // It could not be made (its line says why): the main display streams, and is the stop from here on.
@@ -5158,7 +5707,7 @@ package final class StreamCoordinator {
         } else if active == .none, !switching {
             print("Desktop: the \(VirtualDesktopWords.name) did not stream; starting on the main display.")
             catalog.chooseDesktopDisplay(nil)
-            await handlePick(.desktop, why: why)
+            await handlePick(.desktop, why: why, device: device)
         } else if active == .desktop {
             arrived(onStop: DesktopDisplays.virtualDesktopChoice)
         }
@@ -5203,15 +5752,38 @@ package final class StreamCoordinator {
     /// at the displays first. Both are judged after that look, against what streams then, so a restart made meanwhile is
     /// never made again. Not the placeholder, which captures no display; not mid-switch, whose own end decides; not while
     /// Sill's display is being released, whose own restart moves the Desktop; a test host's test pattern only under
-    /// SILL_TEST_DISPLAYS, and never for a size. Not while the Virtual Desktop follows its device in place, whose end
+    /// SILL_TEST_DISPLAYS or the said headless display. Not while the Virtual Desktop follows its device in place, whose end
     /// restarts the Desktop once, at the size it ends at (`restartDesktopOnVirtualDesktop`).
     private func followDesktopDisplay(look: Bool = false) async {
-        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless, !virtualDesktopResizing,
-              synthetic ? catalog.testDisplays != nil : true else { return }
-        if look { await catalog.refreshWindows() }
-        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, !releasingHeadless,
-              let streams = desktopStreamDisplay else { return }
-        if streams != catalog.desktopDisplayID { await select(.desktop); return }
+        func canFollow() -> Bool {
+            active == .desktop && !switching && !shuttingDown && catalog.clientCount > 0
+                && !connections.isEmpty && !deselectWhenSettled && !placeholderStreams && !releasingHeadless && !virtualDesktopResizing
+        }
+        guard canFollow(), !synthetic || catalog.testDisplays != nil || testHeadlessFile != nil else { return }
+        defer { curtainWindowsChanged() }
+        if look, !synthetic { await catalog.refreshWindows() }
+        // A catalog answer can arrive after a pick, lock or departure; use only the source and
+        // display that are current now, not the ones that were current before the await.
+        guard canFollow(), let streams = desktopStreamDisplay else { return }
+        if desktopLife.role == .headless, displayWatch.real == 0, !lockReading.locked {
+            guard let live = headlessReading(), headlessModeListed(live.size) else { return }
+            headlessFit?.saw(live.size, listed: true)
+            // An intermediate mode from a superseded operation isn't the new device's picture.
+            if headlessFitTask != nil, let wanted = headlessTarget(for: headlessDevice),
+               headlessFit?.needs(wanted) == true, wanted.size != live.size { return }
+            let id = synthetic ? Self.testVirtualDesktopID : headlessDisplay?.displayID
+            guard streams != id || desktopStreamPoints != Self.points(live.size) else { return }
+            if let owner = headlessDevice, headlessTarget(for: owner)?.size == live.size {
+                reportHeadlessMode(live, for: deviceName(id: owner))
+            }
+            print("Desktop: Sill's display is \(live.size.widthPt)×\(live.size.heightPt) pt now; restarting at its size.")
+            await select(.desktop)
+            return
+        }
+        // At the lock screen, a same-display geometry change is optional, but moving to the
+        // main display when it changes still follows the lock's ordinary rule.
+        if lockReading.locked, desktopLife.role == .headless, desktopOnItsStop { return }
+        if streams != catalog.desktopDisplayID, !synthetic || catalog.testDisplays != nil { await select(.desktop); return }
         guard !synthetic, let was = desktopStreamPoints, let d = catalog.display, d.displayID == streams,
               CGSize(width: d.width, height: d.height) != was else { return }
         print("Desktop: the display is \(d.width)×\(d.height) pt now (was \(Int(was.width))×\(Int(was.height))); restarting at its size.")
@@ -5231,34 +5803,95 @@ package final class StreamCoordinator {
         return why
     }
 
-    /// The Desktop's capture as the catalog's newest look has it: its display's filter, with Sill's
-    /// own windows left out, the display's scale and the size. The display is read after this
-    /// function's own await, so a look that landed meanwhile is the one used: on 2026-10-28 the filter
-    /// was built on a display read before an await, which the look that landed during it had replaced
-    /// (CatalogLook). Nil when the catalog has no display, or the host is quitting.
-    private func desktopCapture() async -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
-        // Locked, or another user on the screen, the Desktop is the main display (DesktopDisplays): its lock
-        // screen, whatever stop a device chose, which comes back after the unlock. Read now, ahead of the
-        // lock's own change (`lockChanged`), so no other display's lock screen is ever built on.
+    /// Build the filter on the latest Desktop display. A live update passes its stream's ownership
+    /// check, so a lookup begun for an old stream does not proceed to another lookup or update.
+    private func desktopFilterNow(stillWanted: @MainActor () -> Bool = { true }) async
+        -> (filter: SCContentFilter, display: SCDisplay, curtain: Set<CGWindowID>)? {
+        guard !shuttingDown, stillWanted() else { return nil }
         catalog.mainOnly = lockReading.locked
         guard catalog.display != nil else { return nil }
-        // Sill's own windows (Settings, Log, the pairing window with its code) never go out
-        // in a Desktop stream. Fixed here at pipeline start: a running SCStream is never
-        // reconfigured, so a host that can show a pairing code (remote access) looks for
-        // Sill among every window when the last on-screen look missed it; excluding nothing
-        // would let a pairing window opened later reach the devices. Without Sill anywhere
-        // (the CLI has no windows), as before.
-        var resolved: SCRunningApplication? = nil
-        if catalog.ownApplication == nil, remote != nil {
-            resolved = await catalog.resolveOwnApplication()
-            guard !shuttingDown else { return nil }
+        let before = darken.curtainWindowNumbers
+        let windows = before.isEmpty ? [] : await catalog.ownWindows(before)
+        guard !shuttingDown, stillWanted() else { return nil }
+        let found = Set(windows.map { CGWindowID($0.windowID) })
+        if !darken.curtainWindowNumbers.isSubset(of: found), catalog.ownApplication == nil {
+            _ = await catalog.resolveOwnApplication()
+            guard !shuttingDown, stillWanted() else { return nil }
         }
-        guard let d = catalog.display else { return nil }
-        let own = catalog.ownApplication ?? resolved      // the newest look's, read with its display
-        // But one: the Open panel a device's Get Files put up, while the pick lasts (PickPanel, `showFilesPick`).
-        let panel = pickShow?.window.map { [$0] } ?? []
-        let displayFilter = own.map { SCContentFilter(display: d, excludingApplications: [$0], exceptingWindows: panel) }
-            ?? SCContentFilter(display: d, excludingWindows: [])
+        // For a start, use the display and curtain that are here now, not the ones before the look.
+        // For a live update, stillWanted also checks that the running capture still belongs here.
+        catalog.mainOnly = lockReading.locked
+        guard let display = catalog.display else { return nil }
+        let curtain = darken.curtainWindowNumbers
+        switch OwnApp.desktopFilter(curtain: curtain, found: found) {
+        case .allWindows(let except):
+            return (SCContentFilter(display: display, excludingWindows: windows.filter { except.contains(CGWindowID($0.windowID)) }),
+                    display, curtain)
+        case .excludingOwnApp:
+            guard let own = catalog.ownApplication else { return nil }
+            let panel = pickShow?.window.map { [$0] } ?? []
+            return (SCContentFilter(display: display, excludingApplications: [own], exceptingWindows: panel), display, curtain)
+        }
+    }
+
+    /// A cold start may have no display, or neither the curtain's windows nor a reference to Sill.
+    /// Recheck without holding a source switch or lifting the local privacy curtain. Another
+    /// selection supersedes this retry; an unsuccessful attempt to unminimize a window does not.
+    private func retryDesktopWhenAvailable() {
+        let revision = selectionRevision
+        let device = selecting?.device, why = selecting?.why
+        print("Desktop: waiting for macOS to provide a display and a usable capture filter.")
+        Task { @MainActor [weak self] in
+            var delay = 0.25
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, !Task.isCancelled else { return }
+                @MainActor func stillWanted() -> Bool {
+                    !self.shuttingDown && !self.switching && self.active == .none
+                        && self.selectionRevision == revision
+                        && self.catalog.clientCount > 0 && self.lockAllowed.display
+                        && self.canServePicturePick(.desktop, device: device)
+                }
+                guard stillWanted() else { return }
+                if self.recordingAccess?.permission(activity: "waiting for a Desktop capture filter") != .no,
+                   await self.desktopFilterNow(stillWanted: stillWanted) != nil {
+                    guard stillWanted() else { return }
+                    // A pick that lands during this automatic restart must not be dropped as
+                    // it would be during an ordinary switch to a different source.
+                    self.startingAgain = .desktop
+                    defer { if self.startingAgain == .desktop { self.startingAgain = nil } }
+                    if let device {
+                        await self.handlePick(.desktop, why: why, device: device)
+                    } else {
+                        await self.select(.desktop, why: .other(caller: "Desktop available again"))
+                    }
+                    return
+                }
+                delay = min(5, delay * 2)
+            }
+        }
+    }
+
+    /// The Desktop's capture as the catalog's newest look has it. Do not start a stream of the
+    /// curtain itself. A failed permission census goes to CaptureRestart; a missing display or
+    /// exclusion without a refusal keeps the cold-filter retry. Never start both for one failure.
+    private func desktopCapture(refresh: Bool = false) async
+        -> (filter: SCContentFilter, displayID: UInt32, displayScale: CGFloat?, width: Int, height: Int)? {
+        let look: WindowCatalog.Refresh? = refresh || catalog.display == nil ? await catalog.refreshWindows() : nil
+        guard !shuttingDown, lockAllowed.display else { return nil }
+        guard let built = await desktopFilterNow(), !shuttingDown else {
+            if !shuttingDown, lockAllowed.display {
+                if let failure = look?.permissionRefusal {
+                    await beginPermissionRetry(for: .desktop, error: failure)
+                } else if recordingAccess?.snapshot != .no {
+                    retryDesktopWhenAvailable()
+                }
+            }
+            return nil
+        }
+        let displayFilter = built.filter
+        let d = built.display
+        desktopFilterCurtain = built.curtain
         // At most the display's own scale: ScreenCaptureKit scales a display up to fill a larger
         // buffer (5120×2880 for a 1x 2560×1440 display: four times the pixels to encode).
         let scale = Self.displayScale(of: displayFilter)
@@ -5267,6 +5900,64 @@ package final class StreamCoordinator {
         desktopStreamPoints = CGSize(width: d.width, height: d.height)
         pickPanelFollows()
         return (displayFilter, d.displayID, scale, evenPixels(CGFloat(d.width) * pixelScale), evenPixels(CGFloat(d.height) * pixelScale))
+    }
+
+    private func desktopStreamForCurtain() -> SCStream? {
+        guard active == .desktop, !switching, !shuttingDown, !placeholderStreams, lockAllowed.display,
+              let display = catalog.display, display.displayID == desktopStreamDisplay,
+              CGSize(width: display.width, height: display.height) == desktopStreamPoints else { return nil }
+        return capture.filterStream
+    }
+
+    /// Only one filter change at a time. While it waits the next desired filter is just the current
+    /// curtain, not a queued snapshot of an intermediate raise or lift.
+    private func curtainWindowsChanged() {
+        guard !updatingDesktopFilter, desktopStreamForCurtain() != nil,
+              darken.curtainWindowNumbers != desktopFilterCurtain else { return }
+        Task { @MainActor [weak self] in await self?.updateDesktopFilterForCurtain() }
+    }
+
+    private func updateDesktopFilterForCurtain() async {
+        guard !updatingDesktopFilter, let stream = desktopStreamForCurtain() else { return }
+        let revision = selectionRevision, reading = lockReading
+        @MainActor func stillWanted() -> Bool {
+            selectionRevision == revision && lockReading == reading && desktopStreamForCurtain() === stream
+        }
+        @MainActor func restart() async {
+            print("Desktop: could not update the capture filter for the privacy curtain; restarting the Desktop stream.")
+            await select(.desktop, why: .other(caller: "privacy curtain"))
+        }
+        updatingDesktopFilter = true
+        defer {
+            updatingDesktopFilter = false
+            curtainWindowsChanged() // a newer Desktop may have started while the old stream was answering
+        }
+        var delay = 0.25
+        while stillWanted(), darken.curtainWindowNumbers != desktopFilterCurtain {
+            if failedDesktopFilterStream === stream {
+                await restart()
+                return
+            }
+            let built = await desktopFilterNow(stillWanted: stillWanted)
+            guard stillWanted() else { return }
+            guard let built else {
+                // Keep the old capture until we have a safe replacement. Do not spin or tear down a
+                // running capture just because the shareable-content service is briefly unavailable.
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(5, delay * 2)
+                continue
+            }
+            // Until the callback the stream's filter is unknown, not still the previous one. A
+            // new capture sets its own value; there is no commit here after ownership changes.
+            desktopFilterCurtain = nil
+            let applied = await capture.updateFilter(built.filter, on: stream)
+            if !applied, capture.filterStream === stream { failedDesktopFilterStream = stream }
+            guard stillWanted() else { return }
+            guard applied else { await restart(); return }
+            desktopFilterCurtain = built.curtain
+            picturePlan?.filter = built.filter
+            delay = 0.25
+        }
     }
 
     /// The Desktop's one more try, after a start that failed: from a new look at the displays (the
@@ -5279,13 +5970,20 @@ package final class StreamCoordinator {
         var plan: (filter: SCContentFilter?, displayID: UInt32?, displayScale: CGFloat?, width: Int, height: Int)
             = (nil, nil, nil, testPattern.width, testPattern.height)
         if !synthetic {
-            await catalog.refreshWindows()
-            guard !shuttingDown, let next = await desktopCapture() else {
-                if !shuttingDown { print("Could not start streaming \(describe): \(error)") }   // no display in the new look
-                active = .none
-                return
+            guard !shuttingDown else { active = .none; return }
+            if lockAllowed.display {
+                if let next = await desktopCapture(refresh: true) {
+                    plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
+                } else if shuttingDown || lockAllowed.display {
+                    if !shuttingDown { print("Could not start streaming \(describe): \(error)") }
+                    active = .none
+                    return
+                }
             }
-            plan = (next.filter, next.displayID, next.displayScale, next.width, next.height)
+            // Apply the same budget as the first start, only after a safe capture plan exists.
+            if let id = plan.displayID, desktopOnSills(id), desktopLife.role == .virtualDesktop || desktopLife.role == .headless {
+                (plan.width, plan.height) = sillDesktopBudgetHold(width: plan.width, height: plan.height, fps: fps)
+            }
         }
         // Locked during those awaits (LockPolicy): the placeholder, never the display.
         let locked = !lockAllowed.display
@@ -5297,8 +5995,93 @@ package final class StreamCoordinator {
                                     describe: locked ? "a placeholder (this Mac is locked: nothing of it is captured)" : describe,
                                     title: locked ? "Locked" : title, kind: kind, picture: locked ? .placeholder : .display)
         } catch {
-            print("Could not start streaming \(describe): \(error)")
+            if await settledPictureWait(error, source: .desktop) { return }
+            let ns = error as NSError
+            if CaptureRestart.cause(domain: ns.domain, code: ns.code) == .permission {
+                catalog.noteCaptureRefused("starting the Desktop again", error: error)
+                await beginPermissionRetry(for: .desktop, error: error)
+            } else {
+                print("Could not start streaming \(describe): \(error)")
+            }
             active = .none
+        }
+    }
+
+    /// Plans CaptureRestart's limited retry after a capture start was refused for permission. A confirmed denial
+    /// holds the try (makeCaptureTry); an unanswered preflight does not stop recovery.
+    private func beginPermissionRetry(for source: StreamSource, error: Error) async {
+        let ns = error as NSError
+        if !inCaptureRestartTry, let wanted = Self.restartWanted(source), catalog.clientCount > 0 {
+            let cause = CaptureRestart.cause(domain: ns.domain, code: ns.code)
+            let decision = captureRestart.stopped(cause, code: CaptureRestart.codeWords(domain: ns.domain, code: ns.code),
+                                                  wanted: wanted, what: captureWords(source), context: captureContext(for: wanted),
+                                                  at: restartClock, permissionAllowed: true)
+            await applyCaptureDecision(decision, duringStart: true, device: selecting?.device)
+        }
+        // The switch already stopped its old pipeline. Never wait for this switch to end or
+        // select recursively; return the staged window and let the lock's placeholder follow.
+        if case .window = source {
+            if !lockAllowed.windows { await lockedMidSwitch(source); return }
+            if stage.isStaged { await stage.releaseHome() }
+            if !lockAllowed.windows { await lockedMidSwitch(source); return }
+        }
+        active = .none
+    }
+
+    /// The one admission gate for an optional replacement of a working picture. Explicit
+    /// picks and recovery do not take it; a fresh Away measurement retries on its own sweep.
+    private func deferElectiveRestart(_ source: StreamSource, replay: Bool) -> Bool {
+        // A black placeholder has no screen capture to protect or to admit. Keep the
+        // lock's picture, but let it take the current viewers' format before they unlock.
+        if placeholderStreams, !lockAllowed.display { return false }
+        guard hasLiveCapture, !needsSDRPicture, sdrReplacement == nil else { return true }
+        if deferHeadlessRestart() { return true }
+        if let recordingAccess, recordingAccess.settled != .yes {
+            if replay {
+                pendingPermissionFormat = source
+                watchPermission()
+            } else {
+                _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
+            }
+            return true
+        }
+        if capture.isRunning, !CaptureLeftoverOwner.shared.canStartPicture() {
+            if replay { retryPictureWhenReady(source, elective: true) }
+            return true
+        }
+        return false
+    }
+
+    private func needsViewerFormatChange(_ source: StreamSource) -> Bool {
+        if pendingConfig != nil || (awayWanted != awayRunning && flipWait == nil) { return true }
+        return streamRate(for: source) != fps || (source == .desktop && headlessRaise(wanted: effectiveFPS) != nil)
+    }
+
+    /// Reconsider the current pick or optional format change; a disconnect forgets both.
+    private func watchPermission() {
+        guard permissionWatch == nil, let recordingAccess else { return }
+        permissionWatch = Task { @MainActor [weak self] in
+            while let self, !self.shuttingDown, self.catalog.clientCount > 0,
+                  self.pendingPermissionPick != nil || self.pendingPermissionFormat != nil {
+                if let pending = self.pendingPermissionPick, recordingAccess.snapshot != .no,
+                   let demand = self.pictureDemand(pending.source, device: pending.device) {
+                    self.pendingPermissionPick = nil
+                    self.permissionWatch = nil
+                    if demand.source == .desktop, demand.device == nil { self.giveDesktopToWatchingDevice() }
+                    await self.handlePick(demand.source, why: demand.device == nil ? nil : pending.why, device: demand.device)
+                    return
+                }
+                if self.pendingPermissionPick == nil, let source = self.pendingPermissionFormat,
+                   !self.switching, recordingAccess.settled == .yes {
+                    self.pendingPermissionFormat = nil
+                    self.permissionWatch = nil
+                    if self.active == source, self.needsViewerFormatChange(source) { await self.applyViewerFormat() }
+                    return
+                }
+                _ = recordingAccess.permission(activity: "waiting for Screen Recording permission")
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            self?.permissionWatch = nil
         }
     }
 
@@ -5312,7 +6095,13 @@ package final class StreamCoordinator {
         startingAgain = .window(id)
         defer { startingAgain = nil }
         while !shuttingDown {
+            if await settledPictureWait(error, source: .window(id)) { return }
             let e = error as NSError
+            if CaptureRestart.cause(domain: e.domain, code: e.code) == .permission {
+                catalog.noteCaptureRefused("starting a window again", error: error)
+                await beginPermissionRetry(for: .window(id), error: error)
+                return
+            }
             guard let wait = FullScreenExit.Again.wait(tries: tries, passes: FullScreenExit.Again.passes(domain: e.domain, code: e.code),
                                                        open: Self.liveBounds(of: id) != nil,
                                                        picked: pickArrivedWhileSwitching != nil || deselectWhenSettled) else { break }
@@ -5341,6 +6130,121 @@ package final class StreamCoordinator {
         active = .none
     }
 
+    /// Cancellation is not a filter or HDR failure; a timed-out or held start needs a fresh
+    /// selection after the owner's gate opens, not an immediate fallback with the old filter.
+    private func settledPictureWait(_ error: Error, source: StreamSource) async -> Bool {
+        let superseded = pickArrivedWhileSwitching != nil || pendingPermissionPick != nil || deselectWhenSettled || shuttingDown
+        guard superseded || error is CancellationError || error is CaptureBook.Deferred
+                || (!synthetic && error is AnswerWithin.NoAnswer) else { return false }
+        if case .window = source, !lockAllowed.windows, !shuttingDown {
+            await lockedMidSwitch(source)
+            return true
+        }
+        // A lock transition may still allow this source (for example the Desktop on return
+        // to the console). Rebuild its filter; a different pick or last disconnect already
+        // has its own continuation in select's tail.
+        if !shuttingDown, lockAllowed.display, catalog.clientCount > 0,
+           pickArrivedWhileSwitching == nil, pendingPermissionPick == nil, !deselectWhenSettled {
+            retryPictureWhenReady(source, device: selecting?.device, why: selecting?.why)
+        }
+        if case .window = source, stage.isStaged { await stage.releaseHome() }
+        active = .none
+        broadcastList()
+        return true
+    }
+
+    private func dropPicturePick(from device: NWConnection) {
+        if pendingLaunch?.device === device { pendingLaunch = nil }
+        // Do not cancel the recovery itself. Its next pass may owe a new Desktop to
+        // another viewer, but must not pass the old connection's pick to that viewer.
+        if pictureRecovery?.pick?.device === device {
+            CaptureLeftoverOwner.shared.pictureDemand(false)
+            pictureRecovery?.source = .desktop
+            pictureRecovery?.pick = nil
+        }
+        if pendingPermissionPick?.device === device {
+            pendingPermissionPick = hasWorkingPicture ? nil : (.desktop, nil, nil)
+        }
+        if selecting?.device === device {
+            capture.cancelPendingStart()
+            CaptureLeftoverOwner.shared.pictureDemand(false)
+        }
+    }
+
+    /// Re-evaluate a held picture request. An explicit pick belongs only to its connection;
+    /// a remaining viewer gets an ordinary Desktop, not that person's selected window.
+    private func pictureDemand(_ source: StreamSource, device: NWConnection?) -> (source: StreamSource, device: NWConnection?)? {
+        if let device, canServePicturePick(source, device: device), server.pictureWanted(by: device) {
+            return (source, device)
+        }
+        guard server.pictureWanted(by: nil) else { return nil }
+        guard device != nil else { return (source, nil) }
+        switch source {
+        case .desktop, .window: return (.desktop, nil)
+        case .none: return nil
+        }
+    }
+
+    private func giveDesktopToWatchingDevice() {
+        if let id = headlessDevice, let current = connections[id], server.pictureWanted(by: current) { return }
+        desktopAsker = connections.first(where: { server.pictureWanted(by: $0.value) })?.key
+    }
+
+    private func cancelPictureRecovery() {
+        pictureRecovery?.task.cancel()
+        pictureRecovery = nil
+    }
+
+    private func retryPictureWhenReady(_ source: StreamSource, elective: Bool = false,
+                                       device: NWConnection? = nil, why: SourceChange.Why? = nil,
+                                       encoderReadyAt: TimeInterval? = nil) {
+        cancelPictureRecovery()
+        let revision = selectionRevision
+        let pick = device == nil ? nil : (why, #function, device)
+        if encoderReadyAt == nil {
+            print("Capture: waiting to ask again for the picture; earlier starts and stops are still owned.")
+        }
+        pictureRecovery = (source, elective, pick, encoderReadyAt, Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, !self.shuttingDown, self.catalog.clientCount > 0,
+                      self.selectionRevision == revision, !elective || self.active == source else { break }
+                let pick = self.pictureRecovery?.pick
+                let wanted = self.pictureRecovery?.source ?? source
+                if elective, !self.needsViewerFormatChange(source) { break }
+                if encoderReadyAt != nil, self.hasWorkingPicture || self.captureContext(for: Self.restartWanted(wanted)).locked { break }
+                let waitForEncoder = encoderReadyAt.map { self.useSoftwareEncoder && MainWork.uptime() < $0 } ?? false
+                let demand = self.pictureDemand(wanted, device: pick?.device)
+                let watching = demand != nil
+                if !elective { CaptureLeftoverOwner.shared.pictureDemand(watching) }
+                if watching, !elective, !self.saidCaptureStalled, CaptureLeftoverOwner.shared.pictureStalled() {
+                    self.saidCaptureStalled = true
+                    print("Capture: macOS has not answered a picture start for five minutes; Sill will keep trying while a device wants the picture.")
+                }
+                if watching, !waitForEncoder, !self.switching, self.restartClock >= self.testPictureSlotAfter,
+                   CaptureLeftoverOwner.shared.canStartPicture(), let demand {
+                    self.pictureRecovery = nil
+                    if encoderReadyAt == nil {
+                        print("Capture: a start slot is ready; asking again for the picture with a fresh filter.")
+                    }
+                    if let pick, let device = demand.device {
+                        await self.handlePick(demand.source, why: pick.why, caller: pick.caller, device: device)
+                    } else if elective {
+                        await self.applyViewerFormat()
+                    } else {
+                        if demand.source == .desktop { self.giveDesktopToWatchingDevice() }
+                        await self.select(demand.source, why: encoderReadyAt == nil ? .captureBack : .encoderRetry)
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !Task.isCancelled {
+                self?.pictureRecovery = nil
+                if !elective { CaptureLeftoverOwner.shared.pictureDemand(false) }
+            }
+        })
+    }
+
     /// Encoder, then capture (ScreenCaptureKit for a filter, the test pattern without one), then
     /// `active`. Throws with `active` untouched if either refuses; the caller decides what to do.
     /// `title` and `kind` describe the stream in the app's menu. `displayScale`: the source's display's
@@ -5363,7 +6267,10 @@ package final class StreamCoordinator {
                                     height: height, describe: describe, title: title, kind: kind, picture: picture, asItIs: asItIs, hdr: hdr)
         } catch {
             // Locked meanwhile, or quitting: nothing of the Mac's again; the caller's.
-            guard hdr.isOn, !shuttingDown, source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw error }
+            guard !(error is CancellationError), !(error is CaptureBook.Deferred),
+                  synthetic || !(error is AnswerWithin.NoAnswer), !deselectWhenSettled,
+                  pickArrivedWhileSwitching == nil, pendingPermissionPick == nil,
+                  hdr.isOn, !shuttingDown, source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw error }
             try await startPipeline(source: source, filter: filter, sourceRect: sourceRect, displayScale: displayScale, width: width,
                                     height: height, describe: describe, title: title, kind: kind, picture: picture, asItIs: asItIs, hdr: .off)
             hdrRefused = true
@@ -5375,7 +6282,7 @@ package final class StreamCoordinator {
     private func startPipeline(source: StreamSource, filter: SCContentFilter?, sourceRect: CGRect?, displayScale: CGFloat?,
                                width: Int, height: Int, describe: String,
                                title: String, kind: HostStatusSnapshot.Stream.Kind, picture: LockPolicy.Picture,
-                               asItIs: AsItIs?, hdr: HDRChoice) async throws {
+                               asItIs: AsItIs?, hdr: HDRChoice, replacement: WindowCapture? = nil) async throws {
         let asked = (width: width, height: height)
         var width = width, height = height
         if !useSoftwareEncoder {
@@ -5395,9 +6302,32 @@ package final class StreamCoordinator {
         // The Virtual Desktop on its way to another rate: by the one it will have.
         let displayHz = source == .desktop && refresh.sills ? StreamRate.coming(rate: fps, now: refresh.hz, wanted: virtualDesktopRateWanted) : refresh.hz
         let shown = hdrShown(source) ?? HDRPolicy.Shown.none
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder, hdr: hdr, room: shown.said,
-                                  layers: DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps))
+        let encoderCeiling = awayChoice != nil && !awayAverageRefused
+            ? min(configuredStreamBitrate, max(4_000_000, streamBitrate * 3)) : streamBitrate
+        let layers = DevicePace.wantsLayers(asks: Array(clientFPS.values), stream: fps)
+        func makeEncoder(ceiling: Int, initialAverage: Int?) throws -> HEVCEncoder {
+            try HEVCEncoder(width: width, height: height, fps: fps, bitrate: ceiling, prioritizeSpeed: prioritizeSpeed,
+                            software: useSoftwareEncoder, hdr: hdr, room: shown.said,
+                            layers: layers, initialAverage: initialAverage)
+        }
+        let enc: HEVCEncoder
+        do {
+            enc = try makeEncoder(ceiling: encoderCeiling, initialAverage: streamBitrate)
+        } catch HEVCEncoder.EncoderError.initialAverage(let error) {
+            // Never publish a stream whose protected opening rate was refused. Make the
+            // low average its ceiling too, as for an encoder that refused a live change.
+            awayAverageRefused = true
+            print("Away quality: encoder refused the starting bitrate (\(error)); using the same bitrate as its ceiling.")
+            enc = try makeEncoder(ceiling: streamBitrate, initialAverage: nil)
+        }
+        if awayRunning, !awayAverageRefused {
+            enc.onAverageRefused = { [weak self, weak enc] error in
+                Task { @MainActor in
+                    guard let self, let enc else { return }
+                    await self.retryRefusedAverage(on: enc, error: error)
+                }
+            }
+        }
         enc.onLayersRefused = { [weak self] in Task { @MainActor in self?.publishSettings() } }
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
@@ -5405,18 +6335,34 @@ package final class StreamCoordinator {
                 await self?.encoderHung(enc)
             }
         }
-        let server = self.server
+        let server = self.server, output = PictureOutput()
         enc.rests = { server.pictureRests }
-        enc.onEncoded = { [weak self] data, isKey, parameterSets, note in
-            let now = Date().timeIntervalSince1970
-            if let ps = parameterSets {
-                let sets = ps.encoded()
-                server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, hdr: hdr.isOn)
-                // Every keyframe repeats them; a new frame size goes out with the first that differ.
-                let sentAt = CFAbsoluteTimeGetCurrent()
-                Task { @MainActor in self?.parameterSetsSent(sets, at: sentAt) }
+        enc.linkHasRoom = { server.awaySourceHasRoom(countWithheld: $0) }
+        let desktopGeometry = source == .desktop && picture == .display
+            ? DesktopInputGeometry(display: desktopStreamDisplay, points: desktopStreamPoints, scale: displayScale) : nil
+        enc.onEncoded = { [weak self, weak enc] data, isKey, parameterSets, note in
+            output.send {
+                let now = Date().timeIntervalSince1970
+                if let sets = parameterSets?.encoded() {
+                    server.broadcast(StreamMessage(kind: .parameterSets, timestamp: now, isKeyframe: true, payload: sets), picture: picture, hdr: hdr.isOn)
+                    let sentAt = CFAbsoluteTimeGetCurrent()
+                    Task { @MainActor in
+                        guard let self, let enc, self.encoder === enc else { return }
+                        self.parameterSetsSent(sets, at: sentAt)
+                    }
+                }
+                let accepted: ((ObjectIdentifier) -> Void)?
+                if isKey, parameterSets != nil, let desktopGeometry {
+                    accepted = { [weak self, weak enc] viewer in
+                        Task { @MainActor in
+                            guard let enc else { return }
+                            self?.picturePublished(by: enc, geometry: desktopGeometry, to: viewer)
+                        }
+                    }
+                } else { accepted = nil }
+                server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, hdr: hdr.isOn,
+                                 note: note, onKeyframeTaken: accepted)
             }
-            server.broadcast(StreamMessage(kind: .frame, timestamp: now, isKeyframe: isKey, payload: data), picture: picture, hdr: hdr.isOn, note: note)
         }
         if source == .desktop, picture != .placeholder, desktopStartsToFail > 0 {
             // TEST ONLY (SILL_TEST_DESKTOP_FAIL, a --synthetic host): this start fails where the capture
@@ -5428,24 +6374,29 @@ package final class StreamCoordinator {
         // TEST ONLY (SILL_TEST_CAPTURE_STOP, a --synthetic host): the test pattern's start fails, never answers, or it
         // stops by itself later, with ScreenCaptureKit's code, as macOS's capture can (CaptureRestart.Script).
         if picture == .display, filter == nil { try await scriptedTestStart() }
-        if picture == .placeholder {
-            // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
-            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
-            stillCapture.start(width: width, height: height)
-        } else if let filter {
-            capture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            try await capture.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: refresh.sills,
-                                    showsCursor: false, sourceRect: sourceRect,
-                                    scaleWords: CaptureScale.words(knob: captureScale, displayScale: displayScale), hdr: hdr,
-                                    of: captureOf(source, staged: sourceRect != nil && asItIs == nil), again: restartOf == source)
-            // Nothing is awaited from here to `active`: a stop of the stream before this line fails the start, one after it
-            // finds `active` set and is started again (CaptureStart, #646).
-            try capture.commit()
-            captureRestartStarted()
-        } else {
-            syntheticCapture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
-            syntheticCapture.start(width: width, height: height, fps: fps, displayHz: displayHz, sills: refresh.sills, hdr: hdr)
+        guard canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
+        let plan = PicturePlan(filter: filter, crop: sourceRect, scale: displayScale, width: asked.width,
+                               height: asked.height, describe: describe, title: title, kind: kind, picture: picture)
+        if let filter, picture != .placeholder {
+            try await startCaptureForPipeline(source: source, filter: filter, plan: plan, width: width, height: height,
+                                             displayHz: displayHz, sills: refresh.sills, asItIs: asItIs, hdr: hdr,
+                                             encoder: enc, replacement: replacement)
+        } else if let replacement {
+            guard canCommitSDR(replacement, source: source) else { throw CancellationError() }
+            let old = syntheticCapture
+            syntheticCapture = SyntheticCapture()
+            Task { @MainActor in await old.stop() }
         }
+        if replacement != nil {
+            testPicture.stop(givesBack: false)  // the test fed the old encoder
+            if filter == nil { pictureOutput?.close() }
+            server.resetForNewStream()
+            lastParameterSets = nil
+        }
+        picturePlan = plan
+        pictureOutput = output
+        CaptureLeftoverOwner.shared.pictureDemand(false)
+        saidCaptureStalled = false
         encoder = enc
         hdrRuns = hdr
         hdrPace = hdr.isOn ? HDRPolicy.Pace(rate: fps) : nil
@@ -5455,10 +6406,19 @@ package final class StreamCoordinator {
         self.asItIs = asItIs             // before `active`, whose change asks where the pointer and input land
         fullScreenFollow = FullScreenPick.Follow()
         outOfReach = nil
+        desktopInputGeometry = nil      // the new encoder is not yet showing a picture to any peer
+        if picture == .placeholder {
+            stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts, repaint: false) }
+            stillCapture.start(width: width, height: height)
+        } else if filter == nil {
+            syntheticCapture.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
+            syntheticCapture.start(width: width, height: height, fps: fps, displayHz: displayHz, sills: refresh.sills, hdr: hdr)
+        }
         active = source
+        if filter != nil, picture != .placeholder { capture.publishFrames() }
         streamDisplayScale = displayScale
         streamDisplayHz = displayHz
-        injector.displayScale = displayScale
+        if source != .desktop || picture == .placeholder { injector.displayScale = displayScale }
         print("Streaming \(describe) at \(width)×\(height), \(fps) fps, \(streamBitrate / 1_000_000) Mbps" + (hdr.isOn ? ", \(HDRPolicy.words(hdr))" : ""))
         if config.hdr.isOn, hdrMacCan, picture != .placeholder, let line = HDRPolicy.screenLine(shown, runs: hdr) { print(line) }
         // The card names Sill's own display when the Desktop shows it (a Mac with no working screen).
@@ -5468,10 +6428,57 @@ package final class StreamCoordinator {
                                                   mbps: streamBitrate / 1_000_000, onVirtualDisplay: sourceRect != nil && asItIs == nil,
                                                   softwareEncoder: useSoftwareEncoder, onSillDisplay: onSills)
         }
-        // Frames can reach the encoder while `capture.start` is still awaiting, so its watchdog
-        // may already have fired, and that report was ignored (no current encoder yet).
         if enc.isDead { Task { @MainActor in await self.encoderHung(enc) } }
         paceDevices()
+    }
+
+    private func startCaptureForPipeline(source: StreamSource, filter: SCContentFilter, plan: PicturePlan,
+                                         width: Int, height: Int, displayHz: Double?, sills: Bool, asItIs: AsItIs?,
+                                         hdr: HDRChoice, encoder enc: HEVCEncoder, replacement: WindowCapture?) async throws {
+        guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+              canServePicturePick(source, device: selecting?.device),
+              source == .desktop ? lockAllowed.display : lockAllowed.windows else { throw CancellationError() }
+        let incoming = replacement ?? capture
+        let keeping = replacement == nil ? nil : capture.filterStream
+        if replacement != nil, keeping == nil { throw CancellationError() }
+        if replacement != nil { watchCapture(incoming) }
+        let reading = lockReading, offConsole = lockGate.offConsoleView
+        incoming.onFrame = { [testPicture] pixelBuffer, pts in if !testPicture.holds(pixelBuffer) { enc.encode(pixelBuffer, pts: pts) } }
+        do {
+            try await incoming.start(filter: filter, width: width, height: height, fps: fps, displayHz: displayHz, sillsDisplay: sills,
+                                     showsCursor: false, sourceRect: plan.crop,
+                                     scaleWords: CaptureScale.words(knob: captureScale, displayScale: plan.scale), hdr: hdr,
+                                     of: captureOf(source, staged: plan.crop != nil && asItIs == nil), again: restartOf == source || replacement != nil,
+                                     requiresStartAnswer: replacement != nil, keeping: keeping)
+            if let replacement {
+                // A successful answer is not a picture; keep the old stream until a
+                // complete frame has also arrived. The candidate cannot publish yet.
+                let deadline = MainWork.uptime() + 2
+                while !incoming.hasBufferedSDRFrame, MainWork.uptime() < deadline, canCommitSDR(replacement, source: source) {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                guard canCommitSDR(replacement, source: source), picturePlan?.filter === filter else { throw CancellationError() }
+                guard incoming.hasBufferedSDRFrame else { throw AnswerWithin.NoAnswer(what: "an SDR picture", seconds: 2) }
+            }
+            guard !shuttingDown, !deselectWhenSettled, pickArrivedWhileSwitching == nil,
+                  reading == lockReading, offConsole == lockGate.offConsoleView,
+                  canServePicturePick(source, device: selecting?.device) else { throw CancellationError() }
+            try incoming.commit()
+        } catch {
+            incoming.cancelPendingStart()
+            incoming.onFrame = nil
+            throw error
+        }
+        if replacement != nil {
+            // No await between accepting the new stream, discarding the old publisher
+            // and making the new stream current. A queued old-stop callback is ignored.
+            let old = capture
+            pictureOutput?.close()
+            capture = incoming
+            old.detach()
+            old.onFrame = nil
+        }
+        captureRestartStarted()
     }
 
     /// Each device its own rate of the one stream (DevicePace): the server leaves frames out for one that asks for fewer, and while there is one the
@@ -5631,6 +6638,7 @@ package final class StreamCoordinator {
 
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        if let connection = connections[id] { dropPicturePick(from: connection) }
         // Its transfer stops, its partial files deleted (docs/files-plan.md §11).
         files.stop(connection: id, .notPaired, tellPeer: true)
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.
@@ -5936,15 +6944,42 @@ package final class StreamCoordinator {
         return "the whole desktop"
     }
 
+    private func watchCapture(_ capture: WindowCapture) {
+        capture.onStopped = { [weak self, weak capture] error in
+            print("Capture stopped: \(error.localizedDescription)")
+            // A user switch takes this session's displays away before its notifications arrive (0.12 s on
+            // 2026-11-01), and a device asks for the Desktop again the moment nothing streams: the lock is
+            // read again first, so that pick meets the new reading (LockPolicy; the placeholder off console).
+            SessionLock.shared.lookNow(cause: "the capture stopped")
+            // Started again by the host, or nothing selected as before, by why it stopped (CaptureRestart).
+            Task { @MainActor in
+                guard let self, let capture, self.capture === capture else { return }
+                await self.captureStopped(error)
+            }
+        }
+        // HDR: the first frame of a capture says another curve than the stream would, so it is no HDR to send.
+        capture.onWrongCurve = { [weak self] stream, what in
+            Task { @MainActor in
+                guard let self, self.capture.filterStream === stream,
+                      self.config.hdr.isOn, !self.hdrRefused else { return }
+                self.hdrRefused = true
+                print(HDRPolicy.refusedLine(what))
+                self.lookAtHDR()        // nothing while the start is still awaited: its end looks again
+            }
+        }
+    }
+
     /// ScreenCaptureKit's stream stopped by itself after it started (or the test pattern's, TEST ONLY): the rule says
     /// whether it starts again; `active` still names what streamed, so the first try is a restart of it in place.
     private func captureStopped(_ error: Error) async {
         let e = error as NSError
         let wanted = placeholderStreams ? nil : Self.restartWanted(active)
-        await applyCaptureDecision(captureRestart.stopped(CaptureRestart.cause(domain: e.domain, code: e.code),
+        let cause = CaptureRestart.cause(domain: e.domain, code: e.code)
+        if cause == .permission { catalog.noteCaptureRefused("streaming after a stop", error: error) }
+        await applyCaptureDecision(captureRestart.stopped(cause,
                                                           code: CaptureRestart.codeWords(domain: e.domain, code: e.code),
                                                           wanted: wanted, what: captureWords(active), context: captureContext(for: wanted),
-                                                          at: restartClock))
+                                                          at: restartClock, permissionAllowed: true))
     }
 
     /// A capture's stream started (WindowCapture's, or the test pattern's): the plan ends, said after tries.
@@ -5969,17 +7004,18 @@ package final class StreamCoordinator {
 
     /// What the rule decided: its line, the menu's words, nothing selected (after a switch under way), a try due, and
     /// the displays looked at while it waits for a change of them.
-    private func applyCaptureDecision(_ decision: CaptureRestart.Decision) async {
+    private func applyCaptureDecision(_ decision: CaptureRestart.Decision, duringStart: Bool = false, device: NWConnection? = nil) async {
+        let plan = captureRestart.plan
         if let line = decision.line { print(line) }
         showCaptureNote()
-        if decision.deselect, active != .none, await waitForSwitch(), active != .none, !shuttingDown {
+        if !duringStart, decision.deselect, active != .none, await waitForSwitch(),
+           captureRestart.plan == plan, active != .none, !shuttingDown {
             await select(.none, why: .captureStopped)
         }
-        if let delay = decision.tryIn {
-            let plan = captureRestart.plan
+        if let delay = decision.tryIn, captureRestart.plan == plan {
             Task { @MainActor [weak self] in
                 if delay > 0 { try? await Task.sleep(for: .milliseconds(Int(delay * 1000))) }
-                await self?.makeCaptureTry(plan: plan)
+                await self?.makeCaptureTry(plan: plan, device: device)
             }
         }
         watchDisplaysForCapture()
@@ -5995,19 +7031,34 @@ package final class StreamCoordinator {
     /// A try's time came (`plan`, the one it was made for): the windows and the displays looked at afresh, a sleeping
     /// display woken, then what streamed started again through the same `select` a pick goes through (a restart in
     /// place while `active` still names it).
-    private func makeCaptureTry(plan: Int) async {
+    private func makeCaptureTry(plan: Int, device: NWConnection? = nil) async {
+        // Only a confirmed no holds this plan. An unanswered check cannot keep a stopped stream down.
+        while captureRestart.plan == plan, captureRestart.phase == .trying,
+              !shuttingDown, catalog.clientCount > 0,
+              recordingAccess?.permission(activity: "waiting to retry a capture") == .no {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
         let free = await waitForSwitch()
         let (number, early) = captureRestart.due(plan: plan, context: captureContext, at: restartClock)
         guard number != nil, let wanted = captureRestart.wanted else { await applyCaptureDecision(early); return }
         func outcome(_ o: CaptureRestart.Outcome) async {
-            await applyCaptureDecision(captureRestart.tried(o, context: captureContext, at: restartClock))
+            guard captureRestart.plan == plan else { return }
+            if case .failed(let cause, let code) = o, cause == .permission {
+                catalog.noteCaptureRefused("starting a capture again" + (code.map { " (\($0))" } ?? ""))
+            }
+            await applyCaptureDecision(captureRestart.tried(o, context: captureContext, at: restartClock,
+                                                             permissionAllowed: true), device: device)
         }
         guard free else { print("Capture: a switch under way has not ended in 30 s."); await outcome(.failed(.noAnswer, code: nil)); return }
         // One look at the windows and the displays (never waited for past WindowCatalog.lookAnswer, and made even while
         // an earlier one is unanswered); a test host's test pattern needs none.
         if !synthetic {
-            await catalog.refreshWindows(evenUnanswered: true)
-            guard catalog.lookAnswered else { await outcome(.failed(.noAnswer, code: nil)); return }
+            let look = await catalog.refreshWindows(evenUnanswered: true)
+            if let failure = look.permissionRefusal {
+                await outcome(.failed(.permission, code: CaptureRestart.codeWords(domain: failure.domain, code: failure.code)))
+                return
+            }
+            if look.unanswered { await outcome(.failed(.noAnswer, code: nil)); return }
         }
         let source: StreamSource
         switch wanted {
@@ -6016,7 +7067,7 @@ package final class StreamCoordinator {
             source = .window(id)
         case .desktop:
             // A closing with no real screen: the select makes Sill's display at once (LidLock.Closing), so it is tried.
-            if !synthetic, catalog.display == nil, !lidClosing.atOnce(realScreens: displayWatch.real) {
+            if !synthetic, catalog.display == nil, !headlessGateAllows(), !lidClosing.atOnce(realScreens: displayWatch.real) {
                 wakeDisplayForCapture(wanted, noDisplay: true)
                 await outcome(.noDisplay)
                 return
@@ -6026,11 +7077,32 @@ package final class StreamCoordinator {
         wakeDisplayForCapture(wanted, noDisplay: false)
         // The select at once after any switch's end, on this turn of the main actor: never refused.
         guard await waitForSwitch() else { await outcome(.failed(.noAnswer, code: nil)); return }
+        guard captureRestart.plan == plan else { return }
         if let stop = captureRestart.recheck(context: captureContext) { await applyCaptureDecision(stop); return }
         capture.forgetStartFailure()
         testStartFailure = nil
-        await select(source, why: .captureBack)
-        if active == source { await outcome(.started); return }
+        let requester: NWConnection?
+        if let device {
+            // Permission has settled, but the original connection may have left meanwhile.
+            guard let demand = pictureDemand(source, device: device), demand.device != nil else {
+                captureRestart.picked(nil)
+                showCaptureNote()
+                retryPictureWhenReady(.desktop)
+                return
+            }
+            requester = demand.device
+        } else { requester = nil }
+        inCaptureRestartTry = true
+        await select(source, why: .captureBack, device: requester)
+        inCaptureRestartTry = false
+        guard pictureRecovery == nil else {
+            if captureRestart.plan == plan {
+                captureRestart.picked(nil)
+                showCaptureNote()
+            }
+            return
+        }
+        if active == source, hasWorkingPicture { await outcome(.started); return }
         let failure = (synthetic ? testStartFailure : capture.lastStartFailure).map { $0 as NSError }
         await outcome(.failed(failure.map { CaptureRestart.cause(domain: $0.domain, code: $0.code) } ?? .other("Sill", 0),
                               code: failure.flatMap { CaptureRestart.codeWords(domain: $0.domain, code: $0.code) }))
@@ -6108,6 +7180,14 @@ package final class StreamCoordinator {
                 testStartFailure = error
                 throw error
             }
+        case .wait(let seconds)?:
+            print("Test capture: waiting before the test pattern starts.")
+            try await Task.sleep(for: .seconds(seconds))
+            guard pickArrivedWhileSwitching == nil, !deselectWhenSettled else { throw CancellationError() }
+        case .deferStart(let seconds)?:
+            testPictureSlotAfter = restartClock + seconds
+            print("Test capture: earlier starts hold admission.")
+            throw CaptureBook.Deferred()
         case .stopAfter(let seconds, let code)?:
             captureScriptStop = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
@@ -6131,10 +7211,10 @@ package final class StreamCoordinator {
         // Synthetic checks must never inspect the person's focused field (a test host has its own made-up ones,
         // TextFocusTestHook), and the lock's placeholder stands for no app: whatever is frontmost behind it is not
         // what the device sees. Nothing is read while no device wants it.
-        let running = active != .none && !placeholderStreams && lockAllowed.pointer && !textFocusTakers.isEmpty
+        let running = hasLiveCapture && lockAllowed.pointer && !textFocusTakers.isEmpty
             && (!synthetic || textFocus.isTest)
         if !running {
-            textFocus.stopped = active == .none ? .nothingStreams : placeholderStreams ? .lockedPicture : !lockAllowed.pointer ? .locked
+            textFocus.stopped = !hasWorkingPicture ? .nothingStreams : placeholderStreams ? .lockedPicture : !lockAllowed.pointer ? .locked
                 : textFocusTakers.isEmpty ? .nobodyAsks : .testHost
             textFocus.running = false
         }
@@ -6232,6 +7312,12 @@ package final class StreamCoordinator {
     /// before a fit landed can still give at its old value; a resize is `windowsChanged`'s.
     private func catalogPolled() {
         menusPolled()
+        if desktopLife.role == .headless {
+            headlessPump()
+            // The catalog's display-change callback tracks IDs, not point size. A slow size reply
+            // is picked up by its ordinary poll, without a second ScreenCaptureKit polling loop.
+            Task { @MainActor in await self.followDesktopDisplay() }
+        }
         // Another keyboard layout since the last list: the caps of a device's own keyboard follow it (KeyLegends).
         if !lockReading.locked, injector.keyLegends() != sentLegends { broadcastList() }
         // A swipe on the Mac left the app in its full screen, or came back to it, with no window of the list changed: what the
@@ -6370,6 +7456,7 @@ package final class StreamCoordinator {
         displays.remove(.desktop)
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())     // a change of the Desktop's display, for the spacing
         headlessHz = nil
+        clearHeadlessFit()
         testVirtualDisplay = nil
         testDisplayHDR = nil
         status.update { $0.sillDisplay = nil }
@@ -6417,6 +7504,7 @@ package final class StreamCoordinator {
             self.lookAtVirtualDesktop()             // its role, the never-main rule (VirtualDesktopLife)
             self.releaseHeadlessDisplayIfDone()
             self.lookAtLid()
+            self.headlessPump()
             await self.followDesktopDisplay(look: true)
         }
     }
@@ -6762,6 +7850,48 @@ package final class StreamCoordinator {
         }
     }
 
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE): a test host's stop goes at the named time, or after the Desktop starts
+    /// streaming on it, as a display unplugged: the list goes out again and the Desktop follows (followDesktopDisplay).
+    private func watchTestDisplayGone() {
+        guard let gone = testDisplayGone, let after = gone.after, let stops = catalog.testDisplays,
+              let target = stops.first(where: { $0.name == gone.stop })
+                ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }) else { return }
+        let id = target.id
+        let name = Self.displayName(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(after))
+            await self?.testDisplayGo(id: id, name: name)
+        }
+    }
+
+    /// TEST ONLY (SILL_TEST_DISPLAY_GONE's NAME@stream[:S]): the Desktop has just started on `id`; wait its `delay`
+    /// and then remove that stop, as a display unplugged, looking at the Desktop again once a step under way settles.
+    private func testDisplayWentIfWatched(_ id: UInt32) {
+        guard let gone = testDisplayGone, gone.after == nil, let stops = catalog.testDisplays,
+              let target = stops.first(where: { $0.name == gone.stop })
+                ?? stops.enumerated().first(where: { "\($0.offset + 1)" == gone.stop }).map({ $0.element }),
+              target.id == id else { return }
+        testDisplayGone = nil
+        let name = Self.displayName(target)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(gone.delay))
+            await self?.testDisplayGo(id: id, name: name)
+        }
+    }
+
+    private func testDisplayGo(id: UInt32, name: String) async {
+        guard !shuttingDown, var now = catalog.testDisplays, let at = now.firstIndex(where: { $0.id == id }) else { return }
+        now.remove(at: at)
+        print("Test displays: \(name) gone (\(DesktopDisplaysHook.goneVariable)); \(now.count) left.")
+        testDisplayScales[id] = nil
+        catalog.testDisplays = now
+        // A step or a pick under way holds the Desktop's follower back; once it settles the Desktop must leave the
+        // display that went, as a real unplug would.
+        try? await Task.sleep(for: .milliseconds(900))
+        guard !shuttingDown else { return }
+        await followDesktopDisplay()
+    }
+
     /// Every catalog poll (2 s) while a device is connected.
     private func menusPolled() {
         guard menus.hasSubscribers else { return }
@@ -7050,11 +8180,15 @@ package final class StreamCoordinator {
     /// before AppKit exits): every key and button a device holds down on the Mac goes up (a modifier
     /// left down would outlive Sill: the Mac's next click a ⌘-click), every connected device hears why
     /// (kind 22 "quit", at most 0.1 s), then a window Sill sized goes back to its own frame
-    /// (`restoreFits`), the staged window home, display gone. Capture and encoder need no stop; the
-    /// process is about to end. The CLI without --virtual-display lets go of the keys, puts a sized
-    /// window back and dies of the signal with no goodbye (`releaseKeysForExit`): its devices notice
-    /// by liveness.
+    /// (`restoreFits`), the staged window home, display gone. The capture streams that run or were
+    /// given up on are stopped and confirmed for at most 1.5 s (`CaptureLeftoverOwner`), and how many
+    /// were still open is logged; the encoder needs no stop. The CLI without --virtual-display lets go
+    /// of the keys, puts a sized window back and dies of the signal with no goodbye
+    /// (`releaseKeysForExit`): its devices notice by liveness.
     package func shutdownForExit() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit(within: 1.5)
+        cancelPictureRecovery()
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
         files.quit()                 // every transfer stopped, its partial files deleted
@@ -7064,9 +8198,11 @@ package final class StreamCoordinator {
         macKeys.quit()               // a shortcut's command ended, the Mac free to sleep
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
-        shuttingDown = true
         pendingStageCaptureRefresh = nil
-        audio.shutdown()   // "Audio stopped: Sill is quitting."
+        cancelSDRReplacement()
+        capture.handOverForQuit()
+        audio.shutdown()   // "Audio stopped: Sill is quitting." (and its stream goes to the leftover owner to stop)
+        CaptureLeftoverOwner.shared.finishQuit()
         restoreFits(keeping: nil)
         restoreMain()        // the arrangement as it was (macOS also puts back an app-only change when Sill exits)
         endLidAwake()
@@ -7100,7 +8236,7 @@ package final class StreamCoordinator {
         let real = appKitLoop && !synthetic
         return VirtualDesktopWords.note(testHost: synthetic && !testVirtualDesktop, appKitLoop: appKitLoop || testVirtualDesktop,
                                         apiProblem: real ? virtualDesktopAPIProblem : nil,
-                                        screenRecording: testVirtualDesktop || CGPreflightScreenCaptureAccess(),
+                                        screenRecording: testVirtualDesktop || recordingAccess?.permission(activity: "checking the Virtual Desktop") != .no,
                                         failure: virtualDesktopFailure, guardHolds: !ownRules && displayGuard?.holds == true,
                                         offConsole: !ownRules && lockReading == .offConsole)
     }
@@ -7208,7 +8344,7 @@ package final class StreamCoordinator {
             if !virtualDesktopChanging, active == .desktop, virtualDesktopShown, !placeholderStreams, streamRate(for: .desktop) != fps {
                 Task { @MainActor in
                     guard self.active == .desktop, !self.switching, !self.virtualDesktopChanging, self.streamRate(for: .desktop) != self.fps else { return }
-                    await self.select(.desktop)
+                    await self.select(.desktop, elective: true)
                 }
             }
             // A faster screen that just left stops counting: the look that lowers it.
@@ -7518,6 +8654,7 @@ package final class StreamCoordinator {
     /// of it for a window, and its display callback can come before its screens say the new room. The same answer in two looks
     /// running, so that a window on its way across starts nothing.
     private func hdrLook() {
+        if needsSDRPicture { lookAtHDR(); return }
         guard config.hdr.isOn, hdrMacCan, !switching, hdrOwes() else { hdrOwed = false; return }
         guard hdrOwed else { hdrOwed = true; return }
         hdrOwed = false
@@ -7526,7 +8663,7 @@ package final class StreamCoordinator {
 
     /// The stream runs another way than it should, or its window's display is to be made the other way.
     private func hdrOwes() -> Bool {
-        guard active != .none, !placeholderStreams, hdrShown(active) != nil else { return false }
+        guard hasLiveCapture, hdrShown(active) != nil else { return false }
         if case .window(let id) = active, let staged = stagedDisplay(of: id), staged.hdr != stageHDR(for: id) { return true }
         return HDRPolicy.runs(hdrSeen()) != hdrRuns
     }
@@ -7538,6 +8675,11 @@ package final class StreamCoordinator {
         guard !shuttingDown else { return }
         publishHDR()
         guard !switching, !virtualDesktopChanging else { return }
+        if needsSDRPicture {
+            Task { @MainActor in await self.recoverSDRPicture() }
+            return
+        }
+        if sdrReplacement != nil { cancelSDRReplacement() }
         if HDRPolicy.remakes(hdrSeen()), desktopLife.role == .virtualDesktop {
             lookAtVirtualDesktop()
             // Only kept for a device: it waits until one shows it, and what streams now is looked at for itself.
@@ -7551,8 +8693,65 @@ package final class StreamCoordinator {
         // The last device leaving ends the stream anyway: never started again for that.
         guard !connections.isEmpty, hdrOwes() else { return }
         Task { @MainActor in
-            guard !self.connections.isEmpty, !self.switching, !self.virtualDesktopChanging, !self.shuttingDown, self.hdrOwes() else { return }
+            guard !self.connections.isEmpty, !self.switching, !self.virtualDesktopChanging, !self.shuttingDown,
+                  !self.needsSDRPicture, self.hdrOwes(), !self.deferElectiveRestart(self.active, replay: false) else { return }
             await self.select(self.active)      // a restart: nothing comes forward on the Mac
+        }
+    }
+
+    /// The server will not send Main 10 to a peer that cannot show HDR. This is
+    /// first-picture recovery, not a preference change; a pending preflight cannot hold it.
+    private var needsSDRPicture: Bool {
+        guard hdrRuns.isOn else { return false }
+        // WindowCapture also withholds every frame if macOS supplied the wrong curve.
+        if hdrRefused, server.pictureWanted(by: nil) { return true }
+        let now = CFAbsoluteTimeGetCurrent()
+        return watchingScreens.contains { id in
+            guard let hello = hdrDevices[id] else { return false }
+            return HDRPolicy.takes(helloSaid: hello.said, connectedFor: now - hello.at) == .no
+        }
+    }
+
+    private func canCommitSDR(_ replacement: WindowCapture, source: StreamSource) -> Bool {
+        guard sdrReplacement === replacement, !switching, !shuttingDown, !virtualDesktopChanging,
+              active == source, hasLiveCapture,
+              needsSDRPicture, source == .desktop ? lockAllowed.display : lockAllowed.windows else { return false }
+        // Never put an older Desktop filter back after the privacy curtain changed.
+        return synthetic || source != .desktop
+            || (!updatingDesktopFilter && desktopFilterCurtain == darken.curtainWindowNumbers)
+    }
+
+    private func cancelSDRReplacement() {
+        sdrReplacement?.cancelPendingStart()
+        sdrReplacement = nil
+    }
+
+    private func recoverSDRPicture() async {
+        guard sdrReplacement == nil, let plan = picturePlan, MainWork.uptime() >= nextSDRRecoveryAt else { return }
+        // This is the actual capture owner's capacity limit, not the optional
+        // format gate. Do not evict the running picture to make room.
+        if plan.filter != nil {
+            guard let keeping = capture.filterStream, CaptureLeftoverOwner.shared.canStartPicture(keeping: keeping) else { return }
+        }
+        let source = active, replacement = WindowCapture()
+        sdrReplacement = replacement
+        defer { if sdrReplacement === replacement { sdrReplacement = nil } }
+        guard canCommitSDR(replacement, source: source) else { return }
+        do {
+            try await startPipeline(source: source, filter: plan.filter, sourceRect: plan.crop, displayScale: plan.scale,
+                                    width: plan.width, height: plan.height, describe: plan.describe, title: plan.title,
+                                    kind: plan.kind, picture: plan.picture, asItIs: asItIs, hdr: .off, replacement: replacement)
+            nextSDRRecoveryAt = 0
+            Task { @MainActor in await self.applyViewerFormat() }
+        } catch is CancellationError {
+            // A pick, lock, or departure superseded this attempt.
+        } catch {
+            // No teardown or server reset took place. The HDR viewer still has a
+            // working stream. Retry while an SDR viewer still needs the picture.
+            nextSDRRecoveryAt = MainWork.uptime() + 2
+            if !(error is CaptureBook.Deferred) {
+                print("HDR: could not start the compatible SDR picture; keeping the current stream (\(error)).")
+            }
         }
     }
 
@@ -7777,17 +8976,34 @@ package final class StreamCoordinator {
     /// smallest budget among the devices connected that say their screen (part B: the display keeps its size; Sill streams
     /// one picture to every device, so the smallest budget is every device's picture): scaled down evenly to it, its shape
     /// kept (VirtualDesktopBudget.fitted), one line when it is. As it was for any other source, size or device.
-    private func virtualDesktopBudgetHold(width: Int, height: Int, fps: Int) -> (width: Int, height: Int) {
-        guard virtualDesktopChosenSize, let tightest = budgetDevices.min(by: { VirtualDesktopBudget.budget($0) < VirtualDesktopBudget.budget($1) }),
-              let held = VirtualDesktopBudget.fitted(width: width, height: height, fps: fps, budget: VirtualDesktopBudget.budget(tightest)) else {
+    private func sillDesktopBudgetHold(width: Int, height: Int, fps: Int) -> (width: Int, height: Int) {
+        var held: (width: Int, height: Int)?
+        var line: String?
+        // A chosen size (the Virtual Desktop): the smallest budget of the devices connected that say their screen (part B).
+        if virtualDesktopChosenSize, desktopLife.role == .virtualDesktop,
+           let tightest = budgetDevices.min(by: { VirtualDesktopBudget.budget($0) < VirtualDesktopBudget.budget($1) }),
+           let fit = VirtualDesktopBudget.fitted(width: width, height: height, fps: fps, budget: VirtualDesktopBudget.budget(tightest)) {
+            held = fit
+            line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(tightest.name) takes "
+                + "(\(VirtualDesktopBudget.budget(tightest)) pixels a second): streaming it at \(fit.width)×\(fit.height)."
+        }
+        // An iPad on More Space or Most Space: at most its own screen's pixels, so text stays sharp and the stream is
+        // no heavier than the iPad can show (a smaller picture than a budget's keeps).
+        if let src = densityCapSource(),
+           let cap = VirtualDesktopBudget.densityCap(width: width, height: height, fps: fps, screen: src.screen, factor: src.factor),
+           held.map({ $0.width * $0.height > cap.width * cap.height }) ?? true {
+            held = cap
+            let word = src.factor == 1.5 ? DesktopDensity.most.title : DesktopDensity.more.title
+            line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(src.name) shows at \(word) "
+                + "(\(src.screen.pixelWidth)×\(src.screen.pixelHeight) pixels): streaming it at \(cap.width)×\(cap.height)."
+        }
+        guard let held else {
             budgetHold = nil
             budgetHoldLine = nil
             return (width, height)
         }
         budgetHold = (from: (width: width, height: height), fps: fps, to: held)
-        let line = "Virtual Desktop: \(width)×\(height) at \(fps) Hz is more than \(tightest.name) takes "
-            + "(\(VirtualDesktopBudget.budget(tightest)) pixels a second): streaming it at \(held.width)×\(held.height)."
-        if line != budgetHoldLine { print(line) }
+        if let line, line != budgetHoldLine { print(line) }
         budgetHoldLine = line
         return held
     }
@@ -7797,7 +9013,7 @@ package final class StreamCoordinator {
     /// Desktop starts again at it (`select`: the same capture, held anew).
     private func lookAtVirtualDesktopBudget() {
         publishBudgetDevices()
-        guard virtualDesktopChosenSize, active == .desktop, !switching, !placeholderStreams, !shuttingDown,
+        guard virtualDesktopChosenSize || densityCapOn, active == .desktop, !switching, !placeholderStreams, !shuttingDown,
               desktopLife.role == .virtualDesktop || (testVirtualDesktop && displays.isSaid(.desktop)),
               desktopOnSills(desktopStreamDisplay) else { return }
         let from = budgetHold?.from ?? (width: encoderAsked.width, height: encoderAsked.height)
@@ -7887,7 +9103,49 @@ package final class StreamCoordinator {
     /// The Virtual Desktop Match the device gives viewport `v`: an iPhone's pixel for pixel (but a size macOS did not keep
     /// this run), an iPad's and an older device's at least 800 points a side (VirtualDesktopSize.device(space:screen:refused:)).
     private func deviceSize(_ v: Viewport) -> VirtualDesktopSize.Size? {
-        VirtualDesktopSize.device(space: Self.space(v), screen: Self.screen(v), refused: phoneRefused)
+        VirtualDesktopSize.device(space: Self.space(v), screen: Self.screen(v), refused: phoneRefused,
+                                  factor: DesktopDensity.read(v.desktopSpace).factor)
+    }
+
+    /// The viewport of the device the Virtual Desktop is for (or, with no display yet, the one its make would pick):
+    /// its screen and Desktop Size decide the capture cap, as its space decides the size.
+    private func matchedViewport() -> (id: ObjectIdentifier, viewport: Viewport)? {
+        let id = (desktopLife.role == .virtualDesktop ? virtualDesktopNow?.device : nil)
+            ?? VirtualDesktopSize.matched(asker: desktopAsker, newest: newestViewport, sent: Set(viewports.keys))
+        guard let id, let v = viewports[id] else { return nil }
+        return (id, v)
+    }
+
+    /// The device whose screen and Desktop Size the capture cap follows now: the device in use on a Mac with no screen
+    /// (HeadlessFit's owner), else the Virtual Desktop's matched device. Its name, screen and factor.
+    private func densityCapSource() -> (name: String, screen: VirtualDesktopSize.Screen, factor: Double, id: ObjectIdentifier?)? {
+        // On a Mac with no screen the display that is really there was made (or confirmed) by a particular device: its
+        // screen and Desktop Size set the limit, even while another device (a phone) has taken over and its resize has
+        // not landed yet.
+        if desktopLife.role == .headless {
+            let live = headlessReading()?.size
+            if let id = headlessDevice, let wanted = headlessTarget(for: id), wanted.size == live, let screen = wanted.screen {
+                return (deviceName(id: id), screen, wanted.factor, id)
+            }
+            if let fitted = headlessFit?.fitted, let screen = fitted.screen {
+                return (status.snapshot.sillDisplay?.device ?? "a device", screen, fitted.factor, nil)
+            }
+        }
+        // The Virtual Desktop: the device whose size the desktop actually has, else the matched device.
+        if desktopLife.role == .virtualDesktop, let size = virtualDesktopNow?.size {
+            for id in connections.keys {
+                guard let v = viewports[id], deviceSize(v) == size, let screen = Self.screen(v) else { continue }
+                return (deviceName(id: id), screen, DesktopDensity.read(v.desktopSpace).factor, id)
+            }
+        }
+        guard let m = matchedViewport(), let screen = Self.screen(m.viewport) else { return nil }
+        return (deviceName(id: m.id), screen, DesktopDensity.read(m.viewport.desktopSpace).factor, m.id)
+    }
+
+    /// Whether an iPad's Desktop Size cap applies now: its device chose More Space or Most Space and says its screen.
+    private var densityCapOn: Bool {
+        guard let src = densityCapSource() else { return false }
+        return !src.screen.phone && src.factor > 1
     }
 
     /// The size and rate the Virtual Desktop has when it is made now, by the person's choice (`t`'s virtualDesktopSize and
@@ -8248,6 +9506,7 @@ package final class StreamCoordinator {
         }
         virtualDesktopNow = nil
         desktopFollow = nil
+        clearHeadlessFit()
         testVirtualDisplay = nil
         testDisplayHDR = nil
         hdrStaysAsMade = false
@@ -8264,12 +9523,17 @@ package final class StreamCoordinator {
         if now == .headless {
             catalog.sillsAsVirtualDesktop = false
             catalog.keepsSills = true
+            if let s = status.snapshot.sillDisplay {
+                let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
+                resetHeadlessFit(made: size, for: desktopAsker ?? virtualDesktopNow?.device)
+            }
             desktopFollow = nil
             status.update { $0.sillDisplay?.virtualDesktop = false }
             print("Virtual Desktop: no real screen works now; it is this Mac's only display until one does.")
         } else {
             catalog.sillsAsVirtualDesktop = true
             catalog.keepsSills = false
+            clearHeadlessFit()
             if let s = status.snapshot.sillDisplay {
                 let size = VirtualDesktopSize.Size(widthPt: s.widthPt, heightPt: s.heightPt, scale: s.scale)
                 // The headless display was made at its own size alone (2a): its backing is its own pixels, so a size the
@@ -8433,9 +9697,16 @@ package final class StreamCoordinator {
             // One look at a time for an app: `lookForBrought`'s and the catalog's polls may meet while it answers.
             guard lookedFor.insert(bundleID).inserted else { continue }
             defer { lookedFor.remove(bundleID) }
-            if let fill = bringFills[bundleID] {
-                // Bring Windows to the Desktop: to the Desktop shown now.
-                _ = await bringNow(window: nil, app: bundleID, fill: fill, device: ask.device, waited: true)
+            if let bring = bringFills[bundleID] {
+                // Bring Windows to the Desktop: to the Desktop shown now, for the connection that asked.
+                guard canServePicturePick(.desktop, device: bring.connection) else {
+                    desktopLaunches.took(bundleID)
+                    bringFills[bundleID] = nil
+                    showOpened(bundleID)
+                    continue
+                }
+                _ = await bringNow(window: nil, app: bundleID, fill: bring.fill, device: ask.device,
+                                   waited: true, connection: bring.connection)
             } else if virtualDesktopShown {
                 _ = await bringToVirtualDesktop(bundleID, device: ask.device)
             } else if switching {
@@ -8587,7 +9858,9 @@ package final class StreamCoordinator {
     /// is on, each device's own state says the size the Virtual Desktop would have for it (kind 16).
     private func virtualDesktopViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {
         if target.virtualDesktop { publishSettings() }
-        if before?.screen != v.screen || before?.fps != v.fps { lookAtVirtualDesktopBudget() }   // a chosen size: each device's budget
+        if before?.screen != v.screen || before?.fps != v.fps || before?.desktopSpace != v.desktopSpace {
+            lookAtVirtualDesktopBudget()   // a chosen size or an iPad's Desktop Size: each device's budget and pixels
+        }
         // A device come, or one whose screen is another now, may change the display's rate (VirtualDesktopSize.rate: the fastest
         // screen connected), whichever it is for: after the size's follow below.
         defer { if before == nil || before?.fps != v.fps || before?.screen?.hz != v.screen?.hz { followVirtualDesktopRate() } }
@@ -8596,9 +9869,11 @@ package final class StreamCoordinator {
         guard VirtualDesktopSize.choice(config.virtualDesktopSize) == .device, virtualDesktopShown,
               var follow = desktopFollow, virtualDesktopNow?.device == id, desktopLife.role == .virtualDesktop,
               let size = deviceSize(v) else { return }
-        let cause = VirtualDesktopSize.cause(roomBefore: before?.room.map { CGSize(width: $0.width, height: $0.height) },
-                                             room: v.room.map { CGSize(width: $0.width, height: $0.height) },
-                                             panelBefore: before.map(Self.space), panel: Self.space(v))
+        // A new Desktop Size from the iPad itself (More Space, Most Space, Standard): a tap in its Settings, taken at once.
+        let cause: VirtualDesktopSize.Cause = before?.desktopSpace != v.desktopSpace ? .density
+            : VirtualDesktopSize.cause(roomBefore: before?.room.map { CGSize(width: $0.width, height: $0.height) },
+                                       room: v.room.map { CGSize(width: $0.width, height: $0.height) },
+                                       panelBefore: before.map(Self.space), panel: Self.space(v))
         follow.saw(size, cause: cause, at: CFAbsoluteTimeGetCurrent())
         desktopFollow = follow
         followVirtualDesktop()
@@ -8696,6 +9971,296 @@ package final class StreamCoordinator {
         return choice != config.virtualDesktopSize || vd.missed
     }
 
+    // MARK: The screenless Desktop's size
+
+    private var headlessDevice: ObjectIdentifier? {
+        if let current = desktopAsker ?? headlessInitialDevice, connections[current] != nil { return current }
+        guard let fingerprint = headlessOwnerFingerprint else { return nil }
+        // A route is a connection, not a device. Only a known key, not the model name, can
+        // give ownership to another connection without a new Desktop ask.
+        return viewports.keys.first { connections[$0] != nil && routes[$0]?.fingerprint == fingerprint }
+    }
+
+    private var headlessWorkingSize: VirtualDesktopSize.Size? {
+        guard desktopLife.role == .headless, active == .desktop, !placeholderStreams,
+              let id = synthetic ? Self.testVirtualDesktopID : headlessDisplay?.displayID,
+              desktopStreamDisplay == id, let points = desktopStreamPoints else { return nil }
+        return VirtualDesktopSize.Size(widthPt: Int(points.width), heightPt: Int(points.height), scale: 2)
+    }
+
+    /// Only elective format changes wait. A pick, lock transition, or recovery of a capture
+    /// or encoder that stopped still uses the ordinary pipeline paths.
+    private var holdHeadlessRestart: Bool {
+        guard active == .desktop, desktopLife.role == .headless, hasLiveCapture,
+              captureRestart.phase == .idle else { return false }
+        if virtualDesktopResizing { return true }
+        guard let working = headlessWorkingSize else { return false }
+        guard let live = headlessReading() else { return true }
+        return Self.points(live.size) != Self.points(working) || !headlessModeListed(live.size)
+    }
+
+    private func deferHeadlessRestart() -> Bool {
+        guard holdHeadlessRestart else { return false }
+        headlessRestartHeld = true
+        return true
+    }
+
+    private func headlessTarget(for id: ObjectIdentifier?) -> HeadlessFit.Target? {
+        guard let id, connections[id] != nil, let v = viewports[id], let size = deviceSize(v) else { return nil }
+        let key = (routes[id]?.fingerprint).map { "key:" + $0.base64EncodedString() }
+            ?? status.snapshot.devices.first(where: { $0.id == id })?.model
+            ?? String(describing: id)
+        return HeadlessFit.Target(device: key, size: size, screen: Self.screen(v), factor: DesktopDensity.read(v.desktopSpace).factor)
+    }
+
+    private func headlessReading() -> (size: VirtualDesktopSize.Size, hz: Int)? {
+        if let d = headlessDisplay, let r = d.reading {
+            let hz = r.hz > 0 ? r.hz : Int((headlessHz ?? 60).rounded())
+            return (VirtualDesktopSize.Size(widthPt: r.widthPt, heightPt: r.heightPt, scale: r.scale), hz)
+        }
+        if testHeadlessMade {
+            let now = CFAbsoluteTimeGetCurrent()
+            if let s = testVirtualDisplay?.read(at: now) {
+                return (s, testVirtualDisplay?.readHz(at: now) ?? Int((headlessHz ?? 60).rounded()))
+            }
+        }
+        return nil
+    }
+
+    private func resetHeadlessFit(made size: VirtualDesktopSize.Size, for id: ObjectIdentifier?) {
+        headlessFitEpoch += 1
+        headlessInitialDevice = desktopAsker == nil ? id : nil
+        if let id { headlessOwnerFingerprint = routes[id]?.fingerprint }
+        headlessUnlisted = HeadlessFit.Unlisted()
+        headlessCommittedSize = nil
+        let target = headlessTarget(for: id).flatMap { $0.size == size ? $0 : nil }
+        headlessFit = HeadlessFit(at: CFAbsoluteTimeGetCurrent(), actual: size, fitted: target)
+        headlessCause = .device
+        headlessSettleUntil = 0
+        headlessPump()
+    }
+
+    private func clearHeadlessFit() {
+        headlessFitEpoch += 1
+        headlessFit = nil
+        headlessInitialDevice = nil
+        headlessUnlisted = HeadlessFit.Unlisted()
+        headlessCommittedSize = nil
+        headlessRestartHeld = false
+        headlessRetryReset()
+        // The one running operation owns its cleanup even if the display went away.
+    }
+
+    private func headlessViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {
+        guard id == headlessDevice, before.flatMap(deviceSize) != deviceSize(v) else { return }
+        func room(_ v: Viewport) -> CGSize? { v.room.map { CGSize(width: $0.width, height: $0.height) } }
+        if let before {
+            headlessCause = before.desktopSpace != v.desktopSpace ? .density
+                : VirtualDesktopSize.cause(roomBefore: room(before), room: room(v), panelBefore: Self.space(before), panel: Self.space(v))
+        } else {
+            headlessCause = .device
+        }
+        headlessSettleUntil = CFAbsoluteTimeGetCurrent() + headlessCause.settle
+        headlessPump()
+    }
+
+    private func headlessDeviceAsked() {
+        headlessInitialDevice = nil
+        headlessOwnerFingerprint = desktopAsker.flatMap { routes[$0]?.fingerprint }
+        headlessCause = .device
+        headlessSettleUntil = 0
+        headlessPump()
+    }
+
+    private func headlessMakeFailed() {
+        guard !shuttingDown, !hasHeadlessDisplay, catalog.clientCount > 0, headlessGateAllows(screens: false) else { return }
+        headlessScheduleRetry()
+    }
+
+    private func headlessScheduleRetry() {
+        guard headlessRetryTask == nil else { return }
+        let delay = headlessRetry.next(pauses: headlessRetryPauses, slow: headlessRetrySlow)
+        headlessRetryTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            self.headlessRetryTask = nil
+            await self.retryHeadlessMake()
+        }
+    }
+
+    private func headlessRetryReset() {
+        headlessRetryTask?.cancel()
+        headlessRetryTask = nil
+        headlessRetry.reset()
+    }
+
+    private func retryHeadlessMake() async {
+        guard !shuttingDown, displayWatch.real == 0, !hasHeadlessDisplay,
+              catalog.clientCount > 0, headlessGateAllows(screens: false) else { return }
+        guard active == .desktop, !switching, !virtualDesktopChanging, !headlessMaking, !releasingHeadless else {
+            headlessScheduleRetry()
+            return
+        }
+        await ensureHeadlessDisplayIfNeeded(waitForCatalog: false)
+        if !hasHeadlessDisplay, !shuttingDown, displayWatch.real == 0, catalog.clientCount > 0,
+           headlessGateAllows(screens: false) { headlessScheduleRetry() }
+        // When the catalog sees the display, the ordinary follower moves the stream there.
+        if synthetic { await followDesktopDisplay() }
+    }
+
+    private var headlessCanSettle: Bool {
+        !shuttingDown && !virtualDesktopChanging && !headlessMaking && !releasingHeadless
+            && desktopLife.role == .headless && hasHeadlessDisplay && displayWatch.real == 0
+            && !lockReading.locked && !displayWatch.asleep
+    }
+
+    private var headlessFitCanRun: Bool {
+        headlessCanSettle && !connections.isEmpty && !switching && active == .desktop && !placeholderStreams
+            && hasLiveCapture && captureRestart.phase == .idle
+    }
+
+    private func headlessPump() {
+        guard headlessFitTask == nil, headlessCanSettle, let actual = headlessReading()?.size else { return }
+        let wanted = headlessTarget(for: headlessDevice)
+        headlessFit?.saw(actual, listed: headlessModeListed(actual))
+        let mismatch = headlessCommittedSize.map { Self.points($0) != Self.points(actual) } == true
+        guard headlessFitCanRun || mismatch else { return }
+        guard mismatch || (headlessRestartHeld && !holdHeadlessRestart)
+                || wanted.map({ headlessFit?.needs($0) == true }) == true else {
+            _ = headlessUnlisted.deadline(for: nil, at: MainWork.uptime())
+            return
+        }
+        headlessFitTask = Task { @MainActor in
+            defer { self.headlessFitTask = nil }
+            await self.runHeadlessFit()
+            // Recompute, rather than replay, the optional format changes that were held.
+            if self.headlessFitCanRun, !self.holdHeadlessRestart {
+                self.headlessRestartHeld = false
+                await self.applyViewerFormat()
+                await self.applyViewportToActiveWindow(retryStage: false)
+                self.lookAtHDR()
+            }
+        }
+    }
+
+    /// One mode-changing operation at a time. The catalog can lag any mode change, including a
+    /// late WindowServer landing. The rollback is owed to the working capture, not its device.
+    private func runHeadlessFit() async {
+        while headlessCanSettle, let live = headlessReading() {
+            let now = MainWork.uptime(), epoch = headlessFitEpoch
+            let working = headlessCommittedSize.flatMap { Self.points($0) == Self.points(live.size) ? nil : $0 }
+            let listed = headlessModeListed(live.size)
+            headlessFit?.saw(live.size, listed: listed)
+            let unlisted = listed ? nil : working
+            let deadline = headlessUnlisted.deadline(for: unlisted, at: now)
+            if let working = unlisted, let deadline, now >= deadline {
+                print("Headless display: capture never listed \(live.size.widthPt)×\(live.size.heightPt) pt; returning to the working size.")
+                headlessUnlisted.tried(at: now)
+                _ = await applyHeadlessMode(working, from: live.size, hz: live.hz)
+                if epoch == headlessFitEpoch, let actual = headlessReading() {
+                    headlessFit?.restored(actual.size)
+                    reportHeadlessMode(actual)
+                }
+                continue
+            }
+            // Only the owed rollback may run during a capture start or its admission wait.
+            // A listed mode is followed by the ordinary switch tail when that start settles.
+            guard headlessFitCanRun else {
+                guard let deadline else { return }
+                try? await Task.sleep(for: .seconds(min(deadline - now, 0.2)))
+                continue
+            }
+            if let id = headlessDevice, let wanted = headlessTarget(for: id), let fit = headlessFit, fit.needs(wanted) {
+                let ready = max(headlessSettleUntil, fit.changedAt + VirtualDesktopSize.Follow.spacing)
+                let time = CFAbsoluteTimeGetCurrent()
+                if time < ready, live.size != wanted.size {
+                    try? await Task.sleep(for: .seconds(min(ready - time, 0.2)))
+                    continue
+                }
+                let name = deviceName(id: id), why = headlessCause
+                if live.size != wanted.size {
+                    headlessFit?.sent(wanted)
+                    let outcome = await applyHeadlessMode(wanted.size, from: live.size, hz: live.hz)
+                    guard epoch == headlessFitEpoch else { continue }
+                    guard let outcome else { return }
+                    if case .remove(let failure) = outcome {
+                        print("Headless display: \(name)'s desktop not followed in place: \(VirtualDesktopSize.InPlace.failureWords(failure)); kept the display.")
+                    } else if let line = VirtualDesktopSize.followLine("Headless display", device: name, why: why, from: live.size,
+                                                                      to: wanted.size, step: .inPlace, outcome: outcome, hz: live.hz) {
+                        print(line)
+                    }
+                }
+                let actual = headlessReading()
+                if !headlessFitCanRun, actual?.size != wanted.size {
+                    headlessFit?.restored(actual?.size)
+                    return
+                }
+                let listed = actual.map { headlessModeListed($0.size) } == true
+                headlessFit?.finished(wanted, actual: actual?.size, listed: listed, at: CFAbsoluteTimeGetCurrent())
+                if let actual { reportHeadlessMode(actual, for: listed && actual.size == wanted.size ? name : nil) }
+                continue
+            }
+            if let deadline, deadline - now <= HeadlessFit.Unlisted.wait {
+                try? await Task.sleep(for: .seconds(min(deadline - now, 0.2)))
+                continue
+            }
+            // Normally the existing catalog poll does this. Also use its cached view here so
+            // a just-finished resize needn't wait another poll on hosts with a ready listing.
+            if unlisted == nil { await followDesktopDisplay() }
+            return
+        }
+    }
+
+    private func reportHeadlessMode(_ reading: (size: VirtualDesktopSize.Size, hz: Int), for device: String? = nil) {
+        guard reading.size.scale == 2 else { return }
+        headlessHz = Double(reading.hz)
+        status.update {
+            $0.sillDisplay?.widthPt = reading.size.widthPt
+            $0.sillDisplay?.heightPt = reading.size.heightPt
+            $0.sillDisplay?.scale = reading.size.scale
+            $0.sillDisplay?.hz = reading.hz
+            if let device { $0.sillDisplay?.device = device }
+        }
+    }
+
+    private func applyHeadlessMode(_ size: VirtualDesktopSize.Size, from: VirtualDesktopSize.Size, hz: Int) async
+        -> VirtualDesktopSize.InPlace.Action? {
+        virtualDesktopChanging = true
+        virtualDesktopResizing = true
+        defer {
+            virtualDesktopChanging = false
+            virtualDesktopResizing = false
+            if desktopLife.role != .headless { lookAtVirtualDesktop() }
+        }
+        let epoch = headlessFitEpoch
+        var machine = VirtualDesktopSize.InPlace(from: from, to: size, at: CFAbsoluteTimeGetCurrent())
+        let outcome = await driveInPlace(&machine, display: headlessDisplay, hz: (to: hz, from: hz),
+                                         stillCurrent: { self.headlessFitEpoch == epoch })
+        if outcome != nil { print(machine.traceLine(said: synthetic, display: "Headless display")) }
+        return outcome
+    }
+
+    private static func points(_ size: VirtualDesktopSize.Size) -> CGSize {
+        CGSize(width: size.widthPt, height: size.heightPt)
+    }
+
+    private func headlessModeListed(_ size: VirtualDesktopSize.Size) -> Bool {
+        if synthetic { return testHeadlessListed?.size == size }
+        guard let d = headlessDisplay, let listed = catalog.display, listed.displayID == d.displayID else { return false }
+        return CGSize(width: listed.width, height: listed.height) == Self.points(size)
+    }
+
+    /// The same point-size comparison in the ordinary Desktop follower, backed by a file on a test host.
+    private var testHeadlessListed: (size: VirtualDesktopSize.Size, hz: Int)? {
+        guard testHeadlessMade, let actual = headlessReading() else { return nil }
+        guard let path = testHeadlessListingFile else { return actual }
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value == "1" { return actual }
+        // A response carrying yesterday's geometry can arrive after a newer one.
+        let sides = value.split(separator: "x").compactMap { Int($0) }
+        guard sides.count == 2, sides.allSatisfy({ $0 > 0 }) else { return nil }
+        return (VirtualDesktopSize.Size(widthPt: sides[0], heightPt: sides[1], scale: 2), actual.hz)
+    }
     /// The follow in place (VirtualDesktopSize.InPlace, P2b's and P2c's way): applySettings: with the size alone, and a
     /// CoreGraphics switch when it lands at 1x, each step read back with a bounded wait; a step refused or late, back to
     /// the size it had, at 2x (the next make takes the new one, as before); and when even that does not land, the display
@@ -8899,7 +10464,8 @@ package final class StreamCoordinator {
             return
         }
         print("Desktop: the Virtual Desktop is at \(hz) Hz now; restarting at \(rate) fps (was \(fps)" + (rate == fps ? ", unevenly" : "") + ").")
-        await select(.desktop)
+        if uneven { await select(.desktop) }
+        else { await select(.desktop, elective: true) }
     }
 
     /// Whether `size` is the device it is for's own pixels (an iPhone's, VirtualDesktopSize.pixelForPixel), for the follow's line.
@@ -8930,7 +10496,7 @@ package final class StreamCoordinator {
     /// said one (`testVirtualDisplay`). Looks every 20 ms. Nil when the display went meanwhile (macOS removed it, switched
     /// off, Quit), whose own line says so.
     private func driveInPlace(_ machine: inout VirtualDesktopSize.InPlace, display: VirtualDisplay?,
-                              hz: (to: Int, from: Int)) async -> VirtualDesktopSize.InPlace.Action? {
+                              hz: (to: Int, from: Int), stillCurrent: () -> Bool = { true }) async -> VirtualDesktopSize.InPlace.Action? {
         func mode(_ s: VirtualDesktopSize.Size) -> VirtualDisplay.ModeSize { VirtualDisplay.ModeSize(width: s.widthPt, height: s.heightPt) }
         func read() -> VirtualDesktopSize.Size? {
             if let d = display {
@@ -8940,7 +10506,7 @@ package final class StreamCoordinator {
         }
         var action = machine.first
         while true {
-            guard !shuttingDown, displays.exists(.desktop), headlessDisplay === display else { return nil }
+            guard !shuttingDown, displays.exists(.desktop), headlessDisplay === display, stillCurrent() else { return nil }
             switch action {
             case .apply(let s):
                 let rate = s == machine.to ? hz.to : hz.from
@@ -9009,7 +10575,11 @@ package final class StreamCoordinator {
     private func desktopDisplayLost() {
         let wasVirtual = desktopLife.role == .virtualDesktop
         desktopLife.removed(at: CFAbsoluteTimeGetCurrent())
-        if wasVirtual { virtualDesktopGone() } else { headlessHz = nil; status.update { $0.sillDisplay = nil } }
+        if wasVirtual { virtualDesktopGone() } else {
+            headlessHz = nil
+            clearHeadlessFit()
+            status.update { $0.sillDisplay = nil }
+        }
         catalog.keepsSills = false
         print(wasVirtual ? "Virtual Desktop: macOS removed it; its windows are where macOS put them."
                          : "Headless display: macOS removed Sill's display; the Desktop starts again on what is left.")
@@ -9032,6 +10602,9 @@ package final class StreamCoordinator {
     /// happens (no goodbye), as before, but that a lock's wait under way ends with its line (only a
     /// --synthetic host with --lock-after-session has one).
     package func releaseKeysForExit() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit(within: 0.5)
+        cancelPictureRecovery()
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
         files.quit()
@@ -9039,12 +10612,22 @@ package final class StreamCoordinator {
         nativeTouch.quit()
         macKeys.quit()
         injector.releaseAll()
+        cancelSDRReplacement()
+        capture.handOverForQuit()
+        audio.handOverForQuit()
+        CaptureLeftoverOwner.shared.finishQuit()
         restoreFits(keeping: nil)
     }
 
     /// Sill.app's Quit began (applicationShouldTerminate, before an update's install step or a full-screen window
     /// makes it wait): Lock this Mac when the last device leaves locks nothing from here on, as at a signal.
     package func quitBegins() {
+        shuttingDown = true
+        CaptureLeftoverOwner.shared.beginQuit()
+        cancelPictureRecovery()
+        cancelSDRReplacement()
+        capture.handOverForQuit()
+        audio.handOverForQuit()
         privacy.quit()
         darken.quit()
     }
@@ -9076,11 +10659,11 @@ package final class StreamCoordinator {
 
     /// A launch as it always was (kind 7): Launch Services' copy of the app, else the one the Apps list found, such as an app
     /// on another disk Launch Services never registered (#370); its first window then picked for the device.
-    private func launchAsBefore(_ bundleID: String) {
+    private func launchAsBefore(_ bundleID: String, device: NWConnection?) {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
                 ?? catalog.installedAppURL(for: bundleID) else { return }
         gestureChords.forget()              // the app comes forward, which closes a view a gesture opened
-        pendingLaunch = bundleID
+        pendingLaunch = (bundleID, device)
         let config = NSWorkspace.OpenConfiguration()
         // The launch itself takes no focus on the Mac. Its first window is then picked for the
         // device (`windowsChanged`), which in regular mode brings it forward like any pick.
@@ -9096,11 +10679,12 @@ package final class StreamCoordinator {
     /// Picked again meanwhile, nothing is opened, shown or asked for twice (DesktopBring.underWay). Without Accessibility, or
     /// with no Desktop to bring it to, the window streams by itself as a pick would, one line.
     private func bringToDesktop(_ req: BringToDesktop, asker: ObjectIdentifier) async {
+        guard let connection = connections[asker], canServePicturePick(.desktop, device: connection) else { return }
         let device = deviceName(id: asker), fill = req.fill ?? false
         gestureChords.forget()              // a window comes forward, which closes a view a gesture opened
         guard testApps != nil || AXIsProcessTrusted() else {
             print(DesktopBring.byItselfLine(app: bringName(window: req.window, app: req.app), why: .noAccessibility, device: device))
-            await bringAsBefore(req, device: device)
+            await bringAsBefore(req, device: device, connection: connection)
             return
         }
         desktopAsker = asker
@@ -9110,25 +10694,26 @@ package final class StreamCoordinator {
         if let id = listed, catalog.fullScreen[id] != nil {
             print(DesktopBring.byItselfLine(app: bringName(window: id, app: req.app), why: .fullScreen, device: device))
             if let bundleID = req.app { pendingLaunch = nil; desktopLaunches.took(bundleID); bringFills[bundleID] = nil }
-            await handlePick(.window(id), why: .picked(device: device, fromNothing: active == .none))
+            await handlePick(.window(id), why: .picked(device: device, fromNothing: active == .none), device: connection)
             return
         }
-        if active != .desktop { await handlePick(.desktop, why: .picked(device: device, fromNothing: active == .none)) }
+        if active != .desktop || !hasWorkingPicture { await handlePick(.desktop, why: .picked(device: device, fromNothing: !hasWorkingPicture), device: connection) }
         // On the desktop an app in full screen covers: that desktop first, for Accessibility moves nothing on it till then.
         if let id = listed, isAway(id), let w = catalog.window(id: id), await bringSpaceForward(w) { await catalog.refreshWindows() }
         // A thumbnail's window in the Dock: out of it, then brought as any.
         if let id = req.window, inDock(id), !(await bringOutOfDock(id)) { return }
+        guard canServePicturePick(.desktop, device: connection) else { return }
         if let bundleID = req.app {
             pendingLaunch = nil             // nothing is picked, an earlier launch's window neither
             // Asked again: waited for afresh below if it still has no window, unless its opening is under way.
             if opening(bundleID) {
-                bringFills[bundleID] = fill
+                bringFills[bundleID] = (fill, connection)
             } else {
                 desktopLaunches.took(bundleID)
                 bringFills[bundleID] = nil
             }
         }
-        if await bringNow(window: req.window, app: req.app, fill: fill, device: device) { return }
+        if await bringNow(window: req.window, app: req.app, fill: fill, device: device, connection: connection) { return }
         guard let bundleID = req.app else {
             print(DesktopBring.goneLine(window: req.window ?? 0, device: device))
             return
@@ -9174,7 +10759,7 @@ package final class StreamCoordinator {
             print(DesktopBring.openingLine(app: appName(bundleID), to: target, device: device))
         }
         desktopLaunches.ask(bundleID, at: CFAbsoluteTimeGetCurrent(), by: device)
-        bringFills[bundleID] = fill
+        bringFills[bundleID] = (fill, connection)
         let wait = testApps?.wait ?? VirtualDesktopApps.Waits.seconds
         if testApps == nil { lookForBrought(bundleID, wait: wait) }
         Task { @MainActor in
@@ -9205,7 +10790,7 @@ package final class StreamCoordinator {
             // Asked for afresh meanwhile: that ask has its own looks.
             @MainActor func ours() -> Bool { self.desktopLaunches.asked[bundleID].map { $0.at == asked } ?? true }
             while !self.shuttingDown, ours(),
-                  DesktopBring.looksAgain(fill: self.bringFills[bundleID], waited: self.desktopLaunches.asked[bundleID] != nil,
+                  DesktopBring.looksAgain(fill: self.bringFills[bundleID]?.fill, waited: self.desktopLaunches.asked[bundleID] != nil,
                                           elapsed: CFAbsoluteTimeGetCurrent() - start, wait: wait) {
                 try? await Task.sleep(for: .seconds(DesktopBring.lookEvery))
                 guard !self.switching, WindowCatalog.running(bundleID) != nil else { continue }
@@ -9284,9 +10869,10 @@ package final class StreamCoordinator {
     }
 
     /// What a kind 54 is without Accessibility or a Desktop: a thumbnail's window picked, an app launched, as before.
-    private func bringAsBefore(_ req: BringToDesktop, device: String) async {
-        if let id = req.window { await handlePick(.window(id), why: .picked(device: device, fromNothing: active == .none)) }
-        else if let b = req.app { launchAsBefore(b) }
+    private func bringAsBefore(_ req: BringToDesktop, device: String, connection: NWConnection?) async {
+        guard canServePicturePick(.desktop, device: connection) else { return }
+        if let id = req.window { await handlePick(.window(id), why: .picked(device: device, fromNothing: active == .none), device: connection) }
+        else if let b = req.app { launchAsBefore(b, device: connection) }
     }
 
     /// The Desktop a window comes to now (DesktopBring.target): the Virtual Desktop's stop by its display once made (waited
@@ -9310,14 +10896,17 @@ package final class StreamCoordinator {
     /// it streams by itself (a pick), one line each. False, and nothing done, when there is no such window on screen.
     /// The app is asked, and its window moved and brought forward, off this thread (AppReach.bring): an app that is
     /// launching, or hung, holds up no device's input. `waited`: a look at an app waited for.
-    private func bringNow(window: CGWindowID?, app bundleID: String?, fill: Bool, device: String, waited: Bool = false) async -> Bool {
+    private func bringNow(window: CGWindowID?, app bundleID: String?, fill: Bool, device: String,
+                          waited: Bool = false, connection: NWConnection? = nil) async -> Bool {
+        guard canServePicturePick(.desktop, device: connection) else { return true }
         guard let target = await desktopTarget() else {
             // No Desktop to bring it to (the Virtual Desktop not made within 4 s): as before, by itself.
             print(DesktopBring.byItselfLine(app: bringName(window: window, app: bundleID), why: .noDesktop, device: device))
             if let bundleID { desktopLaunches.took(bundleID); bringFills[bundleID] = nil }
-            await bringAsBefore(BringToDesktop(window: window, app: window == nil ? bundleID : nil), device: device)
+            await bringAsBefore(BringToDesktop(window: window, app: window == nil ? bundleID : nil), device: device, connection: connection)
             return true
         }
+        guard canServePicturePick(.desktop, device: connection) else { return true }
         if testApps != nil {   // TEST ONLY: the said windows through the same rules; nothing moved, picked or activated
             guard let said = testApps?.bringToDesktop(window: window, app: bundleID, target: target,
                                                       screens: catalog.testDisplays?.map(\.frame) ?? [], fill: fill,
@@ -9386,16 +10975,16 @@ package final class StreamCoordinator {
                                              device: device))
             case .refused:
                 print(DesktopBring.byItselfLine(app: app, why: .refused, device: device))
-                await handlePick(.window(id), why: .picked(device: device, fromNothing: false))
+                await handlePick(.window(id), why: .picked(device: device, fromNothing: false), device: connection)
             case .gone, nil:
                 break
             }
         case .fullScreen(let id):
             print(DesktopBring.byItselfLine(app: app, why: .fullScreen, device: device))
-            await handlePick(.window(id), why: .picked(device: device, fromNothing: false))
+            await handlePick(.window(id), why: .picked(device: device, fromNothing: false), device: connection)
         case .cannotMove(let id):
             print(DesktopBring.byItselfLine(app: app, why: .cannotMove, device: device))
-            await handlePick(.window(id), why: .picked(device: device, fromNothing: false))
+            await handlePick(.window(id), why: .picked(device: device, fromNothing: false), device: connection)
         case .none:
             break
         }
@@ -9456,12 +11045,14 @@ package final class StreamCoordinator {
             return
         }
         if enc.software {
+            softwareAwayAuto?.softwareEncoderStalled()
             let now = CFAbsoluteTimeGetCurrent()
             if now - lastSoftwareHangAt > 60 { softwareRestarts = 0 }   // three hangs within a minute stop the stream
             lastSoftwareHangAt = now
             softwareRestarts += 1
             guard softwareRestarts <= 3 else {
                 print("Software encoder hung too; stopping the stream.")
+                captureRestartPicked(.none)
                 await select(.none, why: .encoderStopped)
                 return
             }
@@ -9487,6 +11078,7 @@ package final class StreamCoordinator {
                 recheckInterval = Self.recheckFirstInterval
             }
         }
+        softwareAwayAuto = nil
         useSoftwareEncoder = true
         status.update { $0.softwareEncoder = true }
         Stats.shared.bump("enc.fallback")
@@ -9629,20 +11221,22 @@ package final class StreamCoordinator {
     /// display's own scale (CaptureScale), as the stream would be.
     private var hardwareProbeSizeAsked: (width: Int, height: Int) {
         if let size = Self.testProbeSize { return size }
+        let cap = config.effective(away: awayRunning).captureScale
+        // Probe the size hardware would resume, not the software encoder's smaller picture.
+        let hardwareKnob = awayRunning ? min(cap, hardwareAwayAuto.map { CGFloat($0.choice.scale) }
+            ?? CGFloat(AutoAwayQuality.openingScale(ceiling: Double(cap), softwareEncoder: false))) : cap
         if active != .none, let enc = encoder {
-            // The software encoder runs at points: the hardware's stream would run at the knob, both
-            // held to the display's own scale (on a 1x display the two are one size).
-            let hardware = CaptureScale.effective(knob: scale, displayScale: streamDisplayScale)
-            let software = CaptureScale.effective(knob: min(scale, 1.0), displayScale: streamDisplayScale)
+            let hardware = CaptureScale.effective(knob: hardwareKnob, displayScale: streamDisplayScale)
+            let software = CaptureScale.effective(knob: captureScale, displayScale: streamDisplayScale)
             let factor = enc.software ? hardware / software : 1
             return (evenPixels(CGFloat(enc.width) * factor), evenPixels(CGFloat(enc.height) * factor))
         }
-        if synthetic { return (evenPixels(1512 * scale), evenPixels(949 * scale)) }
+        if synthetic { return (evenPixels(1512 * hardwareKnob), evenPixels(949 * hardwareKnob)) }
         if let d = catalog.display {
-            let s = CaptureScale.effective(knob: scale, displayScale: Self.displayScale(of: SCContentFilter(display: d, excludingWindows: [])))
+            let s = CaptureScale.effective(knob: hardwareKnob, displayScale: Self.displayScale(of: SCContentFilter(display: d, excludingWindows: [])))
             return (evenPixels(CGFloat(d.width) * s), evenPixels(CGFloat(d.height) * s))
         }
-        return (evenPixels(1920 * scale), evenPixels(1080 * scale))
+        return (evenPixels(1920 * hardwareKnob), evenPixels(1080 * hardwareKnob))
     }
 
     /// A re-check found the hardware keeping up: the next pipeline uses it, and a running stream
@@ -9706,11 +11300,13 @@ package final class StreamCoordinator {
         // Locked, with no window streaming: the devices' list has no windows whatever changed, and no
         // launched app's window is picked (LockPolicy).
         if !lockAllowed.windows, !Self.isWindow(active) { return }
-        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending && !catalog.away.contains($0.id) })
-            ?? reach(window: nil, app: pending).flatMap({ id in infos.first { $0.id == id } }) {      // on no screen: in full screen, say
+        if let pending = pendingLaunch, let w = infos.first(where: { $0.bundleID == pending.bundleID && !catalog.away.contains($0.id) })
+            ?? reach(window: nil, app: pending.bundleID).flatMap({ id in infos.first { $0.id == id } }) {   // on no screen: in full screen, say
             pendingLaunch = nil
-            await select(.window(w.id), bringForward: true, why: .launched)   // launched from the device to use it: a pick
-            return
+            if server.pictureWanted(by: pending.device), canServePicturePick(.window(w.id), device: pending.device) {
+                await handlePick(.window(w.id), why: .launched, device: pending.device)
+                return
+            }
         }
         // Open Apps on the Virtual Desktop: an app waited for has a window on screen now (a pick, where it cannot go there).
         if !desktopLaunches.isEmpty, await desktopLaunchesLooked(Set(infos.map(\.bundleID))) { return }
@@ -10193,6 +11789,8 @@ package final class StreamCoordinator {
         list.desktopStart = DesktopDisplays.startGeneration
         // And takes the Virtual Desktop by its name (showVirtualDesktop).
         list.desktopByName = DesktopDisplays.byNameGeneration
+        // And reads an iPad's Desktop Size (More Space, Most Space) from its viewport, in every list too.
+        list.desktopSpace = DesktopDensity.generation
         // This host answers kind 56 (DictatedBreaks.swift, LineBreakField), so a device's dictation may correct
         // words across a dictated line break in a chat box.
         // Also a checked correction from its own keyboard, and a word picked there (CaretCheck).
@@ -10249,6 +11847,7 @@ package final class StreamCoordinator {
         // typed though its field may not show there (LidLock.typesBlind, LockedMac.blindLine).
         lockOnSillsSent = lockOnSillsNow
         if lockOnSillsSent { shown.lockOnSills = true }
+        shown.sourceRequest = SourceRequest.generation
         return StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                              payload: Wire.encode(shown))
     }
@@ -10554,6 +12153,18 @@ package final class StreamCoordinator {
             nativeTouch.asks(on, id)
         }
         guard let fingers = frame.touches else { return }
+        if active == .desktop, nativeTouch.testHook == nil, currentSourceRect(from: id) == nil {
+            titleBarLetsGo(id)
+            touching[id] = nil
+            if fingers.contains(where: { $0.end == nil }) {
+                staleFingers.insert(id)
+                nativeTouch.bar(id)
+            } else {
+                staleFingers.remove(id)
+                nativeTouch.took(fingers, from: id, in: .null)
+            }
+            return
+        }
         let now = CFAbsoluteTimeGetCurrent()
         let first = fingers.first { $0.end == nil }
         defer { if first == nil { staleFingers.remove(id) } }
@@ -10925,7 +12536,7 @@ package final class StreamCoordinator {
             guard filesPickIs(id, transfer) else { return true }
             guard window != nil else { return leaveFilesPick(id, transfer, .notListed) }
         }
-        await settleSwitch()
+        guard await waitForSwitch() else { return leaveFilesPick(id, transfer, .noDesktop) }
         guard filesPickIs(id, transfer), let connection = connections[id] else { return true }
         var show = PickShow(device: id, transfer: transfer, window: window, on: display)
         if active == .desktop {
@@ -10940,9 +12551,12 @@ package final class StreamCoordinator {
             desktopAsker = id
         }
         let back = show.back.map(sourceName)
+        let revision = selectionRevision
         await select(.desktop, why: .openPanel(device: deviceName(connection)))
         guard filesPickIs(id, transfer) else { return true }     // over meanwhile: `filesPickOver` puts back what streamed
-        guard active == .desktop, !placeholderStreams else {
+        guard selectionRevision == revision &+ 1, !switching, active == .desktop, !placeholderStreams, lockAllowed.actsOnWindows,
+              let streamed = desktopStreamDisplay, let shown = pickShow,
+              shown.device == id, shown.transfer == transfer, shown.on == streamed else {
             endPickShow(id, transfer, failed: true)
             return leaveFilesPick(id, transfer, .noDesktop)
         }
@@ -10954,11 +12568,6 @@ package final class StreamCoordinator {
 
     private func filesPickIs(_ id: ObjectIdentifier, _ transfer: UInt32) -> Bool {
         filesPickNow.map { $0.device == id && $0.transfer == transfer } ?? false
-    }
-
-    /// A switch under way is waited for (5 s at most).
-    private func settleSwitch() async {
-        for _ in 0..<100 where switching { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// The panel is in no picture: on this Mac's own screen the device is told to choose there; on a dark one, that nobody can.
@@ -11007,8 +12616,7 @@ package final class StreamCoordinator {
         pickShow = nil
         guard show.back != nil || show.stop != nil else { return }
         Task { @MainActor in
-            await self.settleSwitch()
-            guard !self.shuttingDown, self.pickShow == nil else { return }
+            guard await self.waitForSwitch(), !self.shuttingDown, self.pickShow == nil else { return }
             if let back = show.back, self.active == .desktop || (failed && self.active == .none), self.catalog.clientCount > 0 {
                 await self.select(back, why: .openPanelClosed)
             }
@@ -11288,12 +12896,4 @@ package final class StreamCoordinator {
         }
         recordingLines[id] = lines
     }
-}
-
-extension ClientRoute {
-    /// Away from home: the remote door from a VPN, the internet or a relay on this Mac
-    /// (AwayPolicy.isAway). Its Quality and Resolution picks set the away quality, which runs while
-    /// every connected device is away. Here, not beside ClientRoute in StreamServer.swift, which the
-    /// pacing harness compiles without the coordinator's files.
-    var isAway: Bool { AwayPolicy.isAway(remoteDoor: isRemote, origin: origin) }
 }

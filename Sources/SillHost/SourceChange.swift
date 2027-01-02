@@ -38,6 +38,8 @@ enum SourceChange {
         case captureBack
         /// The encoder hung, the software one too.
         case encoderStopped
+        /// The previous picture is tried after a cooldown or the return to hardware.
+        case encoderRetry
         /// The last device left.
         case lastDeviceLeft
         /// The Mac locked, or a pick came while it was: the Desktop's placeholder in a window's place.
@@ -81,6 +83,7 @@ enum SourceChange {
         case .captureStopped: "the capture stopped and could not be restarted"
         case .captureBack: "the capture came back"
         case .encoderStopped: "the encoder stopped answering"
+        case .encoderRetry: "retrying the picture after the encoder stopped"
         case .lastDeviceLeft: "the last device left"
         case .locked: "the Mac is locked"
         case .unlocked: "the Mac unlocked"

@@ -331,6 +331,13 @@ struct DisplayWake {
         "Woke the display for \(device), which \(why(activity))."
     }
 
+    /// One line each time a device asks for a picture while the display reads asleep: the automatic way back reads the
+    /// log for it ("while the display reads asleep"), so a second connection in the same minute is still known to have
+    /// asked while the display was asleep.
+    static func pictureAskedLine(device: String, source: String) -> String {
+        "Picture asked: \(device) asked for \(source) while the display reads asleep."
+    }
+
     /// Any other declaration that went through, at most once a minute: the display was on already, or
     /// woken for a declaration made before this one (whose line it is), or it read asleep `secondLook`
     /// later (a closed lid, a display slow to wake).

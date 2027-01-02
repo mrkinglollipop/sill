@@ -241,6 +241,19 @@ struct StreamScreen: View {
     /// The Settings panel (the Mac's streaming settings) is open. Up here, next to the drawer, so a
     /// rotation keeps it open and it re-anchors in the other layout.
     @State private var settingsOpen = false
+    /// Full screen's Edge tab (EdgeTab.swift; docs/steps/2026-12-31-fullscreen-edge-tab.md): its menu and its
+    /// Screens panel open, up here with the drawer and Settings so a rotation keeps them; and the places on the
+    /// window they own, which the swipe in from the left edge lets go at once.
+    @State private var edgeMenuOpen = false
+    @State private var edgePanelOpen = false
+    @State private var edgeClaims = EdgeTabClaims()
+    #if DEBUG
+    /// UI tests (`-SillEdgeProbe 1`): how many touches landed on the picture (the stream's input view). The probe
+    /// element's value is the screen's state; a test proves a tap on the tab or its menu never reaches the Mac.
+    @State private var edgeProbeTouches = 0
+    /// Ticks with each second's link figures so the probe's fps is fresh without redrawing anything else.
+    @State private var edgeProbeTick = 0
+    #endif
     /// The Unlock button's memory at a locked Mac (docs/unlock-biometric-plan.md); held here so hiding the
     /// button under the panel or the drawer forgets nothing.
     @StateObject private var unlockModel = UnlockModel()
@@ -397,7 +410,10 @@ struct StreamScreen: View {
     /// Shake to Show Controls (Settings › This iPad): on unless turned off (FullScreenPolicy.shakeShows).
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// Start in Full Screen (#416): its switch, and this session's start (FullScreenPolicy.Start).
-    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = false
+    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn
+    /// This iPad's Desktop Size (DesktopDensity): More Space unless the person chose; sent with every viewport and
+    /// re-sent at once when it changes, so the Mac follows it live. An iPhone keeps its pixel-for-pixel desktop.
+    @AppStorage(DesktopDensity.defaultsKey) private var desktopSpaceRaw = DesktopDensity.defaultWord
     @State private var start = FullScreenPolicy.Start()
     /// Pinch (Settings › This iPad, PinchRouting, PR #261): Zoom Picture unless Zoom on ‹Mac› is chosen. Watched to
     /// undo the picture's zoom as fingers' pinch changes hands (`fingersPinch`), and for the tour's pinch row.
@@ -427,6 +443,9 @@ struct StreamScreen: View {
         _scaleOpen = State(initialValue: scaleOpen)
         _textScale = State(initialValue: textScale)
         _settingsOpen = State(initialValue: settingsOpen)
+        // The Edge tab's menu or Screens panel open from the start, for harness photos.
+        _edgeMenuOpen = State(initialValue: UserDefaults.standard.bool(forKey: "SillEdgeMenu"))
+        _edgePanelOpen = State(initialValue: UserDefaults.standard.bool(forKey: "SillEdgePanel"))
         #if DEBUG
         // Open from the start, in a harness photo: with the offer where `-SillSettingsTour offer` asks for it, as `openSettings` does.
         _settingsOffer = State(initialValue: settingsOpen && SettingsTourStore.offers(client, firstScreen: true))
@@ -468,7 +487,7 @@ struct StreamScreen: View {
     }
     #endif
 
-    var body: some View {
+    private var streamContent: some View {
         // Which layout, and at which size — see `DuoLayout` for the thresholds and the Duo posture
         // behind each one.
         GeometryReader { geo in
@@ -681,6 +700,15 @@ struct StreamScreen: View {
                                  keepOff: statsKeepOff + [keyboardToggleFrame, posture.info(in: geo.size).band].compactMap { $0 })
                         .transition(.opacity.lettingGo)
                 }
+                // Full screen's Edge tab (EdgeTab.swift; docs/steps/2026-12-31-fullscreen-edge-tab.md): the one
+                // thing of Sill's on the hidden picture, with its menu (Keyboard, Apps, Screens, Settings) and its
+                // Screens panel. A sibling after the layouts, like the chips and Settings, so it takes its own
+                // touches over the stream's UIKit input view; under Settings, the tour and the pairing overlay,
+                // which stand after it. Gone while the controls show, the swipe in's preview comes in, or anything
+                // else covers the picture.
+                if hidden {
+                    edgeTabOverPicture(geo: geo, room: room, insets: insets, posture: posture)
+                }
                 // Settings (docs/settings-pane-plan.md): a whole-screen pane over everything above, a sibling after
                 // the layouts so it takes every touch over the stream's UIKit input view, as the pairing overlay
                 // does. The layouts stay as they are under it (no viewport changes, the picture keeps decoding).
@@ -726,6 +754,9 @@ struct StreamScreen: View {
                                    close: { withAnimation(.easeOut(duration: 0.2)) { pairingOverlay = false } })
                         .transition(.opacity.lettingGo)
                 }
+                #if DEBUG
+                edgeProbe
+                #endif
             }
             .coordinateSpace(.named(TourSpace.name))
             .environment(\.underSetup, setupAgain)
@@ -847,6 +878,10 @@ struct StreamScreen: View {
         #if DEBUG
         .modifier(SlowMotion())
         #endif
+    }
+
+    var body: some View {
+        streamContent
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -909,6 +944,8 @@ struct StreamScreen: View {
         .onChange(of: coverSpace) { _, _ in sendViewport(after: 0.25) }
         // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
         .onChange(of: textScale) { _, _ in sendViewport(after: 0.25) }
+        // This iPad's Desktop Size (Settings): tell the Mac now, so it resizes the Virtual Desktop live.
+        .onChange(of: desktopSpaceRaw) { _, _ in sendViewport() }
         // Hold to Lock Modifiers turned off (Settings): every lock on the key row is let go, as a tap on its
         // cap lets it go; a modifier only latched stays for its one use (ModifierLock.switchedOff, #268).
         .onChange(of: holdToLock) { _, on in
@@ -964,6 +1001,10 @@ struct StreamScreen: View {
             drawerSearchPending = open && AppDrawer.searchesOnOpen(personsKeyboardUp: keyboardShown, overlay: overlay, client: client)
         }
         .onChange(of: settingsOpen) { _, _ in client.noteAction() }
+        // Full screen's Edge tab puts its menu and panel away when the controls show (the swipe in, a shake, the
+        // pointer, VoiceOver), and when the drawer or Settings opens over the picture.
+        .modifier(EdgeTabReset(menuOpen: $edgeMenuOpen, panelOpen: $edgePanelOpen, chrome: chrome,
+                               drawerOpen: drawerOpen, settingsOpen: settingsOpen))
         .background(FilesOverStream(client: client))
         .modifier(SettingsCovers(client: client, open: settingsOpen, quickOpened: quickOpenShown))
         .modifier(UnlockFollows(client: client, model: unlockModel, settingsOpen: settingsOpen))
@@ -1109,11 +1150,13 @@ struct StreamScreen: View {
                   + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps"
                   + (room.map { ", room \(Self.points(CGFloat($0.width)))×\(Self.points(CGFloat($0.height))) pt" } ?? ""))
             #endif
+            let density = UIDevice.current.userInterfaceIdiom == .pad ? DesktopDensity.read(desktopSpaceRaw).wire : nil
             client.sendViewport(Viewport(width: Double(panel.width),
                                          height: Double(panel.height),
                                          scale: textScale,
                                          fps: fps,
-                                         room: room))
+                                         room: room,
+                                         desktopSpace: density))
         }
     }
 
@@ -1276,6 +1319,7 @@ struct StreamScreen: View {
             }
         }
         fullScreen.swipes.forEach(swipeIn)
+        runEdgeScript()
         // `--then=S:do=…` of Scripts/harness-photos.sh, in step with the folds it makes (HarnessDo).
         if !live {
             HarnessDo.listen { what in
@@ -1769,7 +1813,116 @@ struct StreamScreen: View {
                 let now = FullScreenPolicy.Insets(top: e.top, left: e.left, bottom: e.bottom, right: e.right)
                 windowInsets = now
                 if chrome == .shown { shownInsets = now }
-            })
+            },
+            claims: { edgeClaims.contains($0) })
+    }
+
+    // MARK: Full screen's Edge tab
+
+    /// The Mac's displays and any Virtual Desktop, for full screen's Screens panel: with one display alone, the
+    /// panel says so and offers the Desktop itself (ticked while it streams, "Show" while a window streams).
+    private var edgeScreens: EdgeTab.Screens {
+        EdgeTab.screens(displays: client.hostDesktopDisplays, current: client.hostDesktopDisplay,
+                        names: client.hostDesktopDisplayNames, virtual: client.hostDesktopVirtual,
+                        desktopStreams: client.active == .desktop)
+    }
+
+    /// What full screen's Edge tab goes by: the screen, its safe area, the picture drawn, and the camera boxes,
+    /// the Dynamic Island, the Duo's fold and the safe-area bands it keeps clear of.
+    private func edgeTabField(geo: GeometryProxy, room: CGRect, insets: FullScreenPolicy.Insets, posture: DuoPosture) -> EdgeTab.Field {
+        let origin = geo.frame(in: .global).origin
+        var camera = DuoPosture.occlusions(geo, duoEnvironment) ?? []
+        if posture.hinge != .closed, let inner = duoEnvironment.innerCamera {
+            camera.append(inner.offsetBy(dx: -origin.x, dy: -origin.y))
+        }
+        let island = DuoPosture.island(geo, duoEnvironment)?.frame
+        let fold = posture.hinge != .unknown && posture.hinge != .closed ? EdgeTab.foldBand(screen: geo.size) : nil
+        let edgeInsets = EdgeTab.Insets(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right)
+        let keepOuts = EdgeTab.keepOuts(screen: geo.size, insets: edgeInsets, camera: camera, island: island, fold: fold)
+        let picture = PictureFit.rect(in: room, videoSize: client.videoSize, screenScale: screenScale)
+        return EdgeTab.Field(screen: geo.size, insets: edgeInsets, picture: picture, keepOuts: keepOuts, keyboard: nil)
+    }
+
+    /// A row of full screen's Edge menu (or the scripted harness): each opens its thing over the hidden picture
+    /// without bringing the controls back.
+    private func edgeCommand(_ command: EdgeTabCommand) {
+        edgeMenuOpen = false
+        edgePanelOpen = false
+        switch command {
+        case .keyboard:
+            overlay.toggleKeyboard()
+        case .apps:
+            withAnimation(.easeOut(duration: 0.18)) { drawerOpen = true }
+        case .screens:
+            withAnimation(reduceMotion ? nil : .easeOut(duration: EdgeTab.menuSeconds)) { edgePanelOpen = true }
+        case .settings:
+            openSettings()
+        }
+    }
+
+    /// A row tapped in the Screens panel: a display's stop switches to it (EdgeTab.displaySteps; StreamClient.switchDisplay);
+    /// the single Desktop row (0) brings the Desktop back from a window.
+    private func edgeScreen(_ id: Int) {
+        guard id >= 1 else {
+            if client.active != .desktop { client.select(.desktop) }
+            return
+        }
+        client.switchDisplay(to: id)
+    }
+
+    #if DEBUG
+    /// `-SillEdgeProbe 1`: an invisible element for the UI tests whose accessibility value is this screen's state:
+    /// the Edge menu and panel, the keyboard, drawer, Settings, chrome, how many touches reached the picture, what
+    /// streams, the connection and frames, and the Mac's stops. It takes no touch and draws 1 pt of near-black.
+    @ViewBuilder
+    private var edgeProbe: some View {
+        if UserDefaults.standard.bool(forKey: "SillEdgeProbe") {
+            Text(edgeProbeLine)
+                .font(.system(size: 1))
+                .foregroundStyle(Color(hex: 0x010101).opacity(0.01))
+                .frame(width: 1, height: 1, alignment: .topLeading)
+                .clipped()
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("SillEdgeProbe")
+                .accessibilityLabel(edgeProbeLine)
+                .accessibilityValue(edgeProbeLine)
+                .onReceive(NotificationCenter.default.publisher(for: .sillPictureTouched)) { _ in edgeProbeTouches += 1 }
+                .onReceive(client.linkSecond.objectWillChange) { _ in edgeProbeTick &+= 1 }
+        }
+    }
+
+    private var edgeProbeLine: String {
+        let active: String
+        switch client.active {
+        case .none: active = "none"
+        case .desktop: active = "desktop"
+        case .window: active = "window"
+        }
+        let screens = edgeScreens
+        _ = edgeProbeTick
+        return "menu=\(edgeMenuOpen ? 1 : 0);panel=\(edgePanelOpen ? 1 : 0);keyboard=\(keyboardShown ? 1 : 0)"
+            + ";drawer=\(drawerOpen ? 1 : 0);settings=\(settingsOpen ? 1 : 0);chrome=\(chrome == .hidden ? "hidden" : "shown")"
+            + ";picture=\(edgeProbeTouches);active=\(active);connected=\(client.connected ? 1 : 0)"
+            + ";fps=\(client.linkStats?.fps ?? 0);stop=\(client.hostDesktopDisplay ?? 0);stops=\(client.hostDesktopDisplays ?? 0)"
+            + ";single=\(screens.single ? 1 : 0);rows=\(screens.rows.count)"
+    }
+    #endif
+
+    /// Full screen's Edge tab on the hidden picture: gone while the controls show (the caller shows it only while
+    /// hidden), the swipe in's preview comes in, or the drawer, Settings, the tour, setup or the pairing overlay
+    /// covers the picture. Its own view (a helper, so the stream screen's body stays quick to type-check).
+    @ViewBuilder
+    private func edgeTabOverPicture(geo: GeometryProxy, room: CGRect, insets: FullScreenPolicy.Insets, posture: DuoPosture) -> some View {
+        if reveal == nil, !settingsOpen, !drawerOpen, !overlayShown, tour == nil, !setupAgain, !client.filesUp {
+            let layout = EdgeTab.layoutKey(pose: posture.pose(geo.size).rawValue, size: geo.size, isPad: !DuoLayout.phoneArrangement)
+            let field = edgeTabField(geo: geo, room: room, insets: insets, posture: posture)
+            EdgeTabLayer(field: field, layoutKey: layout, portrait: geo.size.height > geo.size.width,
+                         menuOpen: $edgeMenuOpen, panelOpen: $edgePanelOpen, screens: edgeScreens,
+                         onCommand: edgeCommand, onScreen: edgeScreen,
+                         onShowControls: { showChrome(by: "the Edge tab") }, claims: edgeClaims)
+                .id(layout)
+                .transition(.opacity.lettingGo)
+        }
     }
 
     /// Whether the window covers the screen, as FullScreenEdges reads it at each layout. With the controls hidden a smaller
@@ -2750,6 +2903,51 @@ struct StreamScreen: View {
         }
         #endif
     }
+
+    #if DEBUG
+    /// `-SillEdgeScript '<s> <step>; …'`: full screen's Edge tab driven for the simulator's gates, at those seconds
+    /// after the stream screen shows, through the same closures its menu rows, its Screens list and the controls
+    /// use: `open`, `close`, `keyboard`, `apps`, `closeApps`, `screens`, `closePanel`, `pick:N`, `settings`,
+    /// `closeSettings`, `fullscreen`. A stand-in for taps, since no gate drives the UI.
+    private func runEdgeScript() {
+        let spec = (UserDefaults.standard.string(forKey: "SillEdgeScript") ?? "")
+            .split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        for item in spec where !item.isEmpty {
+            let parts = item.split(separator: " ", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let at = Double(parts[0]), at >= 0 else { continue }
+            let step = parts[1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                print("harness: edge script \(step) at " + Self.points(CGFloat(at)) + " s")
+                let motion: Animation? = reduceMotion ? nil : .easeOut(duration: EdgeTab.menuSeconds)
+                let lower = step.lowercased()
+                if lower == "fullscreen" {
+                    if chrome == .shown { hideChrome(by: "the harness") } else { showChrome(by: "the harness") }
+                } else if lower == "open" {
+                    withAnimation(motion) { edgeMenuOpen = true; edgePanelOpen = false }
+                } else if lower == "close" {
+                    withAnimation(motion) { edgeMenuOpen = false; edgePanelOpen = false }
+                } else if lower == "keyboard" {
+                    edgeCommand(.keyboard)
+                } else if lower == "apps" {
+                    edgeCommand(.apps)
+                } else if lower == "closeapps" {
+                    withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
+                } else if lower == "screens" {
+                    withAnimation(motion) { edgeMenuOpen = false; edgePanelOpen = true }
+                } else if lower == "closepanel" {
+                    withAnimation(motion) { edgePanelOpen = false }
+                } else if lower.hasPrefix("pick:"), let id = Int(lower.dropFirst(5)) {
+                    withAnimation(motion) { edgePanelOpen = false }
+                    edgeScreen(id)
+                } else if lower == "settings" {
+                    edgeCommand(.settings)
+                } else if lower == "closesettings" {
+                    closeSettings(.done)
+                }
+            }
+        }
+    }
+    #endif
 
     /// Settings comes up from the bottom edge and goes back down, as a whole-screen page does
     /// (SettingsPane.openSeconds, closeSeconds); a plain fade under Reduce Motion. Its rows and its ground move as one

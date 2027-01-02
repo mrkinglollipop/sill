@@ -140,8 +140,7 @@ extension StreamClient {
         resumeHeldReconnect()
         if var r = reconnect {
             r.lostAt = WindowSessionPolicy.lostAt(r.lostAt, hiddenSince: hiddenSince, now: ProcessInfo.processInfo.systemUptime)
-            r.rowDials = 0
-            r.lastRowDialAt = nil
+            r.restartHomeAttempts()
             reconnect = r
         }
         updateDiscovery()

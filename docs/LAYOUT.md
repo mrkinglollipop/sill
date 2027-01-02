@@ -390,6 +390,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   look or the catalog looks again first: its display no longer active, none, no
   look, or older than two polls; the Desktop's lines and its one more try's;
   pure, `Tests/checks/catalog-look`; the black screen of 2026-10-28),
+  `ScreenRecordingAccess` (the one Screen Recording preflight answer shared by the host and Sill.app: one probe in
+  flight shared by callers, five seconds between probes, a false after a true kept pending for a second, an explicit
+  refresh; pure, `Tests/checks/screen-recording-access`; 2026-12-31's repeated permission prompts),
   `CatalogWindows` (which of ScreenCaptureKit's on-screen windows it lists: an
   app's own, by owner, layer, size and process, and no helper's:
   LayerProbeParent, macOS's own interface (Stage Manager's WindowManager, the
@@ -473,8 +476,12 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   is connected, so macOS's question about a removable volume never comes at
   launch, and only when they changed; pure, `Tests/checks/installed-apps`),
   `WindowCapture` (ScreenCaptureKit; its line names the scale it captures at;
-  a start and a stop waited for at most 5 and 3 s, a stop during a start failing
-  that start, no frame of a stream given up on used), `CaptureStart` (whose stream it is and whether its start
+  a start waited for at most 5 s, a stop during a start failing that start, no frame of a stream given up on used;
+  a start that does not answer and every stop are kept by `CaptureLeftoverOwner`), `CaptureLeftoverOwner` and
+  `CaptureLeftovers` (every stream Sill gives up on: held until macOS confirms the stop or says it wasn't running,
+  −3808; stops retried after 0.5, 1, 2, 4, 8, 15 and every 30 s; a still-wanted picture start used if it answers
+  within 3 s of the 5 s wait; how many are still open in every line; stopped and counted at Sill's quit; pure rule,
+  `Tests/checks/capture-restart`), `CaptureStart` (whose stream it is and whether its start
   holds: a stop at any moment of a start is that start's failure or, once the coordinator has committed it in the turn
   it takes the stream for running, a running stream's; #645, notlikki's #646; pure, `Tests/checks/capture-restart`), `StreamRate` (the rate a stream runs at and what holds it under
   the rate its devices ask: the Frame Rate setting, the refresh rate of the display it shows, a window's in regular
@@ -804,7 +811,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `unminimize`, a window back from the Dock; an extension of WindowSizer) and
   `OwnApp` (Sill never works on itself for a device, 2026-12-27: an ask for its own app refused at the door, `refuses`, with
   the Desktop instead where `showsDesktop`; its own process never asked through Accessibility, `element`, `asksFocus`,
-  `asksWhatLies`; pure, `Tests/checks/own-app`, whose rules.py holds every host file to it) with
+  `asksWhatLies`; the Desktop picture shows Sill's own windows and leaves out only the privacy curtain's black windows,
+  `desktopFilter`; pure, `Tests/checks/own-app`, whose rules.py holds every host file to it) with
   `AppElement` (the one maker of an app's Accessibility element in the host); the coordinator drives them (StreamCoordinator.swift's "The Virtual
   Desktop": its stop, its make and removal through SillDisplays, its windows, following its device in
   place (`followVirtualDesktopInPlace`, `driveInPlace`; the device it is for kept as devices come and go,
@@ -1048,8 +1056,9 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   note; `prepare`, AAC-ELD's codec loaded once off `sill.audio` when Send Audio
   is on), `AudioCapture` (ScreenCaptureKit's audio-only stream of one app, on
   Sill's virtual display while its window is staged there, else on the main
-  display (`appAudioDisplay`, #365), or of every app but Sill's, bounded start
-  and stop, the running stream under a lock; never run by a test),
+  display (`appAudioDisplay`, #365), or of every app but Sill's, bounded start;
+  a start that does not answer and every stop kept by `CaptureLeftoverOwner`, the
+  running stream under a lock; never run by a test),
   `SyntheticAudio` (a synthetic host's test tone; the TEST ONLY
   `SILL_TEST_AUDIO_CHUNK`, `SILL_TEST_AUDIO_PAUSE`, `SILL_TEST_AUDIO_SILENT` and
   `SILL_TEST_AUDIO_END`, a start that ends by itself or fails, and
@@ -1136,7 +1145,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   `Curtain` and `LocalInput`: the dry run's `DryCurtain` and a test host's
   `FileInput`, whose file also takes `displays N` and `pointer showing|hidden`,
   everywhere but in Sill.app itself), `PrivacyCurtain.swift` (Sill.app's seams: `WindowCurtain`, the
-  black windows at level 1501; `CurtainView`, their black and the hint, drawn
+  black windows at level 1501, their window numbers reported for the Desktop picture's filter (`windowNumbers`,
+  `PrivacyScreen.curtainWindowNumbers`); `CurtainView`, their black and the hint, drawn
   offscreen for the previews; `PointerHider`, the pointer hidden over the black
   with CGDisplayHideCursor once Sill's connection may set it from the background,
   and hidden again (a show and a hide in one turn) when the rule says so: after the
@@ -2361,11 +2371,25 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   after 12, back at 200), the preview's cut, `RevealCut` (each layout's picture's place, from its own
   geometry with DuoPosture's split and PhonePortraitLayout), the pointer's dwell at the edge, when it is
   offered, when the controls come back by themselves, the shake (`Sill.shakeToShowControls`), the Settings
-  rows' place, the hint, Start in Full Screen (`Start`: once, at a session's start, after the tour; `SessionClock`, when a
+  rows' place, the hint, Start in Full Screen (`Sill.startInFullScreen`, on unless the person turned it off; `Start`: once, at a session's start, after the tour; `SessionClock`, when a
   session and its connection began, a move keeping the first), the room (and `hiddenRoom`, the same room measured while the controls show: the
   viewport's `room`, by which the Mac's Virtual Desktop tells a turn from a tap, phase 2b), the words; pure,
   `Tests/checks/full-screen`;
-  pbxproj A279/F279),
+  `EdgeTabPolicy` (full screen's Edge tab, docs/steps/2026-12-31-fullscreen-edge-tab.md: the approved "Edge" design;
+  the 44 pt target, its 10 pt inset, the 8 pt drag travel, the 3.5 s idle and 200 ms fade, the menu's and the
+  Screens panel's sizes; remembered places per layout (`Sill.edgeTabPlace.<layout>`, `Place.encoded`); the
+  keep-outs for the camera, the Dynamic Island, the Duo's fold, the top band, the home indicator, the corner
+  curves and the software keyboard (`keepOuts`, `Field`, `bounds`, `nearestSafe`, `safeOnEdge`); placement,
+  the upright black bar under the picture, snapping to the nearest edge, the tap-or-drag touch (`Drag`), who owns a
+  touch at its landing (`hit`, `claims`), the idle test, the menu and the Screens panel beside the tab (`menu`,
+  `panel`), the Screens list and the steps to the stop tapped (`screenRows`, `displaySteps`); pure,
+  `Tests/checks/edge-tab`; pbxproj A3E1/F3E1) and `EdgeTab` (`EdgeTabLayer`, the tab over the hidden picture as a
+  sibling after the layouts, its cap and glyph, the glass menu (Keyboard, Apps, Screens, Settings), the Screens
+  panel, the drag gesture, the idle timer, the claims it gives `RevealEdgePan` (`EdgeTabClaims`, `claimed`), the
+  reset modifier for the controls, drawer and Settings; Reduce Motion and Reduce Transparency; VoiceOver actions
+  and names; DEBUG `-SillEdgeMenu`, `-SillEdgePanel`, `-SillEdgePlace`, `-SillEdgeScript`; pbxproj A3E2/F3E2);
+  `StreamScreen` runs its commands over the hidden picture (Keyboard, Apps, Settings) and `StreamClient.switchDisplay`
+  sends the planned steps to the display tapped; `HarnessDesktop`'s DEBUG `-SillMockTone dark`;  pbxproj A279/F279),
   `RevealEdgePan` (the swipe in's recognizer, a UIPanGestureRecognizer of Sill's on its window, only while
   hidden, which other recognizers wait for it, `EdgeRecognizers.waits` (never one that only watches,
   `WatchesTouchesOnly`), where a held stroke landed, `heldLanding`, for the picture's scroll, and a stroke

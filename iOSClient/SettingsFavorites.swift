@@ -22,6 +22,7 @@ extension SettingsMenus {
         case quality, resolution, frameRate, fullScreen
         // Picture and Display.
         case virtualDisplay, fillPicture, virtualDesktop, virtualDesktopApps, hdr, prioritizeSpeed, startOnVirtual, bringWindows, fillDesktop
+        case desktopSize
         case smoothing, evenMotion, largerPicture, startInFullScreen, shake, pictureInPicture, statsForNerds
         // Sound, Camera and Microphone.
         case sendAudio, mute, camera, cameraPosition, cameraMirror, microphone
@@ -41,7 +42,7 @@ extension SettingsMenus {
         case sendFiles, sendPhotos, getFiles, askBeforeReceiving, savePhotos, syncFolder, syncNotices, syncOwnNotices
         case recording, recordSound
         // Connection and Security.
-        case connectionTest, directWireless, pairDevice, highFrameRateAway, name, keepInBackground, liveActivities, unlock
+        case connectionTest, directWireless, pairDevice, highFrameRateAway, name, defaultComputer, keepInBackground, liveActivities, unlock
         // Look, About and Help.
         case appIcon, cameraCorner, hingeDown, language
         case tour, settingsTour, whatsNew, setUpAgain, tips, thanks
@@ -57,6 +58,7 @@ extension SettingsMenus {
             case .prioritizeSpeed: return .prioritizeSpeed
             case .startOnVirtual: return .startOnVirtual
             case .bringWindows, .fillDesktop: return .bringWindows
+            case .desktopSize: return .desktopSize
             case .smoothing: return .smoothing
             case .evenMotion: return .evenMotion
             case .largerPicture: return .largerPicture
@@ -94,6 +96,7 @@ extension SettingsMenus {
             case .pairDevice: return .awayFromHome
             case .highFrameRateAway: return .highFrameRateAway
             case .name: return .name
+            case .defaultComputer: return .defaultComputer
             case .keepInBackground: return .keepInBackground
             case .liveActivities: return .liveActivities
             case .unlock: return .unlock

@@ -15,6 +15,9 @@ Sources/StreamProtocol/VirtualDesktopWords.swift	"Needs Screen Recording."
 Sources/StreamProtocol/VirtualDesktopWords.swift	"Not while another user is on this Mac’s screen."
 
 # Sill.log: English, for support
+Sources/SillHost/CaptureLeftovers.swift	"no streams still open"
+Sources/SillHost/CaptureLeftovers.swift	"1 stream still open"
+Sources/SillHost/CaptureLeftovers.swift	"◦ streams still open"
 Sources/SillHost/CatalogLook.swift	"◦ min"
 Sources/SillHost/CatalogLook.swift	"◦ days"
 Sources/SillHost/DarkenPolicy.swift	"while a device away from home is connected"

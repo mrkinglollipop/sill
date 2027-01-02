@@ -456,7 +456,7 @@ check("wiring: …the unlock's too", ordered(body("    func send(each messages:"
 // failed on that, 2026-12-28).
 let pass = body("    private func pass(_ message: StreamMessage, _ data: Data, picture:")
 check("wiring: …and every broadcast, before a message is sent to anyone away",
-      ordered(body("    func broadcast(_ message: StreamMessage, picture:"), "self.pass(message, data, picture: picture, hdr: hdr, note: note, only: nil)")
+      ordered(body("    func broadcast(_ message: StreamMessage, picture:"), "self.pass(message, data, picture: picture, hdr: hdr, note: note, only: nil, onKeyframeTaken: onKeyframeTaken)")
       && ordered(pass, "lockGate.withholds(message.kind", "let item = CatalogHold.item(message.kind, message.payload)",
               "for (id, client) in clients where client.connection.state == .ready && !client.evicted && (only == nil || only == id) {\n                if let item, holds(item, data, for: client) { continue }"))
 let look = body("    private func lookAtCatalogs() {")

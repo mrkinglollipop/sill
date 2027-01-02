@@ -118,6 +118,8 @@ struct HostSettingsPanel: View {
     /// This device's Picture Smoothing (PictureSmoothing): Automatic unless chosen, never sent; every window's
     /// client reads it again when it changes (`PictureSmoothing.store`).
     @AppStorage(PictureSmoothing.defaultsKey) private var smoothingRaw = PictureSmoothing.automatic.rawValue
+    /// This iPad's Desktop Size (DesktopDensity): More Space unless the person chose; sent with its viewport, live.
+    @AppStorage(DesktopDensity.defaultsKey) private var desktopSpaceRaw = DesktopDensity.defaultWord
     /// This device's switch for Reverse Scrolling (issue #143): off unless turned on, read by the
     /// picture's input view and the on-screen trackpad as each scroll begins (`ScrollDirection`), never
     /// sent.
@@ -142,8 +144,9 @@ struct HostSettingsPanel: View {
     /// This device's Rotate on ‹Mac› (PinchRouting): off unless turned on, read as each stroke begins and as a
     /// trackpad's turn begins, never sent.
     @AppStorage(PinchRouting.rotateKey) private var rotateOnMac = PinchRouting.rotateDefault
-    /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): off unless turned
-    /// on (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent.
+    /// This device's switch for Picture in Picture (#291, docs/picture-in-picture-plan.md): on unless turned
+    /// off (`PictureInPicturePolicy.defaultOn`), read by PictureInPictureHub, never sent. A choice already
+    /// stored keeps its value.
     @AppStorage(StreamClient.pictureInPictureKey) private var pictureInPicture = PictureInPicturePolicy.defaultOn
     /// This device's switch for Stay Connected in the Background (BackgroundStay): on unless turned off, read by
     /// StreamClient as Sill goes to the background (`keepInBackgroundOn`), never sent.
@@ -176,7 +179,7 @@ struct HostSettingsPanel: View {
     @AppStorage(LaptopFlat.switchKey) private var laptopFlat = LaptopFlat.defaultOn
     /// Shake to Show Controls (full screen, docs/full-screen-plan.md): on unless turned off, never sent.
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
-    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = false
+    @AppStorage(FullScreenPolicy.startKey) private var startInFullScreen = FullScreenPolicy.startDefaultOn
     /// Record Sound (#284, #303's key): the Mac's sound in the next recording, while it sends it; on unless turned
     /// off, never sent.
     @AppStorage(StreamClient.recordSoundKey) private var recordSound = true
@@ -1423,7 +1426,7 @@ struct HostSettingsPanel: View {
             // The link cannot carry the quality (the Mac's own judgement, docs/remote-bundle-plan.md
             // §6.7): what it recommends, with a button that picks it. From an older Mac, which
             // judges nothing, the round-trip test away from home as before.
-            // A stream made fast by High Frame Rate Away: 60 fps first, this device's own switch, before a lower quality.
+            // A stream made fast by High Frame Rate Away: 60 fps only if there's no lower quality to try.
             if let callout = AwayCopy.callout(link: state.link, away: state.away, mac: mac, rateFromSwitch: client.rateFromSwitch) {
                 Callout(text: callout.text, button: callout.button.map { b in
                     Callout.Action(title: b.title, spoken: b.spoken) {
@@ -1684,6 +1687,7 @@ struct HostSettingsPanel: View {
         h.macHasSound = client.macHasSound
         if case .shown = client.microphoneRow { h.microphone = true }
         h.iPad = device == "iPad"
+        h.desktopSize = device == "iPad" && DesktopDensity.offered(host: client.hostDesktopSpace)
         h.controllerTrackpad = touchControllerOn
         h.pencilRowsUnder = PencilSettings(pressure: pencilOn).showsRowsUnder(hostPencil: client.hostPencil)
         h.pictureInPicture = PictureInPicture.supported
@@ -1722,6 +1726,7 @@ struct HostSettingsPanel: View {
         if let info = client.macInfo, case .pairThisDevice = awayState(info) { h.pairsHere = true }
         h.aroundCamera = aroundCamera
         h.tips = tipStore.offered
+        h.savedMacs = !client.savedMacs.isEmpty
         return h
     }
 
@@ -1766,6 +1771,7 @@ struct HostSettingsPanel: View {
         case .appliesNote: return AnyView(appliesNote)
         case .startOnVirtual: return AnyView(startOnVirtualRow)
         case .bringWindows: return AnyView(bringWindowsRows)
+        case .desktopSize: return AnyView(desktopSizeRow)
         case .smoothing: return AnyView(smoothingRow)
         case .evenMotion: return AnyView(evenMotionRow)
         case .largerPicture: return AnyView(largerPictureRow)
@@ -1808,6 +1814,7 @@ struct HostSettingsPanel: View {
         case .sillHostNote: return AnyView(sillHostNote)
         case .awayFromHome: return AnyView(awayFromHome)
         case .name: return AnyView(nameRow)
+        case .defaultComputer: return AnyView(defaultComputerRow)
         case .keepInBackground: return AnyView(keepInBackgroundRow)
         case .liveActivities: return AnyView(liveActivityRows)
         case .highFrameRateAway: return AnyView(highFrameRateAwayRow)
@@ -1842,6 +1849,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return AnyView(startOnVirtualControl)
         case .bringWindows: return AnyView(bringWindowsControl)
         case .fillDesktop: return AnyView(fillDesktopControl)
+        case .desktopSize: return AnyView(desktopSizeControl)
         case .smoothing: return AnyView(smoothingControl)
         case .evenMotion: return AnyView(evenMotionControl)
         case .largerPicture: return AnyView(largerPictureControl)
@@ -1910,6 +1918,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return AnyView(pairDeviceControl)
         case .highFrameRateAway: return AnyView(highFrameRateAwayControl)
         case .name: return AnyView(NameRow(device: device))
+        case .defaultComputer: return AnyView(defaultComputerControl)
         case .keepInBackground: return AnyView(keepInBackgroundControl)
         case .liveActivities: return AnyView(liveActivitiesControl)
         case .unlock: return AnyView(unlockControl)
@@ -2919,6 +2928,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return VirtualDesktopWords.startRow
         case .bringWindows: return DesktopPick.row
         case .fillDesktop: return DesktopPick.fillRow
+        case .desktopSize: return DesktopDensity.rowTitle
         case .smoothing: return PictureSmoothing.title
         case .evenMotion: return EvenMotion.title
         case .largerPicture: return String(localized: "Larger Picture")
@@ -2987,6 +2997,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return String(localized: "Pair This \(device)…")
         case .highFrameRateAway: return StreamFrameRate.awayTitle
         case .name: return CustomDeviceName.Copy.rowTitle
+        case .defaultComputer: return DefaultMacPolicy.Copy.title
         case .keepInBackground: return BackgroundStay.title
         case .liveActivities: return LiveActivities.Copy.title
         case .unlock: return UnlockPolicy.Copy.rowTitle(mac: mac, method: UnlockPasswordStore.availability().method ?? .faceID)
@@ -3011,6 +3022,7 @@ struct HostSettingsPanel: View {
         case .resolution: return [String(localized: "Retina"), String(localized: "Standard")]
         case .frameRate: return client.frameRates.map { "\($0) fps" }
         case .hdr: return HDRChoice.offered(by: client.settings.host?.hdr?.choices).map(HDRWords.name)
+        case .desktopSize: return DesktopDensity.allCases.map(\.title)
         case .smoothing: return PictureSmoothing.allCases.map(\.title)
         case .cameraPosition: return [CameraPolicy.Copy.front, CameraPolicy.Copy.back]
         case .touchMode: return TouchMode.choices(mac: client.hostNativeTouch).flatMap { [$0.title, $0.badge].compactMap { $0 } }
@@ -3040,6 +3052,7 @@ struct HostSettingsPanel: View {
         case .startOnVirtual: return on(startOnVirtual)
         case .bringWindows: return on(bringWindows)
         case .fillDesktop: return on(bringFill)
+        case .desktopSize: return DesktopDensity.read(desktopSpaceRaw).title
         case .smoothing: return PictureSmoothing.stored(smoothingRaw).title
         case .evenMotion: return on(evenMotion)
         case .largerPicture: return on(largerPicture)
@@ -3103,6 +3116,7 @@ struct HostSettingsPanel: View {
         case .directWireless: return on(shown?.directWireless)
         case .highFrameRateAway: return on(highFrameRateAway)
         case .name: return customDeviceName.isEmpty ? device : customDeviceName
+        case .defaultComputer: return client.defaultMac.map { client.displayName($0) } ?? DefaultMacPolicy.Copy.none
         case .keepInBackground: return on(keepInBackground)
         case .liveActivities: return on(liveActivities)
         case .unlock: return on(client.session?.macID.map(UnlockPasswordStore.isSaved))
@@ -3131,6 +3145,7 @@ struct HostSettingsPanel: View {
         case .prioritizeSpeed: return [prioritizeSpeedNote]
         case .startOnVirtual: return [VirtualDesktopWords.startFootnote(virtualDesktopOn: client.settings.displayed?.virtualDesktop == true, mac: mac)]
         case .bringWindows: return [DesktopPick.footnote(on: bringWindows, fill: bringFill)]
+        case .desktopSize: return [DesktopDensity.footnote]
         case .smoothing: return [PictureSmoothing.footnote]
         case .evenMotion: return [EvenMotion.footnote]
         case .largerPicture: return [Self.largerPictureFooter(brings: client.bringsToDesktop)]
@@ -3198,6 +3213,7 @@ struct HostSettingsPanel: View {
         case .pairDevice: return [pairNote(atHome: remoteRoute == nil && client.sessionAtHomeOverTLS)]
         case .highFrameRateAway: return [StreamFrameRate.awayFootnote(device: device), StreamFrameRate.awayWarning(bitrate: bitrateAway)]
         case .name: return [nameNote]
+        case .defaultComputer: return [DefaultMacPolicy.Copy.footnote(device: device)]
         case .keepInBackground: return [keepInBackgroundNote]
         case .liveActivities: return [liveActivitiesNote]
         case .unlock: return [UnlockPolicy.Copy.footnote(mac: mac, method: UnlockPasswordStore.availability().method ?? .faceID, device: device)]
@@ -3749,6 +3765,29 @@ struct HostSettingsPanel: View {
             + (client.connected && client.sessionPinnedMacID == nil ? sentenceGap + CustomDeviceName.Copy.notPaired(mac: mac, device: device) : "")
     }
 
+    /// Default Computer (DefaultMacPolicy): on Connection and Security, under this device's name. This device's own
+    /// choice among its saved Macs; a cold launch opens to it, and its row says which Mac that is.
+    @ViewBuilder private var defaultComputerRow: some View {
+        Rows {
+            one(.defaultComputer)
+        }
+        Footnote(text: DefaultMacPolicy.Copy.footnote(device: device))
+    }
+
+    @ViewBuilder private var defaultComputerControl: some View {
+        let current = client.defaultMac
+        AdaptiveRow(title: DefaultMacPolicy.Copy.title, since: nil) {
+            MenuPicker(title: DefaultMacPolicy.Copy.title,
+                       value: current.map { client.displayName($0) } ?? DefaultMacPolicy.Copy.none,
+                       selection: Binding(get: { current }, set: { client.setDefaultMac($0) })) {
+                Text(DefaultMacPolicy.Copy.none).tag(String?.none)
+                ForEach(client.savedMacs, id: \.macID) { mac in
+                    Text(client.displayName(mac.macID)).tag(String?.some(mac.macID))
+                }
+            }
+        }
+    }
+
     /// Picture in Picture (#291, docs/picture-in-picture-plan.md): where iOS has it. The hub looks again when it
     /// changes. Last on Picture and Display.
     @ViewBuilder private var pictureInPictureRow: some View {
@@ -3848,6 +3887,29 @@ struct HostSettingsPanel: View {
         let shown = client.settings.displayed?.bitrate
         guard client.remoteRoute?.capsFrameRateByDefault != true else { return shown }
         return client.settings.host?.away?.awayBitrate ?? shown
+    }
+
+    /// Desktop Size (DesktopDensity): this iPad's own choice of how much of the Mac's desktop fits on its screen.
+    /// Standard fits it at the iPad's usual size; More Space and Most Space give the desktop more room in the same
+    /// shape, with smaller controls. Shown on an iPad with a Mac that reads it; the choice is kept on this device,
+    /// never sent as a Mac setting, and its viewport carries it so the Mac follows it live.
+    @ViewBuilder private var desktopSizeRow: some View {
+        Rows {
+            one(.desktopSize)
+        }
+        Footnote(text: DesktopDensity.footnote)
+    }
+
+    @ViewBuilder private var desktopSizeControl: some View {
+        let choice = DesktopDensity.read(desktopSpaceRaw)
+        AdaptiveRow(title: DesktopDensity.rowTitle, since: nil) {
+            MenuPicker(title: DesktopDensity.rowTitle, value: choice.title,
+                       selection: Binding(get: { choice }, set: { desktopSpaceRaw = $0.rawValue })) {
+                ForEach(DesktopDensity.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+        }
+        .accessibilityHint(DesktopDensity.footnote)
+        .rowFrame()
     }
 
     @ViewBuilder private var smoothingRow: some View {

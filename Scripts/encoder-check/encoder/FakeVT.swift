@@ -103,6 +103,22 @@ enum FakeVT {
     static var serialEngine = false
     static var calls: [Call] = []
     static var outputs: [Output] = []
+    /// A property a session was told: what, its number, the list for DataRateLimits, how many encode
+    /// calls it had had, whether PrepareToEncodeFrames had run, and when.
+    struct Property {
+        let session: Int
+        let key: String
+        let value: Int?
+        let limits: [Int]?
+        let calls: Int
+        let prepared: Bool
+        let at: CFTimeInterval
+    }
+    /// Every property a session was told.
+    static var told: [Property] = []
+    /// How long VTSessionSetProperty takes for a session, key and encode-call count (nil: no sleep).
+    static var propertyDelay: (_ session: Int, _ key: String, _ calls: Int) -> Double = { _, _, _ in 0 }
+    static var propertyStatus: (_ key: String, _ value: Int?) -> OSStatus = { _, _ in noErr }
     /// The most frames each session held at once, by session number.
     static var maxHeld: [Int: Int] = [:]
     /// Sessions invalidated: when, and how many frames each still held then.
@@ -119,7 +135,8 @@ enum FakeVT {
     static func reset(plan p: @escaping (_ session: Int, _ call: Int, _ seq: Int, _ software: Bool) -> Behavior = { _, _, _, _ in .returnAfter(0.009) },
                       serial: Bool = false) {
         lock.run {
-            plan = p; serialEngine = serial; calls = []; outputs = []; maxHeld = [:]; invalidated = [:]; createDelay = 0
+            plan = p; serialEngine = serial; calls = []; outputs = []; told = []; maxHeld = [:]; invalidated = [:]; createDelay = 0
+            propertyDelay = { _, _, _ in 0 }; propertyStatus = { _, _ in noErr }
             beforeHandler = nil; afterHandler = nil
         }
     }
@@ -145,6 +162,7 @@ final class VTCompressionSession {
     private var lastDue: CFTimeInterval = 0
     private var engineFree: CFTimeInterval = 0
     private var invalid = false
+    private(set) var prepared = false
     /// Outputs one after another, in the order the frames went in, as VideoToolbox's.
     private let callbacks: DispatchQueue
     private let never = DispatchSemaphore(value: 0)
@@ -214,6 +232,8 @@ final class VTCompressionSession {
     /// Waits until every frame inside came out (never, behind a stuck one).
     func completeFrames() { callbacks.sync {} }
 
+    func prepare() { prepared = true }
+
     func invalidate() {
         callbacks.sync {}
         let count = lock.run { () -> Int in let n = held.count; invalid = true; held.removeAll(); return n }
@@ -265,8 +285,25 @@ func VTCompressionSessionCreate(allocator: CFAllocator?, width: Int32, height: I
     compressionSessionOut.pointee = VTCompressionSession(software: software)
     return noErr
 }
-@discardableResult func VTSessionSetProperty(_ session: VTCompressionSession, key: CFString, value: CFTypeRef?) -> OSStatus { noErr }
-@discardableResult func VTCompressionSessionPrepareToEncodeFrames(_ session: VTCompressionSession) -> OSStatus { noErr }
+@discardableResult func VTSessionSetProperty(_ session: VTCompressionSession, key: CFString, value: CFTypeRef?) -> OSStatus {
+    let index = session.index
+    let keyName = key as String
+    let calls = FakeVT.callsOf(index).count
+    let limits = (value as? NSArray)?.compactMap { ($0 as? NSNumber)?.intValue }
+    let prepared = session.prepared
+    let number = (value as? NSNumber)?.intValue
+    let (delay, status) = FakeVT.lock.run {
+        FakeVT.told.append(FakeVT.Property(session: index, key: keyName, value: number,
+                                           limits: limits, calls: calls, prepared: prepared, at: CACurrentMediaTime()))
+        return (FakeVT.propertyDelay(index, keyName, calls), FakeVT.propertyStatus(keyName, number))
+    }
+    if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+    return status
+}
+@discardableResult func VTCompressionSessionPrepareToEncodeFrames(_ session: VTCompressionSession) -> OSStatus {
+    session.prepare()
+    return noErr
+}
 func VTCompressionSessionEncodeFrame(_ session: VTCompressionSession, imageBuffer: CVImageBuffer, presentationTimeStamp: CMTime,
                                      duration: CMTime, frameProperties: CFDictionary?,
                                      infoFlagsOut: UnsafeMutablePointer<VTEncodeInfoFlags>?,

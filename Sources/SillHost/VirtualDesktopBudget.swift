@@ -234,6 +234,16 @@ package enum VirtualDesktopBudget {
         return (w, h)
     }
 
+    /// An iPad's Desktop Size capture cap: when it chose More Space or Most Space (`factor` over 1), the display's
+    /// picture `width` × `height` pixels at `fps` is held to the iPad's own screen pixels (their area, its shape kept,
+    /// each side even): one Mac point to at most one iPad pixel, so text stays sharp and the stream is no heavier than
+    /// the iPad can show. Nil for Standard, an iPhone (it says `phone`, its desktop is pixel for pixel already), a screen
+    /// it already fits, or none known.
+    package static func densityCap(width: Int, height: Int, fps: Int, screen: VirtualDesktopSize.Screen?, factor: Double) -> (width: Int, height: Int)? {
+        guard factor > 1, let screen, !screen.phone, screen.pixelWidth > 0, screen.pixelHeight > 0 else { return nil }
+        return fitted(width: width, height: height, fps: fps, budget: screen.pixelWidth * screen.pixelHeight * fps)
+    }
+
     /// Settings' lines beside a typed size: each device this Mac knows (`known`), as it gets it ("Your iPad shows it at
     /// full size, 120 Hz." or "Your iPhone shows it scaled down to 4008 × 3006, 120 Hz."; `shownName`). Noah's words,
     /// 2026-11-26, shown these two for "Your iPad: as it is, at 60 Hz.", which he asked the meaning of: "use those".

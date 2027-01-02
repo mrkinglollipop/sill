@@ -121,6 +121,7 @@ package enum PrivacyPolicy {
         var held = false
         /// Without it no display is made, and no device sees the lock screen.
         var screenRecording = true
+        var screenRecordingPending = false
         /// Without it macOS drops every key a device types.
         var accessibility = true
         /// A device is paired with this Mac: only a paired one's keys reach a lock screen (LockPolicy.takesInput).
@@ -161,6 +162,8 @@ package enum PrivacyPolicy {
         /// No screen, but Sill's Desktop display (`.sillDesktop`: the display it makes for a Mac with no screen, PR #200),
         /// with the whole way back in (`WayBack`).
         case sills
+        /// This screenless lock is waiting for a fresh Screen Recording answer.
+        case checking
         /// Neither: a lock screen would show nowhere a device could type, and why.
         case nowhere(NoDisplay)
 
@@ -177,8 +180,10 @@ package enum PrivacyPolicy {
     /// `back` is asked only with no screen, so nothing more than its displays is read on any other Mac.
     static func typesAt(_ roles: [DesktopDisplays.Role], back: @autoclosure () -> WayBack) -> Display {
         if roles.contains(.screen) { return .screen }
-        if let missing = back().missing { return .nowhere(missing) }
-        return roles.contains(.sillDesktop) ? .sills : .nowhere(.notThere)
+        let way = back()
+        if let missing = way.missing { return .nowhere(missing) }
+        guard roles.contains(.sillDesktop) else { return .nowhere(.notThere) }
+        return way.screenRecordingPending ? .checking : .sills
     }
 
     // MARK: Outputs
@@ -427,9 +432,12 @@ package enum PrivacyPolicy {
                 }
             }
             guard let since = waitingSince, now - since >= waitingFor else { return out }
+            guard on, sessions == 0 else { return out }
+            let shows = mac == .unlocked ? display() : nil
+            // Keep the original wait (and the normal cancellation rules) while the service answers.
+            if shows == .checking, pairedSeen { return out }
             waitingSince = nil
             awaySeen = false        // the visit is over with its wait
-            guard on, sessions == 0 else { return out }
             switch mac {
             case .screenLocked:
                 last = .alreadyLocked
@@ -441,9 +449,9 @@ package enum PrivacyPolicy {
                 last = .unknown
                 out.append(.line(Words.unknownReading))
             case .unlocked:
-                let shows = display()
+                guard let shows else { break }
                 // On Sill's display only a paired device gets in again: one of this visit's, which may come back.
-                if let why = shows == .sills && !pairedSeen ? NoDisplay.unpaired : shows.why {
+                if let why = (shows == .sills || shows == .checking) && !pairedSeen ? NoDisplay.unpaired : shows.why {
                     last = .noDisplay(why)
                     if let missed = Words.missed(why) { failure = missed }
                     out.append(.line(Words.noDisplay(why)))

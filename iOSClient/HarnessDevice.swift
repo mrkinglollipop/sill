@@ -111,9 +111,15 @@ struct HarnessDesktop: View {
         .accessibilityHidden(true)
     }
 
+    /// DEBUG `-SillMockTone dark`: the mock Mac's desktop in dark tones, as the mockup's dark desktop, so
+    /// full screen's Edge tab can be photographed over light and dark pictures; light (the default) is as before.
+    private static var darkTone: Bool { UserDefaults.standard.string(forKey: "SillMockTone") == "dark" }
+    private func ink(_ light: UInt32, _ dark: UInt32) -> Color { Color(hex: Self.darkTone ? dark : light) }
+
     private func desktop(_ size: CGSize) -> some View {
         ZStack(alignment: .top) {
-            LinearGradient(colors: [Color(hex: 0x3B6FB5), Color(hex: 0x6C4FA3), Color(hex: 0xC9736B)],
+            LinearGradient(colors: Self.darkTone ? [Color(hex: 0x172238), Color(hex: 0x313D86), Color(hex: 0x080D20)]
+                                                  : [Color(hex: 0x3B6FB5), Color(hex: 0x6C4FA3), Color(hex: 0xC9736B)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             HStack(spacing: 18) {
                 Image(systemName: "apple.logo")
@@ -124,7 +130,7 @@ struct HarnessDesktop: View {
             }
             .font(.system(size: 13))
             .lineLimit(1)
-            .foregroundStyle(.white)
+            .foregroundStyle(ink(0xFFFFFF, 0xEEF2FC))
             .padding(.horizontal, 14)
             .frame(width: size.width, height: 26)
             .background(Color.black.opacity(0.28))
@@ -141,7 +147,7 @@ struct HarnessDesktop: View {
                     }
                 }
                 .padding(8)
-                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(0.26)))
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.white.opacity(Self.darkTone ? 0.12 : 0.26)))
                 .padding(.bottom, 6)
             }
         }
@@ -157,7 +163,7 @@ struct HarnessDesktop: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 38)
-            .background(Color(hex: 0xE9E9EC))
+            .background(ink(0xE9E9EC, 0x2A3242))
             VStack(alignment: .leading, spacing: 8) {
                 Text("Packing list").font(.system(size: 22, weight: .bold))
                 ForEach(["Passport and tickets", "Charger, cable and the small battery", "Two shirts, one jacket", "Headphones",
@@ -171,9 +177,9 @@ struct HarnessDesktop: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color.white)
+            .background(ink(0xFFFFFF, 0x202633))
         }
-        .foregroundStyle(Color.black)
+        .foregroundStyle(ink(0x000000, 0xE7EBF6))
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
     }

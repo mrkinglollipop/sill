@@ -13,7 +13,8 @@ STOPS = "case .sessionEnded, .backInFront, .deviceLocked: return pip.active"
 ENDS = "old.active && !new.active && !appForeground"
 MUTANTS = [
     # The constants.
-    ("M1 on by default", "static let defaultOn = false", "static let defaultOn = true"),
+    ("M1 off by default", "static let defaultOn = true", "static let defaultOn = false"),
+    ("M1b switchOn ignores a stored off", "case let flag as Bool: return flag", "case is Bool: return defaultOn"),
     ("M2 a pause stops it after 5 minutes", "static let pausedLimit: Double = 600", "static let pausedLimit: Double = 300"),
     # Offered.
     ("M3 offered with the switch off", Q, "s.supported && s.connected && s.streaming && s.pictureCame && !s.covered"),
@@ -79,8 +80,8 @@ MUTANTS = [
     ("M40 a second willStart starts it afresh", "guard !state.active else { return .none }\n            state = State(active: true, paused: false)",
         "state = State(active: true, paused: false)"),
     # The words.
-    ("M41 the footnote without iOS's own switch", " \\(system) starts it only while its own Start PiP Automatically setting is on.", ""),
-    ("M41b before 2026-12-26: iOS said on an iPad", "\\(system) starts", "iOS starts"),
+    ("M41 the footnote without where iOS's switch is", "If \\(system) doesn’t start it by itself, turn on Start PiP Automatically in \\(path).", ""),
+    ("M41b iOS said on an iPad", "If \\(system) doesn’t start", "If iOS doesn’t start"),
 ]
 # The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
 base = os.path.join(OUT, "unmutated")

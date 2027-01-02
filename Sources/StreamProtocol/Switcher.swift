@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the host streams. The client decides; the host only ever streams one source.
-public enum StreamSource: Codable, Hashable {
+public enum StreamSource: Codable, Hashable, Sendable {
     case none
     case window(UInt32)   // CGWindowID, stable for the life of the window
     case desktop          // one of the Mac's displays: the main one unless a device stepped to another (kind 47)
@@ -262,6 +262,16 @@ public struct WindowList: Codable {
     /// (`DesktopDisplays.byNameGeneration`), in every list, a locked Mac's too. Nil from every host before it, which would
     /// step to the next stop: a device sends it the empty kind 47 alone. Set after the initializer, as `keyRepeat`.
     public var desktopByName: Int?
+    /// Whether this host reads an iPad's Desktop Size (`Viewport.desktopSpace`, `DesktopDensity`): 1
+    /// (`DesktopDensity.generation`), in every list, a locked Mac's too. Nil from every host before it: a device shows
+    /// its Desktop Size row only to a Mac that says it. Set after the initializer, as `keyRepeat`.
+    public var desktopSpace: Int?
+    /// Whether this host reads a device's kind 6 as `SourceRequest` (SourceRequest): 1
+    /// (`SourceRequest.generation`) takes the optional `automatic` wrapper beside the source, so a device's own
+    /// Desktop request is not taken for a person's pick. Nil from every host before it: a device sends it the plain
+    /// `StreamSource` JSON, as it always did, and its automatic requests keep the older behavior. Set after the
+    /// initializer, as `keyRepeat`.
+    public var sourceRequest: Int?
     /// The Sill Folder (docs/files-sync-plan.md §5): 1, this host syncs it with a device that lists its own
     /// (SyncPolicy.generation: Sync the Sill Folder with Devices on); 0, the switch is off. Left out by every host
     /// before, by a host without an identity, and while the Mac is locked or another user is on its screen

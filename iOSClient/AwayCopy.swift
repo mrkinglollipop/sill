@@ -76,9 +76,9 @@ enum AwayCopy {
     }
 
     /// The callout while the link is behind, and its button. First match wins: away while a device at
-    /// home is connected (the Mac keeps the home quality: nothing here would change it); the stream runs
-    /// faster than 60 fps because of this device's High Frame Rate Away (`rateFromSwitch`, the rate:
-    /// StreamFrameRate), which 60 fps would halve before any quality is given up; a suggestion;
+    /// home is connected (the Mac keeps the home quality: nothing here would change it); a lower picture
+    /// quality if offered; 60 fps if the stream runs faster because of this device's High Frame Rate Away
+    /// (`rateFromSwitch`);
     /// nothing lower. Nil while the link keeps up, and for "stalled", which is the Mac's alone: a
     /// report of it queues behind the backlog it describes, so it can only arrive once the path is
     /// back, when it is no longer true.
@@ -100,13 +100,13 @@ enum AwayCopy {
         if let a = away, a.thisConnectionAway, !a.awayRunning {
             return Callout(text: String(localized: "The link can’t carry \(quality), which \(mac) keeps while a device at home is connected."), button: nil)
         }
-        if let fps = rateFromSwitch {
-            return Callout(text: String(localized: "The link can’t carry \(whole(String(localized: "\(fps) fps"))). \(whole(String(localized: "60 fps"))) is recommended."),
-                           button: Callout.Button(title: String(localized: "Use \(whole(String(localized: "60 fps")))"), spoken: String(localized: "Use 60 frames per second"), change: nil))
-        }
         if let s = suggestion(link) {
             return Callout(text: String(localized: "The link can’t carry \(quality). \(whole(s.title)) is recommended."),
                            button: Callout.Button(title: String(localized: "Use \(whole(s.title))"), spoken: String(localized: "Use \(s.spoken)"), change: s.change))
+        }
+        if let fps = rateFromSwitch {
+            return Callout(text: String(localized: "The link can’t carry \(whole(String(localized: "\(fps) fps"))). \(whole(String(localized: "60 fps"))) is recommended."),
+                           button: Callout.Button(title: String(localized: "Use \(whole(String(localized: "60 fps")))"), spoken: String(localized: "Use 60 frames per second"), change: nil))
         }
         return Callout(text: String(localized: "The link to \(mac) is too slow for a steady picture, even at Low."), button: nil)
     }

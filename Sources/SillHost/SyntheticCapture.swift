@@ -77,6 +77,7 @@ final class SyntheticCapture: @unchecked Sendable {   // state is confined to `q
     /// runs Sill's whole pipeline on real captured frames, such as a 120 Hz virtual display a test tool made.
     static let fromDisplay: CGDirectDisplayID? = ProcessInfo.processInfo.environment["SILL_TEST_SYNTHETIC_DISPLAY"].flatMap { UInt32($0) }
     private var feed: DisplayFeed?
+    var isRunning: Bool { timer != nil || feed != nil }   // main actor, as start and stop
 
     /// `displayHz` and `sills`: the display the pattern stands for, its refresh rate and whether it is Sill's own.
     /// `hdr` (TEST ONLY, SILL_TEST_HDR): each frame drawn as ever, then turned into a 10-bit one in that curve (HDRTestFrame).

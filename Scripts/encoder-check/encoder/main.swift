@@ -47,8 +47,9 @@ func capturingStdout(_ body: () -> Void) -> String {
     return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
 }
 
-func makeEncoder(software: Bool = false, quiet: Bool = false) -> HEVCEncoder {
-    try! HEVCEncoder(width: 16, height: 16, fps: 60, bitrate: 1_000_000, prioritizeSpeed: false, software: software, quiet: quiet)
+func makeEncoder(software: Bool = false, quiet: Bool = false, initialAverage: Int? = nil) -> HEVCEncoder {
+    try! HEVCEncoder(width: 16, height: 16, fps: 60, bitrate: 1_000_000, prioritizeSpeed: false, software: software, quiet: quiet,
+                     initialAverage: initialAverage)
 }
 
 /// Output times, thread-safe.
@@ -388,6 +389,144 @@ if !onlyE7 {
         expect(r.forced.count == 1 && (r.forced.first?.seq ?? 0) > base + 11, "while repaints go on: forced \(r.forced.map { $0.seq - base }), not one later repaint")
         expect(Set(seqs).count == seqs.count, "while repaints go on: a picture went in twice (a re-encode)")
     }
+}
+
+// E9: Automatic Quality's `setAverage`: the running session is told its average once, before the next frame, and nothing else; no keyframe, no new
+// session; never more than it was made with; a session that replaces it inherits the adjusted average.
+if !onlyE7 {
+    FakeVT.reset()
+    let enc = makeEncoder(), session = FakeVT.lastSession
+    let capture = DispatchQueue(label: "capture.e9", qos: .userInteractive)
+    let blockLock = NSLock()
+    var blocked = false
+    enc.linkHasRoom = { _ in blockLock.withLock { !blocked } }
+    /// What `s` was told after its first encode call.
+    func later(_ s: Int) -> [(key: String, value: Int?, calls: Int)] {
+        FakeVT.lock.run { FakeVT.told.filter { $0.session == s && $0.calls > 0 }.map { ($0.key, $0.value, $0.calls) } }
+    }
+    feed(enc, count: 10, from: 0, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    expect(later(session).isEmpty, "told \(later(session)) with nothing asked")
+    enc.setAverage(400_000); enc.setAverage(400_000)
+    Thread.sleep(forTimeInterval: 0.02)
+    expect(later(session).isEmpty, "told before a frame came")
+    feed(enc, count: 10, from: 10, capture: capture)
+    enc.setAverage(5_000_000)
+    feed(enc, count: 5, from: 20, capture: capture)
+    enc.setAverage(400_000)
+    feed(enc, count: 5, from: 25, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    print("told while it ran: \(later(session).map { "\($0.key) \($0.value ?? -1) after \($0.calls)" }.joined(separator: ", "))")
+    expect(later(session).map(\.key).allSatisfy { $0 == "AverageBitRate" }, "told something else than the average")
+    expect(later(session).map { $0.value ?? -1 } == [400_000, 1_000_000, 400_000], "averages \(later(session).map { $0.value ?? -1 })")
+    // (A frame that finds the place taken may be replaced by the next: one fewer.)
+    let at = later(session).map(\.calls)
+    expect(at.count == 3 && zip(at, [10, 20, 25]).allSatisfy { ($1 - 2...$1).contains($0) }, "told after \(at) frames, not about 10, 20 and 25")
+    expect(FakeVT.callsOf(session).dropFirst().allSatisfy { !$0.forced }, "a keyframe was asked for")
+
+    // Motion stops while the link holds the encoder. No encoded delta is lost, and only the
+    // newest capture crosses when the link frees up. It uses the same prediction chain.
+    blockLock.withLock { blocked = true }
+    let n = FakeVT.callsOf(session).count
+    feed(enc, count: 6, from: 100, capture: capture)
+    expect(FakeVT.callsOf(session).count == n, "a capture reached the encoder while the link held it")
+    blockLock.withLock { blocked = false }
+    Thread.sleep(forTimeInterval: 0.08)
+    let last = FakeVT.callsOf(session).dropFirst(n)
+    expect(last.map(\.seq) == [105], "the hold encoded \(last.map(\.seq)), not the last capture alone")
+    expect(last.allSatisfy { !$0.forced }, "a pre-encode hold broke the reference chain")
+    // Another session takes over (here for the layers): made with the adjusted average before it is
+    // prepared, and the bit rate still caps its peak limit.
+    enc.setLayers(true)
+    Thread.sleep(forTimeInterval: 0.1)
+    feed(enc, count: 10, from: 200, capture: capture)
+    Thread.sleep(forTimeInterval: 0.05)
+    let next = FakeVT.lastSession
+    let averages = FakeVT.lock.run { FakeVT.told.filter { $0.session == next && $0.key == "AverageBitRate" } }
+    let limits = FakeVT.lock.run { FakeVT.told.filter { $0.session == next && $0.key == "DataRateLimits" } }
+    expect(next == session + 1, "no new session")
+    expect(averages.map { $0.value ?? -1 } == [400_000] && averages.allSatisfy { $0.calls == 0 && !$0.prepared }, "the new session was told \(averages)")
+    expect(limits.compactMap(\.limits) == [[125_000, 1]] && limits.first.map { !$0.prepared } == true, "the new session's peak limit \(limits)")
+    withExtendedLifetime(enc) {}
+}
+
+// E10: a slow AverageBitRate property call on a frame's way in is not part of the frame's encode
+// time, and a property call that never returns still fires the watchdog (and its frame is not
+// encoded after the session was given up on).
+if !onlyE7 {
+    // An initial average is set at creation, before preparation; the peak limit stays the
+    // encoder's bit rate, and a value above it is clamped to it.
+    FakeVT.reset()
+    do {
+        let enc = makeEncoder(initialAverage: 400_000), session = FakeVT.lastSession
+        let averages = FakeVT.lock.run { FakeVT.told.filter { $0.session == session && $0.key == "AverageBitRate" } }
+        let limits = FakeVT.lock.run { FakeVT.told.filter { $0.session == session && $0.key == "DataRateLimits" } }
+        expect(averages.map { $0.value ?? -1 } == [400_000] && averages.first.map { !$0.prepared && $0.calls == 0 } == true,
+               "an initial average was told after preparation or more than once: \(averages)")
+        expect(limits.compactMap(\.limits) == [[125_000, 1]] && limits.first.map { !$0.prepared } == true,
+               "the initial average changed the peak limit: \(limits)")
+        let capture = DispatchQueue(label: "capture.e10init", qos: .userInteractive)
+        feed(enc, count: 2, from: 700_200, capture: capture)
+        Thread.sleep(forTimeInterval: 0.05)
+        let later = FakeVT.lock.run { FakeVT.told.filter { $0.session == session && $0.key == "AverageBitRate" && $0.calls > 0 } }
+        expect(later.isEmpty, "the running session was told its initial average again: \(later)")
+        expect(enc.averageCeiling == 1_000_000 && enc.averageError == nil, "the initial average changed the ceiling or erred")
+        withExtendedLifetime(enc) {}
+    }
+    FakeVT.reset()
+    do {
+        let enc = makeEncoder(initialAverage: 5_000_000), session = FakeVT.lastSession
+        let averages = FakeVT.lock.run { FakeVT.told.filter { $0.session == session && $0.key == "AverageBitRate" } }
+        let limits = FakeVT.lock.run { FakeVT.told.filter { $0.session == session && $0.key == "DataRateLimits" } }
+        expect(averages.map { $0.value ?? -1 } == [1_000_000], "an initial average above the ceiling was \(averages.map { $0.value ?? -1 })")
+        expect(limits.compactMap(\.limits) == [[125_000, 1]], "the clamped initial average changed the peak limit: \(limits)")
+        withExtendedLifetime(enc) {}
+    }
+
+    FakeVT.reset()
+    do {
+        FakeVT.lock.run { FakeVT.propertyStatus = { key, number in key == "AverageBitRate" && number == 400_000 ? -1 : noErr } }
+        let rejected = try? HEVCEncoder(width: 16, height: 16, fps: 60, bitrate: 1_000_000,
+                                       prioritizeSpeed: false, initialAverage: 400_000)
+        let refusedSession = FakeVT.lastSession
+        expect(rejected == nil, "the session started despite refusal of its protected average")
+        expect(FakeVT.lock.run { FakeVT.invalidated[refusedSession]?.held == 0 },
+               "the rejected startup session was not discarded before encoding")
+        withExtendedLifetime(rejected) {}
+    }
+
+    FakeVT.reset()
+    let enc = makeEncoder()
+    let session = FakeVT.lastSession
+    FakeVT.lock.run { FakeVT.propertyDelay = { s, key, calls in s == session && key == "AverageBitRate" && calls == 0 ? 0.35 : 0 } }
+    let hung = Shared(false)
+    enc.onHung = { hung.value = true }
+    enc.setAverage(400_000)
+    let capture = DispatchQueue(label: "capture.e10a", qos: .userInteractive)
+    feed(enc, count: 1, from: 700_000, capture: capture)
+    Thread.sleep(forTimeInterval: 0.7)
+    let times = enc.takeEncodeTimes()
+    let calls = FakeVT.callsOf(session)
+    print("a 350 ms AverageBitRate call before its frame: encode longest \(times.map { String(format: "%.0f ms", $0.longestMs) } ?? "none"), watchdog \(hung.value ? "fired" : "quiet"), \(calls.count) encode calls")
+    expect(!hung.value && times != nil && times!.longestMs < 150, "a slow AverageBitRate call counted in the frame's encode time: \(times.map { String(format: "%.0f ms", $0.longestMs) } ?? "none")")
+    expect(calls.count == 1, "the frame after a slow AverageBitRate call went in \(calls.count) times, not 1")
+    withExtendedLifetime(enc) {}
+
+    FakeVT.reset()
+    let stuck = makeEncoder(), stuckSession = FakeVT.lastSession
+    FakeVT.lock.run { FakeVT.propertyDelay = { s, key, calls in s == stuckSession && key == "AverageBitRate" && calls == 0 ? 2.8 : 0 } }
+    let t0 = CACurrentMediaTime()
+    let hungAt = Shared<Double?>(nil)
+    stuck.onHung = { hungAt.value = CACurrentMediaTime() - t0 }
+    stuck.setAverage(400_000)
+    let stuckCapture = DispatchQueue(label: "capture.e10b", qos: .userInteractive)
+    feed(stuck, count: 1, from: 700_100, capture: stuckCapture)
+    Thread.sleep(forTimeInterval: 3.1)
+    let stuckCalls = FakeVT.callsOf(stuckSession)
+    print("a 2.8 s AverageBitRate call before hand-over: hung at \(hungAt.value.map { String(format: "%.2f s", $0) } ?? "never"), \(stuckCalls.count) encode calls")
+    expect(hungAt.value.map { $0 > 1.3 && $0 < 2.3 } == true, "a stuck AverageBitRate call: watchdog at \(hungAt.value ?? -1) s, not about 1.5 s")
+    expect(stuckCalls.isEmpty, "the frame went into the dead session after its stuck AverageBitRate call (\(stuckCalls.count) calls)")
+    withExtendedLifetime(stuck) {}
 }
 
 // E7: a stream whose session settles in the slow state gets a new session in place

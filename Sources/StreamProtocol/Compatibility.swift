@@ -187,6 +187,11 @@ public struct Hello: Codable, Sendable, Equatable {
     /// every device before. A host sends kind 66 only to one that says 1 or more. Set after the initializer.
     public var pqIdentity: Int?
 
+    /// A random UUID for this one connection attempt (AttemptLog.swift): the host reads and validates it
+    /// (canonical lower case) and writes its attempt lines with the same id. Nil from every device
+    /// before, and left out then; a host before it skips the key.
+    public var attempt: String?
+
     public init(appVersion: String? = nil, build: String? = nil, protocol: Int? = nil, device: String? = nil,
                 audio: [String]? = nil, offConsoleView: Int? = nil, files: Int? = nil, name: String? = nil,
                 textFocus: Int? = nil) {

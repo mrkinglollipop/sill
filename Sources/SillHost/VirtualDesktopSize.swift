@@ -66,10 +66,15 @@ package enum VirtualDesktopSize {
     static let fallback = Size(widthPt: 1920, heightPt: 1080, scale: 2)
 
     /// The display for a device whose picture has `space` now (rule A: its viewport's panel; nil: no viewport), in device
-    /// points; nil when it has no two sides that are positive numbers.
-    static func device(space: CGSize?) -> Size? {
-        guard let source = space, usable(source) else { return nil }
-        var w = Double(source.width).rounded(), h = Double(source.height).rounded()
+    /// points; nil when it has no two sides that are positive numbers. `factor` (an iPad's Desktop Size, DesktopDensity's
+    /// factor: 1 Standard, 1.25 More Space, 1.5 Most Space) gives the space that many times the points each way before
+    /// the rules below, in the same shape (a 13-inch iPad Pro upright in Full Screen, 1032 × 1376: More Space
+    /// 1290 × 1720, Most Space 1548 × 2064).
+    static func device(space: CGSize?, factor: Double = 1) -> Size? {
+        guard let source = space, usable(source), factor.isFinite, factor > 0 else { return nil }
+        let f = factor
+        let scaled = f == 1 ? source : CGSize(width: source.width * f, height: source.height * f)
+        var w = Double(scaled.width).rounded(), h = Double(scaled.height).rounded()
         w = max(w, 1); h = max(h, 1)
         let short = min(w, h)
         if short < Double(minSide) {
@@ -175,12 +180,17 @@ package enum VirtualDesktopSize {
 
     /// The Virtual Desktop for a device whose picture has `space` (rule A) on `screen`: an iPhone's pixel for pixel
     /// (`phone`), unless macOS did not keep that size this run (`refused`, its ids: the size that works then, as for an
-    /// iPad); an iPad's, and a device's that says nothing of its screen, `device(space:)` as before.
-    static func device(space: CGSize?, screen: Screen?, refused: Set<String> = []) -> Size? {
+    /// iPad); an iPad's at its own density (`density`: DesktopDensity, More Space and Most Space in the same shape), or
+    /// the size that worked when macOS did not keep that one this run (`refused`); and a device's that says nothing of
+    /// its screen, `device(space:)` as before. An iPhone keeps its pixel-for-pixel desktop whatever `density` says.
+    static func device(space: CGSize?, screen: Screen?, refused: Set<String> = [], factor: Double = 1) -> Size? {
         if let space, let screen, screen.phone, let s = phone(space: space, scale: screen.scale), !refused.contains(id(s)) {
             return s
         }
-        return device(space: space)
+        let standard = device(space: space)
+        guard let space, screen?.phone != true, factor != 1, let wanted = device(space: space, factor: factor),
+              !refused.contains(id(wanted)) else { return standard }
+        return wanted
     }
 
     /// The words a made or followed iPhone desktop's line adds about its pixels: "1179×2379 px; pixel for pixel", or
@@ -533,19 +543,21 @@ package enum VirtualDesktopSize {
         package init(wide: Int, high: Int) { self.wide = wide; self.high = high }
     }
 
-    /// The backing of a display that follows a device, in pixels a side: 4096, the widest picture every Mac's encoder
-    /// takes (#295), so no size it is followed to is wider than the encoder takes. It holds every space any iPhone or iPad
-    /// gives in a layout of its own, either way round, at 2x under the 800-point floor (`device(space:)`): the widest, an
-    /// iPhone's on its side with its controls showing, 734 × 296 points on an iPhone 12 to 14 and 16e, is 1984 × 800, 3968
-    /// pixels (an iPhone 15 Pro's 718 × 299 is 1921 × 800; held upright with Full Screen, 393 × 793 is 800 × 1614, 3228
-    /// pixels; an iPad Pro 13-inch's 1376 × 1032 is 2752). Only a window much wider (or taller) than any screen, a shape
-    /// past 2.56 : 1 (2048 × 800 points), as Stage Manager or Split View can make on an iPad, does not fit: it waits for
-    /// the next make. A square of it is 64 MiB at 4 bytes a pixel if macOS keeps it whole (not measured); the stage's own
-    /// display is made larger than that for every window an iPad mini streams (its envelope, 2234 points square at 2x for
-    /// a 1117-point panel, is its mode, not only its backing). Run 4's backing, a square of the longest size among the
+    /// The backing of a display that follows a device, in pixels a side: 4128, the widest picture an iPad Pro 13-inch
+    /// draws at Most Space (2064 × 1548 points at 2x, 4128 × 3096 pixels; DesktopDensity), past the 4096 pixels a Mac's
+    /// encoder takes at once (#295, the capture is held to the iPad's own pixels anyway), so a display made at Standard
+    /// follows in place to Most Space and back, and turns while there. It holds every space any iPhone or iPad gives in a
+    /// layout of its own, either way round, at 2x under the 800-point floor (`device(space:)`): the widest, an iPhone's
+    /// on its side with its controls showing, 734 × 296 points on an iPhone 12 to 14 and 16e, is 1984 × 800, 3968 pixels
+    /// (an iPhone 15 Pro's 718 × 299 is 1921 × 800; held upright with Full Screen, 393 × 793 is 800 × 1614, 3228 pixels; an
+    /// iPad Pro 13-inch's 1376 × 1032 is 2752). Only a window much wider (or taller) than any screen, a shape past
+    /// 2.56 : 1 (2048 × 800 points), as Stage Manager or Split View can make on an iPad, does not fit: it waits for the
+    /// next make. A square of it is about 65 MiB at 4 bytes a pixel if macOS keeps it whole (not measured); the stage's
+    /// own display is made larger than that for every window an iPad mini streams (its envelope, 2234 points square at 2x
+    /// for a 1117-point panel, is its mode, not only its backing). Run 4's backing, a square of the longest size among the
     /// devices connected when it was made, at least 3072, left an iPhone held upright beyond an iPad's display (3228 px):
     /// Noah's first try, 2026-11-24.
-    static let backingCap = 4096
+    static let backingCap = 4128
 
     /// The backing a display made at `made` gets: its own pixels; and, when it follows a device (This device: `follows`),
     /// a square of `backingCap` pixels, never less than its own pixels each way, so the device it is made for, and any
@@ -610,12 +622,15 @@ package enum VirtualDesktopSize {
         /// The one it is for shows it again (back from a window or another stop): the space it has now, which may still
         /// change as what streams changed its arrangement (an iPhone's Larger Picture).
         case shown
+        /// The person chose another Desktop Size on the iPad itself (More Space, Most Space or Standard): a tap in its
+        /// Settings, taken at once like its controls.
+        case density
 
         /// How long the space must keep a new size before it is taken: none for a tap or another device, `Follow.settle`
         /// for a turn of the hand, a device that cannot tell, or the Desktop shown again.
         var settle: Double {
             switch self {
-            case .controls, .device: return 0
+            case .controls, .device, .density: return 0
             case .room, .unknown, .shown: return Follow.settle
             }
         }
@@ -884,8 +899,9 @@ package enum VirtualDesktopSize {
 
         /// The detail line a follow in place prints before its outcome: "Virtual Desktop: in place: applySettings: with
         /// 800×1218 alone answered YES at +285 ms; at 1600×2436 @1× at +318 ms; …". `said`: a test host's, nothing made.
-        func traceLine(said: Bool) -> String {
-            "Virtual Desktop: in place" + (said ? " (TEST ONLY: said, the display as the probes measured it)" : "") + ": "
+        /// `display`: whose follow it is ("Headless display" for a Mac with no screen's only display).
+        func traceLine(said: Bool, display: String = "Virtual Desktop") -> String {
+            "\(display): in place" + (said ? " (TEST ONLY: said, the display as the probes measured it)" : "") + ": "
                 + trace.joined(separator: "; ") + "."
         }
     }
@@ -909,6 +925,7 @@ package enum VirtualDesktopSize {
         case .room(turned: false), .controls(hidden: nil), .unknown: what = "\(device)'s picture changed size"
         case .device: what = "\(device) shows it now"
         case .shown: what = "\(device) shows it again"
+        case .density: what = "\(device) chose another Desktop Size"
         }
         let size = "\(to.widthPt)×\(to.heightPt) pt"
         let next = "the next one is made at \(size)."
@@ -1176,6 +1193,8 @@ package enum VirtualDesktopSize {
         var mainKept = false
         var mainFollow = false
         var makeRefused = false
+        /// TEST ONLY: how many headless-display makes fail before one works (0 or nil: none): SILL_TEST_VD_STEPS=make-fails-N.
+        var makeFails: Int?
         var madeHz: Int?
         /// Another Color in place (VirtualDesktopColor.TestTold): `applySettings:` answers NO; the apps that are open are never
         /// told; or they are told of the plain change.
@@ -1185,10 +1204,10 @@ package enum VirtualDesktopSize {
         var appsKeep = false
         init(switchRefused: Bool = false, stuck: Bool = false, late: Bool = false, shortOneX: Bool = false, rateRefused: Bool = false,
              main: Bool = false, mainKept: Bool = false, mainFollow: Bool = false,
-             makeRefused: Bool = false, madeHz: Int? = nil, appsKeep: Bool = false) {
+             makeRefused: Bool = false, makeFails: Int? = nil, madeHz: Int? = nil, appsKeep: Bool = false) {
             self.switchRefused = switchRefused; self.stuck = stuck; self.late = late; self.shortOneX = shortOneX
             self.rateRefused = rateRefused; self.main = main; self.mainKept = mainKept; self.mainFollow = mainFollow
-            self.makeRefused = makeRefused; self.madeHz = madeHz; self.appsKeep = appsKeep
+            self.makeRefused = makeRefused; self.makeFails = makeFails; self.madeHz = madeHz; self.appsKeep = appsKeep
         }
     }
 
@@ -1215,6 +1234,8 @@ package enum VirtualDesktopSize {
             case "main-kept": k.main = true; k.mainKept = true
             case "main-follow": k.main = true; k.mainFollow = true
             case "make-refused": k.makeRefused = true
+            case let w where w.hasPrefix("make-fails-") && Int(w.dropFirst(11)).map({ $0 >= 1 && $0 <= 20 }) == true:
+                k.makeFails = Int(w.dropFirst(11))
             case "color-refused": k.colorRefused = true
             case "color-untold": k.colorUntold = true
             case "color-told": k.colorTold = true
@@ -1224,7 +1245,7 @@ package enum VirtualDesktopSize {
             }
         }
         guard unknown.isEmpty else {
-            return (TestKnobs(), "\(testStepsVariable)=\(raw) ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated by commas.")
+            return (TestKnobs(), "\(testStepsVariable)=\(raw) ignored: it takes switch-refused, stuck, late, short-1x, rate-refused, main, main-kept, main-follow, make-refused, make-fails-N (1 to 20), color-refused, color-untold, color-told, apps-keep and made-30 (24 to 120), separated by commas.")
         }
         return (k, "Test Virtual Desktop: its said display's steps: \(raw) (\(testStepsVariable)), not as the probes measured them.")
     }

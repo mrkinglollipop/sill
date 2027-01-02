@@ -27,6 +27,9 @@ struct FullScreenEdges: UIViewRepresentable {
     /// The window's safe area, as it changes (the swipe in's preview lands where the shown layout will be,
     /// the status bar's room included).
     var onInsets: (UIEdgeInsets) -> Void = { _ in }
+    /// The places the Edge tab, its menu and its Screens panel own (EdgeTabClaims, in the window's space): the
+    /// swipe in lets a touch landing inside one go at its landing.
+    var claims: (CGPoint) -> Bool = { _ in false }
 
     func makeUIView(context: Context) -> Anchor { Anchor() }
 
@@ -39,6 +42,7 @@ struct FullScreenEdges: UIViewRepresentable {
         anchor.onShake = onShake
         anchor.onCoverage = onCoverage
         anchor.onInsets = onInsets
+        anchor.reveal.claimed = claims
         anchor.reportCoverage()
     }
 

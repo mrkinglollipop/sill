@@ -18,7 +18,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 out="$root/.build/audio"
 cd "$root"
-host_files=(StreamServer Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
+host_files=(StreamServer AwayPolicy Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
             HostIdentity HostLog InterfaceSnapshot KeyStrokes LineBudget LinkJudge ListenerRetry LockPolicy OriginPolicy PairingWindow PenTablet TextFocusWhy
             PointerControl PointerWatch PrivacyPolicy RefusalSummary ServiceRefresh StallRun Stats TestHooks VirtualDesktopSize
             AnswerWithin AudioPipeline AudioSourceRule AudioQuiet SyntheticAudio TestTone)
@@ -33,7 +33,7 @@ host_files+=(NativeTouchPolicy TouchscreenReports CaptureScale)
 host_files+=(FilterLog FilterSigns)
 # Why a device's input goes nowhere (#730) is LostInput's, which NativeTouchPolicy names.
 host_files+=(LostInput)
-host_files+=(DevicePace)
+host_files+=(DevicePace AutoBitrate)
 # A test host's made-up weak link (StreamServer.weakLink, 2026-12-28) is TestLink's.
 host_files+=(TestLink)
 # The home listener's interface rule (StreamServer.makeListener) is ListenerInterfaces'.

@@ -18,6 +18,73 @@ func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) {
     check(a == b, "\(what): \(a)" + (a == b ? "" : " (want \(b))"))
 }
 
+do {
+    var opening = Backlog.RemoteQueue()
+    opening.report(rttMs: 120, now: 1)
+    opening.observe(handed: 24_000, reached: 0, now: 1)
+    opening.observe(handed: 124_000, reached: 100_000, now: 1.5)
+    eq(opening.carriedBits, nil, "an opening at 1.6 Mbps with one RTT in flight is not a 1.6 Mbps bottleneck")
+
+    var remote = Backlog.RemoteQueue()
+    remote.observe(handed: 500_000, reached: 0, now: 10)
+    remote.observe(handed: 625_000, reached: 125_000, now: 10.5)
+    eq(remote.carriedBits, 2_000_000, "away reads the bytes acknowledged on a busy connection")
+    check(remote.fits(waiting: 75_000, frame: 10_000, keyframeBytes: 0, wait: 0.1, rtt: 0.15),
+          "away at 2 Mbps leaves one round trip in flight and up to 200 ms queued")
+    check(!remote.fits(waiting: 80_000, frame: 10_000, keyframeBytes: 0, wait: 0.1, rtt: 0.15),
+          "away at 2 Mbps counts the next frame against the time it would add")
+    check(remote.fits(waiting: 380_000, frame: 5_000, keyframeBytes: 300_000, wait: 0.1, rtt: 0.15),
+          "away one necessary keyframe does not spend its followers' budget")
+    check(!remote.fits(waiting: 10_000, frame: 1_000, keyframeBytes: 0, wait: 0.201, rtt: 0.15),
+          "away does not add behind a message that has already waited too long")
+    remote.observe(handed: 625_000, reached: 625_000, now: 11)
+    remote.observe(handed: 635_000, reached: 625_000, now: 12)
+    remote.observe(handed: 645_000, reached: 635_000, now: 13)
+    eq(remote.carriedBits, 2_000_000, "a sparse stream does not read as a slow link")
+    check(remote.readyForKeyframe(waiting: 41_000, rtt: 0.15),
+          "away can start recovery behind a round trip of flight plus control")
+    check(!remote.readyForKeyframe(waiting: 300_000, rtt: 0.15),
+          "away cannot start another keyframe behind the last one")
+    check(!remote.fits(waiting: 300_000, frame: 15_000, keyframeBytes: 0, wait: 0, rtt: 0.15),
+          "away does not keep a finished keyframe's exemption for unrelated bytes")
+    remote.report(rttMs: 150, now: 20)
+    remote.report(rttMs: 3000, now: 21)
+    eq(remote.roundTrip(now: 22), 0.15, "bufferbloat does not immediately enlarge the allowance")
+    eq(remote.roundTrip(now: 31.5), 0.15, "stale reports are not kept past their sample window")
+
+    remote.sentDelta(bytes: 10_000)
+    check(remote.sourceHasRoom(waiting: 60_000, keyframeBytes: 0, wait: 0.1, rtt: 0.15),
+          "away leaves room for encoded frames that are already in flight")
+    check(!remote.sourceHasRoom(waiting: 70_000, keyframeBytes: 0, wait: 0.1, rtt: 0.15),
+          "away holds raw frames before the next delta would break the reference chain")
+    check(remote.sourceHasRoom(waiting: 71_000, keyframeBytes: 19_000, wait: 0, rtt: 0.15),
+          "away source pacing exempts the leading keyframe but not its followers")
+    remote.sentDelta(bytes: 90_000)
+    for control in [36, 620, 1_100] {
+        check(remote.sourceHasRoom(waiting: control, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+              "away at 2 Mbps can recover from a large delta with \(control) bytes of continuous control in flight")
+        check(remote.fits(waiting: control, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+              "a large probe can actually be sent after video drains behind \(control) control bytes")
+        check(!remote.fits(waiting: control, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0),
+              "another large frame has to wait for the probe to drain")
+    }
+    check(!remote.fits(waiting: 20_000, frame: 80_000, keyframeBytes: 0, wait: 0, rtt: 0, videoDrained: true),
+          "a large unrelated transfer is not treated as a small audio packet or keep-alive")
+    check(!remote.sourceHasRoom(waiting: 1_100, keyframeBytes: 0, wait: 0, rtt: 0),
+          "an oversized delta waits for the previous video, even if only its tail is outstanding")
+    check(!remote.sourceHasRoom(waiting: 33_000, keyframeBytes: 0, wait: 0, rtt: 0),
+          "an undrained queue cannot add a large probe")
+    for mbps in [3, 8, 20] {
+        var link = Backlog.RemoteQueue()
+        link.observe(handed: 8_000_000, reached: 0, now: 1)
+        link.observe(handed: 8_000_000, reached: mbps * 125_000, now: 2)
+        let limit = mbps * 25_000
+        check(link.fits(waiting: limit - 1, frame: 1, keyframeBytes: 0, wait: 0.2, rtt: 0),
+              "away \(mbps) Mbps: admits the same duration, not the same bytes")
+        check(!link.fits(waiting: limit, frame: 1, keyframeBytes: 0, wait: 0.2, rtt: 0),
+              "away \(mbps) Mbps: rejects a byte past the time budget")
+    }
+}
 // MARK: Constants
 
 eq(HomePacing.maxInflight, 2, "steady-state inflight cap is 2 messages")
@@ -1278,6 +1345,33 @@ do {
     } else {
         check(false, "model, a 0.15 Mbit/s link: not dropped as too far behind (\(String(describing: slow.devices[0].evicted)))")
     }
+}
+
+do {
+    func opening(firstACK: Double = 0.12) -> Backlog.OpeningACK {
+        var proof = Backlog.OpeningACK()
+        proof.sent(begin: 0, end: 2_600, at: 0, firstPicture: true)
+        proof.observe(reached: 2_600, rtt: 0.12, at: firstACK)
+        // The other 97.4 KiB in the cumulative count is not an eligible startup message.
+        proof.sent(begin: 100_000, end: 200_000, at: 1)
+        return proof
+    }
+    var strong = opening()
+    strong.observe(reached: 200_000, rtt: 0.12, at: 1.16)
+    check(strong.proven(at: 1.2), "4 Mbps of existing startup ACKs proves room for the opening step")
+    check(!strong.proven(at: 2.7), "startup room expires instead of authorizing a later rise")
+
+    var weakLink = opening()
+    weakLink.observe(reached: 200_000, rtt: 0.12, at: 1.35)
+    check(!weakLink.proven(at: 1.4), "the cumulative ACK gap cannot make a 3 Mbps opening look strong")
+
+    var relay = opening(firstACK: 0.04)
+    relay.observe(reached: 200_000, rtt: 0.12, at: 1.16)
+    check(!relay.proven(at: 1.2), "an ACK before half the receiver RTT proves no opening room")
+
+    var unknown = opening()
+    unknown.observe(reached: 200_000, rtt: nil, at: 1.16)
+    check(!unknown.proven(at: 1.2), "without receiver round-trip evidence the opening stays protected")
 }
 
 print("\nhome-pacing: \(passed) passed, \(failures) failed")

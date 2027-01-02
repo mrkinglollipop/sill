@@ -65,7 +65,7 @@ enum StreamFrameRate {
 
     /// The rate the switch is the reason for, nil when it is not: on a route that counts as away, with the switch on, this
     /// device asked for more than 60 (`wanted`) and the Mac's stream runs faster than 60 (`running`, its own word). When
-    /// the link cannot carry that, 60 fps halves what it must carry, and is what to offer first (AwayCopy.callout).
+    /// the link cannot carry it and there is no lower quality to try, 60 fps is the fallback (AwayCopy.callout).
     static func rateFromSwitch(route: RemoteRoute?, highFrameRateAway: Bool, wanted: Int, running: Int?) -> Int? {
         guard route?.capsFrameRateByDefault == true, highFrameRateAway, wanted > 60, let running, running > 60 else { return nil }
         return running

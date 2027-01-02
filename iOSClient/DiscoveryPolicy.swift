@@ -1117,15 +1117,22 @@ enum DiscoveryPolicy {
     }
 
     /// Whether an automatic remote dial of a lost saved Mac is due now, or when to look again. Never
-    /// while a network or Direct row lists it (the row takes it), never once `redialWindow` has
-    /// passed. Due `remoteWait` after the loss (`directWait`, the wait an automatic reconnect gives
-    /// a Direct row, for a Mac remembered with Direct Wireless on), and not within `networkGrace` of
-    /// the network last listing it, the moment its row went (`NetworkSightings.leftAt`; a Mac the
-    /// network listed moments ago is taken to be blinking, not gone) unless this device's path
-    /// changed since the loss (it left home, or Wi‑Fi became cellular).
+    /// while a network or Direct row lists it, unless that row's dial failed without an answer
+    /// (`homeUnresponsive`: see the fallback rules below). Never once `redialWindow` has passed in
+    /// the background; while the app is in the foreground and still connecting (`foreground`), the
+    /// retries keep going past it. Due `remoteWait` after the loss (`directWait`, the wait an
+    /// automatic reconnect gives a Direct row, for a Mac remembered with Direct Wireless on), and not
+    /// within `networkGrace` of the network last listing it, the moment its row went
+    /// (`NetworkSightings.leftAt`; a Mac the network listed moments ago is taken to be blinking,
+    /// not gone) unless this device's path changed since the loss (it left home, or Wi‑Fi became
+    /// cellular). A listed row that failed without an answer is due at once: Remote is tried instead
+    /// of waiting out the row's redials.
     static func remoteDialDue(listed: Bool, lostAt: Double, networkLeftAt: Double?, rememberedDirect: Bool,
-                              pathChangedSinceLoss: Bool, now: Double) -> (dial: Bool, recheckAt: Double?) {
-        guard !listed, now < lostAt + redialWindow else { return (false, nil) }
+                              pathChangedSinceLoss: Bool, now: Double,
+                              homeUnresponsive: Bool = false, foreground: Bool = false) -> (dial: Bool, recheckAt: Double?) {
+        guard !listed || homeUnresponsive else { return (false, nil) }
+        guard foreground || now < lostAt + redialWindow else { return (false, nil) }
+        if listed { return (true, nil) }
         var due = lostAt + (rememberedDirect ? directWait : remoteWait)
         if !pathChangedSinceLoss, let left = networkLeftAt { due = max(due, left + networkGrace) }
         return now >= due ? (true, nil) : (false, due)
@@ -1134,6 +1141,58 @@ enum DiscoveryPolicy {
     /// The wait before the next automatic remote dial after `failures` failed ones.
     static func remoteRetryDelay(afterFailures failures: Int) -> Double {
         remoteRetry[min(max(failures, 1), remoteRetry.count) - 1]
+    }
+
+    // MARK: A listed home row that stops answering (2026-12-31)
+
+    /// A saved Mac whose listed home row stopped answering may be dialed through the remote door
+    /// instead of waiting out the row's redials: paired, Remote Access allowed, with an address to
+    /// dial, and not a record that asks to pair again (revoked or given a new key).
+    static func remoteFallbackEligible(saved: Bool, pinned: Bool, remoteAllowed: Bool, hasAddress: Bool,
+                                      revoked: Bool, newKey: Bool) -> Bool {
+        saved && pinned && remoteAllowed && hasAddress && !revoked && !newKey
+    }
+
+    /// Whether a home row's dial that did not connect may try the Mac's Remote addresses: only when
+    /// nothing answered (a timeout, no window list, a transient route failure such as a reset, an
+    /// unreachable network or a DNS failure). A goodbye, a TLS failure, something that is not Sill,
+    /// or a refusal by the door (connection refused) is the Mac answering and never falls back.
+    static func homeFallsBack(timedOut: Bool = false, noWindowList: Bool = false, goodbye: String? = nil,
+                              tls: Int32? = nil, posix: Int32? = nil, dns: Int32? = nil, notSill: Bool = false, ready: Bool = false) -> Bool {
+        if goodbye != nil || tls != nil || notSill { return false }
+        if let posix {
+            // A saved Mac can reset after TLS to hide a refusal; preserve the home refusal check.
+            if ready && resets.contains(posix) { return false }
+            switch posix {
+            case ECONNREFUSED: return false
+            case ECONNRESET, ECONNABORTED, EPIPE, ETIMEDOUT, ENETUNREACH, EHOSTUNREACH, ENETDOWN, EHOSTDOWN, EADDRNOTAVAIL:
+                return true
+            default: return false
+            }
+        }
+        if timedOut || noWindowList { return true }
+        return dns != nil
+    }
+
+    /// While a saved Mac's listed home row has failed without an answer, how soon the row is tried
+    /// again (10, 20, 40, then every 60 s, `upWait`) so a row that came back is preferred without
+    /// the two routes alternating quickly. None in the background: the app's return starts again.
+    static func homeProbeDue(failed: Int, lastDialAt: Double?, foreground: Bool, now: Double) -> (dial: Bool, recheckAt: Double?) {
+        guard foreground, failed >= 1, let last = lastDialAt else { return (false, nil) }
+        let due = last + upWait(failures: failed)
+        return now >= due ? (true, nil) : (false, due)
+    }
+
+    /// Which route to dial now when a listed home row has failed without an answer: Remote at once
+    /// for the first fallback, then the home row when its slower probe is due (home preferred), else
+    /// Remote on its retry back-off. Nil when neither is due yet.
+    enum FallbackRoute: Equatable { case home, remote }
+
+    static func fallbackRoute(homeDue: Bool, remoteDue: Bool, remoteTried: Bool) -> FallbackRoute? {
+        if remoteDue && !remoteTried { return .remote }
+        if homeDue { return .home }
+        if remoteDue { return .remote }
+        return nil
     }
 
     // MARK: Pairing at home (docs/home-pairing-plan.md §7.3–7.5)

@@ -94,6 +94,12 @@ final class SillDisplays {
         announced = makeGuard?.willMake(role.rawValue) ?? 0
     }
 
+    /// A make that failed before the private calls could return (a test host's said display; a Mac's own make takes
+    /// the guard's marker back in `make`): the marker goes, and nothing counts as a stop (#380).
+    func makeFailed() {
+        makeGuard?.over(announced)
+    }
+
     /// Makes `role`'s display at `widthPt`×`heightPt` points, `scale` and `refreshHz`, with the role's identity, in place
     /// of the role's old one, which its owner removed first; `otherModes`: more sizes listed beside it (none: macOS lists
     /// such a mode as not usable, probes P2 and P2b); `backing`: pixels each way its backing holds at least, so the live

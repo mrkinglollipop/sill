@@ -30,7 +30,7 @@ git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh:
 # DarkenPolicy's, which brings PrivacyPolicy, HostConfig, VirtualDesktopSize and TestHooks, and a revoked
 # device's pen is PenTablet's; since #536 and #567 a listener tried again is ListenerRetry's and
 # ServiceRefresh's; and since fix-door the icons and thumbnails of a device away wait in CatalogHold.
-host_files=(StreamServer Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
+host_files=(StreamServer AwayPolicy Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
             HostIdentity HostLog InterfaceSnapshot KeyStrokes LineBudget LinkJudge ListenerRetry LockPolicy OriginPolicy PairingWindow PenTablet TextFocusWhy
             PointerControl PointerWatch PrivacyPolicy RefusalSummary ServiceRefresh StallRun Stats TestHooks VirtualDesktopSize)
 # The Mac's sound (docs/audio-plan.md H6): where a side has these, they are compiled in with SILL_AUDIO
@@ -49,7 +49,7 @@ host_files+=(NativeTouchPolicy TouchscreenReports CaptureScale)
 host_files+=(FilterLog FilterSigns)
 # Why a device's input goes nowhere (#730) is LostInput's, which NativeTouchPolicy names.
 host_files+=(LostInput)
-host_files+=(DevicePace)
+host_files+=(DevicePace AutoBitrate)
 # When silence rests (AudioPipeline and StreamServer, 2026-12-23) is AudioQuiet's; a side before it lacks the file.
 host_files+=(AudioQuiet)
 # How long a sound start is waited for (AudioPipeline's AudioStart, #706) is AnswerWithin's.
@@ -119,8 +119,14 @@ side() {
     # lines compile under LINK_JUDGE (summarize.py reads the new build's). One with the sound's files
     # compiles them under SILL_AUDIO.
     local defines="" settings=""
+    if grep -q 'func awaySourceHasRoom' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines='.define("PACING_AWAY_SOURCE")'
+    fi
     if ! grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?' "$pkg/Sources/Harness/StreamServer.swift"; then
-        defines='.define("PACING_SERVE_BEFORE_HOME_PAIRING")'
+        defines="${defines:+$defines, }.define(\"PACING_SERVE_BEFORE_HOME_PAIRING\")"
+    fi
+    if grep -q 'var onLinkSecond' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines="${defines:+$defines, }.define(\"PACING_AWAY_READING\")"
     fi
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"

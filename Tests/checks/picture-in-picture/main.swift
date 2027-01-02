@@ -58,7 +58,14 @@ struct Rng {
 
 // MARK: The constants
 
-eq(P.defaultOn, false, "off by default (the plan's open question 1)")
+eq(P.defaultOn, true, "on by default where the person never chose")
+eq(P.switchOn(stored: nil), true, "never set: the default, on")
+eq(P.switchOn(stored: true), true, "stored on stays on")
+eq(P.switchOn(stored: false), false, "a choice already stored off is kept through updates")
+eq(P.switchOn(stored: "0"), false, "a launch argument's 0, as UserDefaults reads it")
+eq(P.switchOn(stored: "1"), true, "a launch argument's 1")
+eq(P.switchOn(stored: "YES"), true, "a launch argument's YES, as UserDefaults reads it")
+eq(P.switchOn(stored: "no"), false, "a launch argument's no")
 eq(P.pausedLimit, 600, "a pause stops it after 10 minutes, DeviceIdlePolicy.idleLimit's")
 eq(P.endSettle, 0.5, "ended in the background: looked at again half a second later (#379)")
 eq(S.off, S(active: false, paused: false), "off: not active, not paused")
@@ -238,10 +245,12 @@ eq(P.Copy.title, "Picture in Picture", "the switch's title, iOS's own name for i
 check("the footnote names the Mac: \(footnote)", footnote.hasPrefix("Leave Sill while Mac mini’s picture shows"))
 check("the footnote says the sound comes with Send Audio", footnote.contains("with its sound when Send Audio is on"))
 check("the footnote says nothing goes to the Mac from it", footnote.contains("only shows the picture"))
-check("the footnote names iOS's own switch, and no path to it (an iPhone's and an iPad's differ)",
-      footnote.contains("its own Start PiP Automatically setting is on") && !footnote.contains("Settings ›"))
-check("the footnote says iOS on an iPhone and iPadOS on an iPad, and is else the same",
-      footnote.contains(" iOS starts it only") && onPad.contains(" iPadOS starts it only") && onPad.replacingOccurrences(of: "iPadOS", with: "iOS") == footnote)
+check("the footnote names iOS's own switch and where to find it on an iPhone",
+      footnote.contains("Start PiP Automatically") && footnote.contains("Settings › General › Picture in Picture"))
+check("the footnote points an iPad to iPadOS's own place for it",
+      onPad.contains("iPadOS") && onPad.contains("Start PiP Automatically")
+      && onPad.contains("Settings › Multitasking & Gestures › Picture in Picture")
+      && !onPad.contains("Settings › General"))
 check("the footnote has no straight apostrophe", !footnote.contains("'"))
 
 // MARK: The Lifecycle by cases
