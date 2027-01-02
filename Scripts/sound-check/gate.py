@@ -234,7 +234,9 @@ def unlock():
     lock = os.path.join(OUT, "unlock.lock")
     def say(v): open(lock, "w").write(v)
     say("0")
-    host = Host("unlock", {"SILL_TEST_LOCKED_FILE": lock})
+    # This case checks picture/sound ordering and continuity, not the encode rate
+    # of a large Desktop on a busy test Mac. Keep the original packet floors.
+    host = Host("unlock", {"SILL_TEST_LOCKED_FILE": lock, "SILL_TEST_DISPLAYS": "Sound test:640x416@1:60:0,0"})
     try:
         d = Device(host.port, "sound-unlock")
         t0 = d.first(FRAME)

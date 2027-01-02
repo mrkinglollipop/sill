@@ -95,7 +95,13 @@ package enum Backlog {
         /// Measure ACK progress only while bytes wait, not when the source is still or sparse.
         /// A silent sample is not a capacity reading; the elapsed wait decides what to drop.
         package mutating func observe(handed: Int, reached: Int?, now: TimeInterval) {
-            guard let reached, handed - reached >= Self.busyBytes else { sample = nil; return }
+            // ACKs from bytes merely in flight measure what we chose to encode, not link
+            // capacity. Require work queued beyond a round trip before sampling a busy path.
+            let flight = Double(carriedBits ?? Self.startingBits) / 8 * roundTrip(now: now)
+            guard let reached, Double(handed - reached) >= flight + Double(Self.busyBytes) else {
+                sample = nil
+                return
+            }
             guard let was = sample else { sample = (now, reached); return }
             let elapsed = now - was.at
             guard elapsed >= Self.sampleTime else { return }
@@ -114,16 +120,25 @@ package enum Backlog {
             reportedRTT.append((now, Double(rttMs) / 1000))
         }
 
+        func measuredRoundTrip(now: TimeInterval) -> TimeInterval? {
+            reportedRTT.filter { now - $0.at <= 10 }.map(\.seconds).min()
+        }
+
         package func roundTrip(now: TimeInterval) -> TimeInterval {
-            min(0.35, reportedRTT.filter { now - $0.at <= 10 }.map(\.seconds).min() ?? 0.15)
+            min(0.35, measuredRoundTrip(now: now) ?? 0.15)
         }
 
         package mutating func sentDelta(bytes: Int) {
             deltaBytes = deltaBytes.map { ($0 * 3 + bytes) / 4 } ?? bytes
         }
 
-        package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
-            fits(waiting: waiting, frame: 2 * (deltaBytes ?? 8192), keyframeBytes: keyframeBytes, wait: wait, rtt: rtt)
+        package func sourceHasRoom(waiting: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval,
+                                   videoDrained: Bool = false) -> Bool {
+            // An oversized estimate means one frame at a time, not a permanent hold. Only
+            // the drained-video exception below can admit it behind audio or keep-alives.
+            let reserve = min(2 * (deltaBytes ?? 8192), Int(budget(rtt: rtt)))
+            return fits(waiting: waiting, frame: reserve, keyframeBytes: keyframeBytes, wait: wait, rtt: rtt,
+                        videoDrained: videoDrained)
         }
 
         package func readyForKeyframe(waiting: Int, rtt: TimeInterval) -> Bool {
@@ -131,15 +146,79 @@ package enum Backlog {
             return Double(waiting) <= flight + 4096
         }
 
-        package func fits(waiting: Int, frame: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval) -> Bool {
+        private func budget(rtt: TimeInterval) -> Double {
+            Double(carriedBits ?? Self.startingBits) / 8 * (Self.allowance + max(0, rtt))
+        }
+
+        package func fits(waiting: Int, frame: Int, keyframeBytes: Int, wait: TimeInterval, rtt: TimeInterval,
+                          videoDrained: Bool = false) -> Bool {
             guard wait <= Self.allowance else { return false }
             let queued = max(0, waiting - keyframeBytes)
-            let budget = Double(carriedBits ?? Self.startingBits) / 8 * (Self.allowance + max(0, rtt))
-            // One message must make progress on even the lowest link. Do not pile up a second
-            // unbounded message behind it; the ordered stream cannot take an old frame back.
-            return queued == 0 || Double(queued + frame) <= budget
+            // As with a completely idle connection, let one frame measure the link once the
+            // prior video is gone. Audio and keep-alives mean total waiting need not reach zero.
+            // A large control transfer still has to drain first.
+            return queued == 0 || Double(queued + frame) <= budget(rtt: rtt)
+                || (videoDrained && readyForKeyframe(waiting: waiting, rtt: rtt))
         }
     }
+    /// An opening lower bound from the picture and catalog bytes we already send. Count only
+    /// eligible bytes the device acknowledged, over the *whole* time since handing them over.
+    /// Do not subtract the RTT or infer capacity from idle time, local completions or other bytes.
+    struct OpeningACK {
+        private struct Span {
+            var sent: TimeInterval
+            var begin: Int
+            var end: Int
+        }
+
+        private static let window: TimeInterval = 8
+        private static let youngest: TimeInterval = 0.10
+        private static let oldest: TimeInterval = 1.5
+        private var began: TimeInterval?
+        private var firstEnd = 0
+        private var firstAckAfter: TimeInterval?
+        private var spans: [Span] = []
+        private var sampledAt: TimeInterval = -.infinity
+        private var provedAt: TimeInterval = -.infinity
+
+        mutating func sent(begin: Int, end: Int, at now: TimeInterval, firstPicture: Bool = false) {
+            if firstPicture {
+                guard began == nil else { return }
+                began = now
+                firstEnd = end
+            }
+            guard let began, now - began <= Self.window, begin < end else { return }
+            spans.removeAll { now - $0.sent > Self.oldest }
+            spans.append(Span(sent: now, begin: begin, end: end))
+            if spans.count > 128 { spans.removeFirst(spans.count - 128) }
+        }
+
+        mutating func observe(reached: Int?, rtt: TimeInterval?, at now: TimeInterval) {
+            guard let began, now - began <= Self.window, let reached, reached >= 0 else { return }
+            if firstAckAfter == nil, reached >= firstEnd { firstAckAfter = now - began }
+            guard let firstAckAfter, let rtt, rtt > 0, firstAckAfter >= rtt / 2,
+                  now - sampledAt >= 0.04 else { return }
+            sampledAt = now
+            spans.removeAll { now - $0.sent > Self.oldest }
+            var arrived = 0
+            for span in spans.reversed() {
+                let received = max(0, min(span.end, reached) - span.begin)
+                arrived += received
+                let elapsed = now - span.sent
+                if elapsed >= max(Self.youngest, rtt / 2), arrived >= 65_536,
+                   Double(arrived) * 8 >= 4_000_000 * elapsed {
+                    provedAt = now
+                    return
+                }
+            }
+        }
+
+        func proven(at now: TimeInterval) -> Bool {
+            guard let began, now - began <= Self.window else { return false }
+            return now - provedAt <= Self.oldest
+        }
+    }
+
     // MARK: The frames a connection has not taken
 
     /// When each frame a connection has not taken yet was handed to it, oldest first, by a clock that never steps

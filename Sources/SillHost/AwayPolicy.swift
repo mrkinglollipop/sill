@@ -19,19 +19,18 @@ enum AwayPolicy {
         remoteDoor && (origin == .vpn || origin == .internet || origin == .relay)
     }
 
-    /// Whether the away quality is the target: while at least one device is connected and every
-    /// connected device is away; any device at home brings the home quality back. With no device
-    /// connected the flag keeps its last value (`current`): nothing streams then, and the next
-    /// device to register decides, before its catalog goes out.
+    /// The running picture is shared. A watching away device needs that picture to fit its link
+    /// even when another device is watching at home. With nobody watching, keep the choice until
+    /// another device starts watching; devices that leave the picture are not in `devicesAway`.
     static func wanted(devicesAway: [Bool], current: Bool) -> Bool {
-        devicesAway.isEmpty ? current : devicesAway.allSatisfy { $0 }
+        devicesAway.isEmpty ? current : devicesAway.contains(true)
     }
 
     /// The line when the away quality becomes the target: "Away from home: every connected device is
     /// away; streaming at Low · Standard (4 Mbps per 60 fps, points). The home quality stays Pro ·
     /// Retina."
     static func awayLine(_ c: HostConfig) -> String {
-        "Away from home: every connected device is away; streaming at \(title(c.awayBitrate, c.awayCaptureScale)) "
+        "Away from home: a device away from home is watching; streaming at \(title(c.awayBitrate, c.awayCaptureScale)) "
             + "(\(HostConfig.mbps(c.awayBitrate)) Mbps per 60 fps, \(scaleWord(c.awayCaptureScale))). "
             + "The home quality stays \(title(c.bitrate, c.captureScale))."
     }

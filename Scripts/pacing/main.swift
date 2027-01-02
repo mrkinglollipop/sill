@@ -75,6 +75,7 @@ let seconds = Double(value("--seconds", "60"))!
 let logPath = value("--log", "")
 let home = args.contains("--home")
 let plain = home || args.contains("--plain")
+let remoteLAN = args.contains("--remote-lan")
 /// "T:kf:delta,T:kf:delta": at T seconds, the sizes change (a settings change: Pro → Low).
 let schedule: [(t: Double, kf: Int, delta: Int)] = value("--sizes-at", "").split(separator: ",").compactMap {
     let p = $0.split(separator: ":"); guard p.count == 3 else { return nil }
@@ -151,6 +152,15 @@ server.onClientLinkChanged = { _, v in
     if v.state == .stalled { parts.append("\(LinkJudge.bytes(v.waiting)) waiting") }
     if v.state != .fine { parts.append(suggestion.map { "suggesting \(LinkJudge.title($0))" } ?? "nothing lower") }
     print("Link: \(v.state)\(v.reset ? " (reset)" : "") (\(parts.joined(separator: "; ")))")
+}
+#endif
+#if PACING_AWAY_READING
+if args.contains("--report-away-seconds") {
+    server.onLinkSecond = { samples in
+        for (_, sample, _) in samples {
+            print("Away second: age \(sample.ageMs.map { "\($0) ms" } ?? "none")")
+        }
+    }
 }
 #endif
 server.onClientCountChanged = { n in Stats.shared.activeClients = n }
@@ -244,7 +254,9 @@ door.newConnectionHandler = { c in
                 // From this Mac's loopback, as through a tunnel program here; with bottleneck.py --tell, or --link, the path is one
                 // whose TCP ends at the device, as a VPN's does (CatalogHold tells the two apart).
                 let direct = ProcessInfo.processInfo.environment["PACING_HIDDEN"] != nil || !linkWords.isEmpty
-                let route = ClientRoute.remote(origin: direct ? .vpn : .relay, label: "through Tailscale", fingerprint: Data([1, 2, 3]), name: "harness")
+                let route = ClientRoute.remote(origin: remoteLAN ? .lan : direct ? .vpn : .relay,
+                                               label: remoteLAN ? "by address" : "through Tailscale",
+                                               fingerprint: Data([1, 2, 3]), name: "harness")
                 #if PACING_SERVE_BEFORE_HOME_PAIRING
                 server.serve(c, route: route)
                 #else

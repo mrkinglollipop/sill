@@ -187,7 +187,7 @@ final class Fixture {
         await select(source, bringForward: true, why: why, caller: caller, device: device)
     }
     func select(_ source: Source, bringForward: Bool = false, why: Why? = nil,
-                rateOnly: Bool = false, caller: String = #function, device: AnyObject? = nil) async {
+                elective: Bool = false, caller: String = #function, device: AnyObject? = nil) async {
         guard !switching, !shuttingDown, canServePicturePick(source, device: device) else { return }
         let why = why ?? .other(caller: caller)
         selectionRevision += 1

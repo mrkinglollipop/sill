@@ -30,7 +30,7 @@ git rev-parse --verify --quiet "$base^{commit}" > /dev/null || { echo "build.sh:
 # DarkenPolicy's, which brings PrivacyPolicy, HostConfig, VirtualDesktopSize and TestHooks, and a revoked
 # device's pen is PenTablet's; since #536 and #567 a listener tried again is ListenerRetry's and
 # ServiceRefresh's; and since fix-door the icons and thumbnails of a device away wait in CatalogHold.
-host_files=(StreamServer Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
+host_files=(StreamServer AwayPolicy Backlog CableLink CatalogHold ClientLink DarkenPolicy DeviceGate DeviceNote DirectRest Door DoorPolicy HomePacing HostConfig
             HostIdentity HostLog InterfaceSnapshot KeyStrokes LineBudget LinkJudge ListenerRetry LockPolicy OriginPolicy PairingWindow PenTablet TextFocusWhy
             PointerControl PointerWatch PrivacyPolicy RefusalSummary ServiceRefresh StallRun Stats TestHooks VirtualDesktopSize)
 # The Mac's sound (docs/audio-plan.md H6): where a side has these, they are compiled in with SILL_AUDIO
@@ -124,6 +124,9 @@ side() {
     fi
     if ! grep -q 'func serve(_ connection: NWConnection, route: ClientRoute, hello: Hello?' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"PACING_SERVE_BEFORE_HOME_PAIRING\")"
+    fi
+    if grep -q 'var onLinkSecond' "$pkg/Sources/Harness/StreamServer.swift"; then
+        defines="${defines:+$defines, }.define(\"PACING_AWAY_READING\")"
     fi
     if grep -q 'var onClientLinkChanged' "$pkg/Sources/Harness/StreamServer.swift"; then
         defines="${defines:+$defines, }.define(\"LINK_JUDGE\")"

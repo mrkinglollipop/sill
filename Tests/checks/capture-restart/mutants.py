@@ -161,7 +161,7 @@ WIRING = [
     ("W4 does not interrupt on last disconnect", "StreamCoordinator", "                    self.capture.cancelPendingStart()\n", ""),
     ("W5 never flushes a still frame", "WindowCapture", "self?.flushPendingFrame(for: stream)", "()"),
     ("W6 drops the abandoned audio output receiver", "CaptureLeftoverOwner", "Entry(of: of, stream: stream, output: output", "Entry(of: of, stream: stream, output: stream"),
-    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(demand.source, why: .captureBack, rateOnly: rateOnly)", "return"),
+    ("W7 lets the device alone prompt recovery", "StreamCoordinator", "await self.select(demand.source, why: encoderReadyAt == nil ? .captureBack : .encoderRetry)", "return"),
     ("W8 starts during the app's pre-quit wait", "StreamCoordinator", "        CaptureLeftoverOwner.shared.beginQuit()\n", ""),
     ("W9 ignores the first abandoned audio sample", "AudioCapture", "guard owner.sampled(stream),", "guard true,"),
     ("W10 accepts an old capture's HDR notice", "StreamCoordinator", "self.capture.filterStream === stream,", "true,"),
@@ -178,7 +178,7 @@ WIRING = [
 
     ("W17 forgets whose picture was deferred", "StreamCoordinator", "device: selecting?.device, why: selecting?.why",
      "device: nil, why: selecting?.why"),
-    ("W18 probes even when no device takes the picture", "StreamCoordinator", "if watching, !self.switching", "if !self.switching"),
+    ("W18 probes even when no device takes the picture", "StreamCoordinator", "if watching, !waitForEncoder, !self.switching", "if !waitForEncoder, !self.switching"),
     ("W19 blocks an owed rollback during the replacement start", "StreamCoordinator",
      "guard headlessFitCanRun || mismatch else", "guard headlessFitCanRun else"),
     ("W20 lets a new capture forget the last committed geometry", "StreamCoordinator",
@@ -200,10 +200,31 @@ WIRING = [
     ("W26 permission retries forget the requester", "StreamCoordinator",
      "await select(source, why: .captureBack, device: requester)", "await select(source, why: .captureBack)"),
     ("W27 a reverted rate still restarts", "StreamCoordinator",
-     "if rateOnly, !self.needsRateChange(source) { break }", ""),
+     "if elective, !self.needsViewerFormatChange(source) { break }", ""),
 
     ("W28 input geometry opens before the peer takes its keyframe", "StreamServer",
      "if error == nil { onTaken?() }", "if error != nil { onTaken?() }"),
+
+    ("W29 a slot replay commits a stale rate", "StreamCoordinator",
+     "} else if elective {\n                        await self.applyViewerFormat()",
+     "} else if elective {\n                        await self.select(source, elective: true)"),
+    ("W30 automatic quality skips permission", "StreamCoordinator",
+     "if let recordingAccess, recordingAccess.settled != .yes {\n            if replay",
+     "if let recordingAccess, false {\n            if replay"),
+    ("W31 Home vetoes the weaker stream", "AwayPolicy", "devicesAway.contains(true)", "devicesAway.allSatisfy { $0 }"),
+    ("W32 a watchdog retry must wait even when hardware returns", "StreamCoordinator",
+     "self.useSoftwareEncoder && MainWork.uptime() < $0", "MainWork.uptime() < $0"),
+
+    ("W33 excludes the joining client until its catalog", "StreamCoordinator",
+     "!revoked.contains(id) && server.pictureWanted(id: id)", "!revoked.contains(id) && connections[id] != nil && server.pictureWanted(id: id)"),
+    ("W34 loses a departed permission pick when the stopped source is still named", "StreamCoordinator",
+     "pendingPermissionPick = hasWorkingPicture ? nil", "pendingPermissionPick = active != .none ? nil"),
+    ("W35 quality replaces the encoder even though the gate is closed", "StreamCoordinator",
+     "if replace, deferElectiveRestart(active, replay: false) { return }", ""),
+    ("W36 the narrow Away-only panel set ignores the Home iPad", "StreamCoordinator",
+     "viewers: watching, displayHz: streamDisplayHz", "viewers: watchingAway, displayHz: streamDisplayHz"),
+    ("W37 a placeholder wrongly waits on the capture gate", "StreamCoordinator",
+     "        if placeholderStreams, !lockAllowed.display { return false }\n", ""),
 
 ]
 if sys.argv[1:]:

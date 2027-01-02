@@ -651,14 +651,15 @@ do {
     }
     let select = body("func select(_ source:", before: "switching = true")
     let hung = body("private func encoderHung(", before: "private func enterSoftwareFallback(")
-    check(select.contains("rateOnly: Bool = false") && select.contains("if rateOnly,") &&
-          hung.contains("await select(active)") && !hung.contains("rateOnly: true"),
+    check(select.contains("elective: Bool = false") && select.contains("if elective,") &&
+          hung.contains("await select(active)") && !hung.contains("elective: true"),
           "a busy permission service never holds back recovery of a hung encoder at a lower rate")
 
-    let geometryWait = select.range(of: "if rateOnly, source == active, deferHeadlessRestart()")
-    let permissionWait = select.range(of: "recordingAccess.settled != .yes")
+    let gate = body("private func deferElectiveRestart(", before: "private func needsViewerFormatChange(")
+    let geometryWait = gate.range(of: "if deferHeadlessRestart()")
+    let permissionWait = gate.range(of: "recordingAccess.settled != .yes")
     check(geometryWait != nil && permissionWait != nil && geometryWait!.lowerBound < permissionWait!.lowerBound &&
-          !hung.contains("deferHeadlessRestart"),
+          !hung.contains("deferElectiveRestart"),
           "a rate replay rechecks geometry before permission; a stopped encoder bypasses both waits")
 
     let desktop = body("private func desktopCapture(", before: "private func desktopStreamForCurtain(")
@@ -669,11 +670,12 @@ do {
 
     let grace = body("private func lookAtVirtualDesktop()", before: "let t = screensLeft.next")
     let displayRate = body("private func restartDesktopAtVirtualDesktopRate(", before: "private func pixelForPixel(")
-    check(grace.contains("await self.select(.desktop, rateOnly: true)") &&
-          displayRate.contains("await select(.desktop)") && !displayRate.contains("rateOnly: true"),
+    check(grace.contains("await self.select(.desktop, elective: true)") &&
+          displayRate.contains("if uneven { await select(.desktop) }") &&
+          displayRate.contains("else { await select(.desktop, elective: true) }"),
           "a remaining viewer's rate can wait but restarting after a real display mode change cannot")
 
-    let refusedStart = body("private func beginPermissionRetry(", before: "private func needsRateChange(")
+    let refusedStart = body("private func beginPermissionRetry(", before: "private func deferElectiveRestart(")
     let captureDecision = body("private func applyCaptureDecision(", before: "private func waitForSwitch(")
     check(refusedStart.contains("await applyCaptureDecision(decision, duringStart: true, device: selecting?.device)") &&
           refusedStart.contains("active = .none") &&

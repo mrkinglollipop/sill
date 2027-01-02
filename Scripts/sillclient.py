@@ -9,6 +9,7 @@ usage: sillclient.py PORT [seconds] [desktop|none|window:ID] [flags...]
   --fps=N            send a viewport asking for N fps right after the select
   --fps-after=N@T    send a second viewport asking for N fps after T seconds
   --set=K=V[,K=V]@T  send a settings change (kind 17) T seconds in, with integer tokens 1, 2, 3...
+  --measure-video=TSV  record receipt time, age, size and keyframe per picture; report real per-second device stats
                      in send order. Keys: maxFPS, bitrate, captureScale, prioritizeSpeed,
                      virtualDisplay, directWireless, sendAudio, virtualDesktop, virtualDesktopApps (Open
                      Apps on the Virtual Desktop), fillPicture; booleans accept 1/0/true/false/on/off
@@ -884,7 +885,7 @@ try:
         elif a not in ("--junk", "--stats", "--tls", "--pads", "--expect-tls-fail", "--menus", "--pointer", "--audio", "--no-select", "--pair-ask",
                        "--off-console-view", "--camera-pace", "--wall", "--decline-files", "--ignore-files", "--desktop-pick", "--start-virtual", "--start-outright", "--hdr", "--sync-until-still", "--sync-flat",
                        "--nerd-stats", "--nerd-stats-ask", "--text-focus",
-                       "--clipboard", "--clipboard-images", "--pair-ask=cable", "--pair-cancel", "--pair-plugged") and not a.startswith(("--fps=", "--expect=")):
+                       "--clipboard", "--clipboard-images", "--pair-ask=cable", "--pair-cancel", "--pair-plugged") and not a.startswith(("--fps=", "--expect=", "--measure-video=")):
             raise ValueError(f"unknown flag {a!r}")
     # --pad-script: a type 1 per line.
     script = next((a.partition("=")[2] for a in flags if a.startswith("--pad-script=")), None)
@@ -1257,6 +1258,11 @@ def describe(d):
             + (f" audioNote={d['audioNote']!r}" if d.get("audioNote") else "") + extra)
 
 buf = b""; t0 = time.time(); last = t0; nextping = t0; nextstats = t0
+measure_path = valued("measure-video")
+measure = open(measure_path, "w", buffering=1) if measure_path is not None else None
+measure_ages = []
+measure_rtts = []
+if measure is not None: measure.write(f"# t0 {t0:.6f}\nseconds\tage_ms\tbytes\tkeyframe\n")
 per = {}; tot = {}; frames = 0; keys = 0; kb = 0; kb_sec = 0; rtt = None; first_frame = None; ps_seen = []
 # --dump: what arrived when, and the parameter sets and keyframes themselves (a locked Mac's tests).
 dump_log = open(os.path.join(dump_dir, "messages.tsv"), "w") if dump_dir is not None else None
@@ -1668,6 +1674,11 @@ def bump(k, n=1):
 def stats_message():
     """Kind 12 as a device sends it once a second; with "recording": true while --recording is in force."""
     body = {"fps": 0, "frameAgeMs": 0, "rttMs": 0, "device": device, **({"recording": True} if recording_now else {})}
+    if measure is not None:
+        def middle(samples):
+            return round(sorted(samples)[len(samples) // 2]) if samples else -1
+        body.update(fps=len(measure_ages), frameAgeMs=middle(measure_ages), rttMs=middle(measure_rtts))
+        measure_ages.clear(); measure_rtts.clear()
     if cam_sent > 0:
         # The camera's second, once it has run this session, as a device reports it (ClientStats' camera fields).
         body.update(cameraFps=cam_sec_frames, cameraKbps=cam_sec_bytes * 8 // 1000, cameraDropped=0)
@@ -1955,7 +1966,12 @@ while time.time() - t0 < dur:
             dump_log.write(f"{at:.3f}\t{kind}\t{key}\t{ln}{extra}\n"); dump_log.flush()
         if kind == 1:
             frames += 1; kb += ln / 1024; kb_sec += ln / 1024
-            ages.append((time.time() - ts) * 1000)       # the host's clock is this Mac's: a true age
+            received = time.time()
+            age = (received - ts) * 1000                  # the host's clock is this Mac's
+            ages.append(age)
+            if measure is not None:
+                measure_ages.append(age)
+                measure.write(f"{received - t0:.6f}\t{age:.3f}\t{ln}\t{int(key)}\n")
             w = int((time.time() - t0) // 5); window_frames[w] = window_frames.get(w, 0) + 1
             if key: keys += 1; key_times.append(round(time.time() - t0, 2))
             if first_frame is None:
@@ -1967,6 +1983,7 @@ while time.time() - t0 < dur:
             last_profile = profile
         elif kind == 11:
             rtt = (time.time() - struct.unpack(">d", payload)[0]) * 1000; rtts.append(rtt)
+            if measure is not None: measure_rtts.append(rtt)
         elif kind == 2:
             d = json.loads(payload)
             last_list = d
