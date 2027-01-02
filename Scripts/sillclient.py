@@ -1261,6 +1261,8 @@ buf = b""; t0 = time.time(); last = t0; nextping = t0; nextstats = t0
 measure_path = valued("measure-video")
 measure = open(measure_path, "w", buffering=1) if measure_path is not None else None
 measure_ages = []
+measure_last_frame = None
+measure_gaps = []
 measure_rtts = []
 if measure is not None: measure.write(f"# t0 {t0:.6f}\nseconds\tage_ms\tbytes\tkeyframe\n")
 per = {}; tot = {}; frames = 0; keys = 0; kb = 0; kb_sec = 0; rtt = None; first_frame = None; ps_seen = []
@@ -1678,7 +1680,10 @@ def stats_message():
         def middle(samples):
             return round(sorted(samples)[len(samples) // 2]) if samples else -1
         body.update(fps=len(measure_ages), frameAgeMs=middle(measure_ages), rttMs=middle(measure_rtts))
-        measure_ages.clear(); measure_rtts.clear()
+        if measure_last_frame is not None:
+            open_gap = (time.monotonic() - measure_last_frame) * 1000
+            body["frameGapMs"] = round(max(open_gap, max(measure_gaps, default=0)))
+        measure_ages.clear(); measure_rtts.clear(); measure_gaps.clear()
     if cam_sent > 0:
         # The camera's second, once it has run this session, as a device reports it (ClientStats' camera fields).
         body.update(cameraFps=cam_sec_frames, cameraKbps=cam_sec_bytes * 8 // 1000, cameraDropped=0)
@@ -1971,6 +1976,10 @@ while time.time() - t0 < dur:
             ages.append(age)
             if measure is not None:
                 measure_ages.append(age)
+                arrival = time.monotonic()
+                if measure_last_frame is not None:
+                    measure_gaps.append((arrival - measure_last_frame) * 1000)
+                measure_last_frame = arrival
                 measure.write(f"{received - t0:.6f}\t{age:.3f}\t{ln}\t{int(key)}\n")
             w = int((time.time() - t0) // 5); window_frames[w] = window_frames.get(w, 0) + 1
             if key: keys += 1; key_times.append(round(time.time() - t0, 2))

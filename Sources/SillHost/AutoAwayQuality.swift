@@ -8,12 +8,18 @@ struct AutoAwayQuality {
         var scale: Double
         var rates: [Int]
         var softwareEncoder = false
+        var adaptiveCadence = false
     }
 
     struct Choice: Equatable {
         var bits: Int
         var scale: Double
         var fps: Int
+    }
+
+    struct CadenceLoad {
+        var averageMs: Double
+        var dropped: Int
     }
 
     struct Move {
@@ -45,12 +51,22 @@ struct AutoAwayQuality {
     private var openingMayRise: Bool
     /// The frame-rate ceiling congestion chose, independent of a temporarily lower requested rate.
     private var fpsCeiling: Int?
+    private var fast = false
+    private var cadenceGood = 0
+    private var cadenceAge: Int?
+    private var cadenceWait = 8
+    private var cadenceCooldown = 0
+    private var cadenceDropDue = false
+    private var adaptive: Bool { limits.adaptiveCadence && !limits.softwareEncoder && limits.rates.first == 120 }
+    private var baseRate: Int { adaptive ? 60 : (limits.rates.first ?? 60) }
+    var congestionFPS: Int? { fpsCeiling }
 
     init(limits: Limits, keeping old: AutoAwayQuality? = nil, protectOpening: Bool = false) {
         self.limits = limits
         openingMayRise = !limits.softwareEncoder && (old?.openingMayRise ?? protectOpening)
         if limits.softwareEncoder { wait = 2 * AutoBitrate.firstWait }
-        let rate = limits.rates.first ?? 60
+        let adaptive = limits.adaptiveCadence && !limits.softwareEncoder && limits.rates.first == 120
+        let rate = adaptive ? 60 : (limits.rates.first ?? 60)
         let small = min(limits.scale, 0.67)
         var spatial = [limits.scale]
         if limits.scale > 1 { spatial.append(1) }
@@ -59,7 +75,11 @@ struct AutoAwayQuality {
             + limits.rates.dropFirst().filter { $0 < rate }.map { Shape(scale: small, fps: $0) }
         let previous = old?.choice
         if let old, let previous {
-            let ceiling = old.fpsCeiling ?? (previous.fps < (old.limits.rates.first ?? 60) ? previous.fps : nil)
+            let ceiling = old.fpsCeiling ?? (!old.adaptive && previous.fps < old.baseRate ? previous.fps : nil)
+            fast = adaptive && old.fast && ceiling == nil
+            cadenceWait = old.cadenceWait
+            cadenceCooldown = old.cadenceCooldown
+            cadenceDropDue = fast && old.cadenceDropDue
             let wanted = ceiling.map { min(rate, $0) } ?? rate
             level = shapes.firstIndex { $0.scale <= previous.scale && $0.fps <= wanted } ?? shapes.count - 1
             let chosen = shapes[level]
@@ -83,7 +103,7 @@ struct AutoAwayQuality {
         }
         let shape = shapes[level]
         let opening = previous?.bits ?? (protectOpening ? 1_600_000 : nil)
-        let top = max(1, limits.bitsPer60 * shape.fps / 60)
+        let top = max(1, limits.bitsPer60 * (fast ? 120 : shape.fps) / 60)
         let floor = min(shape.floor, opening ?? shape.floor)
         if let old {
             bits = old.bits
@@ -99,13 +119,13 @@ struct AutoAwayQuality {
 
     var choice: Choice {
         let shape = shapes[level]
-        return Choice(bits: bits.bits, scale: shape.scale, fps: shape.fps)
+        return Choice(bits: bits.bits, scale: shape.scale, fps: fast && shape.fps == 60 ? 120 : shape.fps)
     }
 
-    /// Only network pressure may hold a new viewport below the rate it asks for. Opening at
-    /// 60 because the viewport has not said 120 yet is not such a hold. A temporarily lowered
-    /// request does not erase a congestion ceiling that equals it.
+    /// Congestion holds survive a lower viewport request. An adaptive cadence hold does not
+    /// become a congestion hold merely because the viewer is opening at 60.
     var heldFPS: Int? {
+        if adaptive { return choice.fps }
         if fpsCeiling != nil { return min(choice.fps, shapes[0].fps) }
         return choice.fps == shapes[0].fps ? nil : choice.fps
     }
@@ -125,6 +145,8 @@ struct AutoAwayQuality {
         settle = AutoBitrate.settles
         good = 0
         bits.restarted()
+        cadenceGood = 0
+        cadenceAge = nil
     }
 
     /// Retry a small first frame after a software watchdog stop. Keep any lower choices
@@ -137,17 +159,72 @@ struct AutoAwayQuality {
         _ = step(to: max(level, small), bits: min(choice.bits, 1_600_000), reason: "software encoder stalled")
     }
 
+    /// Remember a fall the elective gate could not admit, not an old upward proposal.
+    mutating func deferCadenceFallback(from proposed: Self) {
+        if fast && !proposed.fast && proposed.cadenceCooldown > 0 { cadenceDropDue = true }
+    }
+
+    /// A different source may have a different encode cost. Keep the congestion holds,
+    /// but do not use the previous picture's proof to open this one at 120.
+    mutating func newPicture() {
+        guard adaptive, fast else { return }
+        fast = false
+        cadenceDropDue = false
+        bits.follow(top: limits.bitsPer60, floor: min(shapes[level].floor, choice.bits))
+    }
+
+    private mutating func setFast(_ high: Bool, reason: String) -> Move {
+        let old = choice
+        fast = high
+        cadenceDropDue = false
+        let shape = shapes[level]
+        bits = AutoBitrate(top: max(1, limits.bitsPer60 * choice.fps / 60),
+                           floor: min(shape.floor, old.bits), starting: old.bits)
+        good = 0
+        cadenceGood = 0
+        cadenceAge = nil
+        if !high {
+            cadenceWait = min(AutoBitrate.mostWait, 2 * cadenceWait)
+            cadenceCooldown = cadenceWait
+        }
+        return Move(from: old, to: choice, why: reason)
+    }
+
     /// Called once per second in motion with the most constrained watching device's link.
-    mutating func close(_ second: AutoBitrate.Second, keyframe: Int, openingHasRoom: Bool = false) -> Move? {
+    mutating func close(_ second: AutoBitrate.Second, keyframe: Int, openingHasRoom: Bool = false,
+                        cadenceHasRoom: Bool = false, cadenceLoad: CadenceLoad? = nil) -> Move? {
+        let motion = (second.capturedFrames ?? 0) >= max(15, choice.fps / 3)
+        let short = LinkJudge.isShort(second.link)
+        if adaptive {
+            if cadenceCooldown > 0 { cadenceCooldown -= 1 }
+            let encoderPressed = cadenceLoad.map { $0.dropped >= 3 || $0.averageMs > 1000 / 120.0 } == true
+            if fast, cadenceDropDue || (motion && (second.cadenceGap || short || encoderPressed)) {
+                let reason = cadenceDropDue ? "deferred cadence fallback" : encoderPressed
+                    ? "encoder pressure at 120 fps" : "picture gap or short link at 120 fps"
+                return setFast(false, reason: reason)
+            }
+        }
         if settle > 0 { settle -= 1; return nil }
         guard second.link.heard, second.crossed, AutoBitrate.hasActivity(second, fps: choice.fps) else {
             good = 0
+            cadenceGood = 0
+            cadenceAge = nil
             return nil
         }
         let before = choice
         if let age = second.ageMs { ages = (ages + [age]).suffix(AutoBitrate.bestOver) }
         let late = second.ageMs.map { $0 > min(ages.min() ?? $0, AutoBitrate.bestMost) + AutoBitrate.lateBy } ?? false
-        let bad = late || LinkJudge.isShort(second.link)
+        let bad = late || short
+        if adaptive, !fast, before.fps == 60, cadenceCooldown == 0, trial == nil, motion, !bad,
+           !second.cadenceGap, cadenceHasRoom, let age = second.ageMs, age <= AutoBitrate.bestMost,
+           let cadenceLoad, cadenceLoad.dropped == 0, cadenceLoad.averageMs <= 0.9 * 1000 / 120.0 {
+            cadenceGood = cadenceAge.map { abs(age - $0) <= 30 ? cadenceGood + 1 : 1 } ?? 1
+            cadenceAge = age
+            if cadenceGood >= AutoBitrate.calm { return setFast(true, reason: "steady picture and room for 120 fps") }
+        } else {
+            cadenceAge = nil
+            cadenceGood = 0
+        }
         let used = Double(AutoBitrate.pictureBytes(second)) * 8 >= AutoBitrate.used * Double(before.bits)
         // A fast link is not enough while the software encoder cannot deliver most of
         // the repaints. A window repainting at 30 still counts when nearly all 30 cross.
@@ -201,7 +278,8 @@ struct AutoAwayQuality {
         let oldLevel = level
         level = newLevel
         let shape = shapes[level]
-        let rate = limits.rates.first ?? 60
+        let rate = baseRate
+        if shape.fps < rate { fast = false }
         if level > oldLevel {
             if shape.fps < rate {
                 fpsCeiling = fpsCeiling.map { min($0, shape.fps) } ?? shape.fps
@@ -210,9 +288,11 @@ struct AutoAwayQuality {
             fpsCeiling = shape.fps == rate ? nil : shape.fps
         }
         // Do not add bandwidth and pixels or rate in the same structural trial.
-        bits = AutoBitrate(top: max(1, limits.bitsPer60 * shape.fps / 60),
+        bits = AutoBitrate(top: max(1, limits.bitsPer60 * choice.fps / 60),
                            floor: min(shape.floor, start), starting: start)
         good = 0
+        cadenceGood = 0
+        cadenceAge = nil
         settle = AutoBitrate.settles
         return Move(from: old, to: choice, why: reason)
     }

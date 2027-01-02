@@ -257,6 +257,9 @@ public struct ClientStats: Codable, Hashable {
     public var device: String       // model name, so several clients can be told apart
     /// The worst frame age of that second, -1 when no frame arrived. nil from an older client.
     public var frameAgeMaxMs: Int?
+    /// Largest interval between video arrivals closed in this report, by a monotonic clock.
+    /// Unlike age this does not depend on clock sync. Nil before two arrivals or on older devices.
+    public var frameGapMs: Int?
     /// The slowest round trip among that second's pongs, -1 when none came back. nil from an older client.
     public var rttMaxMs: Int?
     /// This device records the stream (#284, docs/recording-plan.md): true in every report from the

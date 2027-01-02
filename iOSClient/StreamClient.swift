@@ -637,6 +637,7 @@ final class StreamClient: ObservableObject {
         /// Host encode output → received here, over every frame of the second. Assumes synced
         /// clocks; it is the transport part of latency, not glass-to-glass. nil: no frame arrived.
         var frameAge: MedianMax?
+        var frameGapMs: Int? = nil
         /// Ping round trips, over the pongs that came back during the second. nil: none did.
         var rtt: MedianMax?
         /// The Mac's sound: how far it trailed the picture over the last second the sound closed (ms,
@@ -1796,6 +1797,8 @@ final class StreamClient: ObservableObject {
     private var keyframeCounter = 0
     private var receivedBytes: Int64 = 0
     private var frameAgeSamples: [Double] = []   // ms, one per frame
+    private var lastFrameArrival: TimeInterval?
+    private var frameGapMs: Int?
     private var rttSamples: [Double] = []        // ms, one per pong
     /// A running Connection Test's ear on this queue; nil at every other time. On `queue`.
     private var testProbe: ConnectionProbe?
@@ -6495,6 +6498,11 @@ final class StreamClient: ObservableObject {
             videoBytesCounter += data.count
             if header.isKeyframe { keyframeCounter += 1 }
             let arrival = CACurrentMediaTime()
+            if let previous = lastFrameArrival {
+                let gap = Int(min((arrival - previous) * 1000, Self.sampleCeilingMs).rounded())
+                frameGapMs = max(frameGapMs ?? 0, gap)
+            }
+            lastFrameArrival = arrival
             framesSinceKeyframe = header.isKeyframe ? 0 : framesSinceKeyframe + 1
             if header.isKeyframe, let ps = lastParameterSets {
                 lastKeyframe = (data, ps, header.timestamp, arrival)   // the tile's picture (ConnectionList); its payload, not a copy
@@ -6941,6 +6949,8 @@ final class StreamClient: ObservableObject {
         keyframeCounter = 0
         receivedBytes = 0
         frameAgeSamples.removeAll()
+        lastFrameArrival = nil
+        frameGapMs = nil
         rttSamples.removeAll()
     }
 
@@ -6954,7 +6964,10 @@ final class StreamClient: ObservableObject {
         let fps = elapsed > 0 ? Int((Double(frameCounter) / elapsed).rounded()) : frameCounter
         let audio = sound.takeSecond()
         let bytesPerSecond = elapsed > 0 ? Double(videoBytesCounter) / elapsed : Double(videoBytesCounter)
-        let stats = LinkStats(fps: fps, frameAge: MedianMax(frameAgeSamples), rtt: MedianMax(rttSamples),
+        let openGap = lastFrameArrival.map { Int(min((now - $0) * 1000, Self.sampleCeilingMs).rounded()) }
+        let gap = openGap.map { max(frameGapMs ?? 0, $0) }
+        let stats = LinkStats(fps: fps, frameAge: MedianMax(frameAgeSamples), frameGapMs: gap,
+                              rtt: MedianMax(rttSamples),
                               soundBehindMs: audio.map { $0.behindMs ?? -1 }, soundLate: audio?.late,
                               jitterMs: StatsForNerds.jitter(rttSamples),
                               videoBytes: Int(bytesPerSecond.rounded()),
@@ -6964,6 +6977,7 @@ final class StreamClient: ObservableObject {
         videoBytesCounter = 0
         keyframeCounter = 0
         frameAgeSamples.removeAll(keepingCapacity: true)
+        frameGapMs = nil
         rttSamples.removeAll(keepingCapacity: true)
         if let rtt = stats.rtt { worstRecentRttMs = Double(rtt.max) }
         sound.rtt(median: stats.rtt?.median)

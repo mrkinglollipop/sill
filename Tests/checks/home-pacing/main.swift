@@ -1360,14 +1360,19 @@ do {
     strong.observe(reached: 200_000, rtt: 0.12, at: 1.16)
     check(strong.proven(at: 1.2), "4 Mbps of existing startup ACKs proves room for the opening step")
     check(!strong.proven(at: 2.7), "startup room expires instead of authorizing a later rise")
+    check((strong.recentKbps(at: 3) ?? 0) >= 4_000 && strong.recentKbps(at: 7.2) == nil,
+          "a cadence trial gets a transient measured floor, not permanent startup room")
 
     var weakLink = opening()
     weakLink.observe(reached: 200_000, rtt: 0.12, at: 1.35)
     check(!weakLink.proven(at: 1.4), "the cumulative ACK gap cannot make a 3 Mbps opening look strong")
+    check((weakLink.recentKbps(at: 1.4) ?? 0) > 2_000 && (weakLink.recentKbps(at: 1.4) ?? Int.max) < 3_000,
+          "a slower link produces its own measured floor, not a fixed speed class")
 
     var relay = opening(firstACK: 0.04)
     relay.observe(reached: 200_000, rtt: 0.12, at: 1.16)
     check(!relay.proven(at: 1.2), "an ACK before half the receiver RTT proves no opening room")
+    check(relay.recentKbps(at: 1.2) == nil, "early ACKs also cannot seed a cadence trial")
 
     var unknown = opening()
     unknown.observe(reached: 200_000, rtt: nil, at: 1.16)

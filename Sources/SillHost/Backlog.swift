@@ -89,6 +89,11 @@ package enum Backlog {
         private var deltaBytes: Int?
         private var sample: (at: TimeInterval, reached: Int)?
         private(set) var carriedBits: Int?
+        private var carriedAt = -TimeInterval.infinity
+
+        func recentCarriedKbps(at now: TimeInterval) -> Int? {
+            now - carriedAt <= 4 ? carriedBits.map { $0 / 1000 } : nil
+        }
         private var reportedRTT: [(at: TimeInterval, seconds: TimeInterval)] = []
         package init() {}
 
@@ -112,6 +117,7 @@ package enum Backlog {
             // queue at once, but a faster link can earn more room in several samples.
             let next = max(128_000, bits)
             carriedBits = carriedBits.map { min(next, $0 + $0 / 4) } ?? next
+            carriedAt = now
         }
 
         package mutating func report(rttMs: Int, now: TimeInterval) {
@@ -180,6 +186,11 @@ package enum Backlog {
         private var spans: [Span] = []
         private var sampledAt: TimeInterval = -.infinity
         private var provedAt: TimeInterval = -.infinity
+        private var recentRate: (kbps: Int, at: TimeInterval)?
+
+        func recentKbps(at now: TimeInterval) -> Int? {
+            recentRate.flatMap { now - $0.at <= 6 ? $0.kbps : nil }
+        }
 
         mutating func sent(begin: Int, end: Int, at now: TimeInterval, firstPicture: Bool = false) {
             if firstPicture {
@@ -201,16 +212,17 @@ package enum Backlog {
             sampledAt = now
             spans.removeAll { now - $0.sent > Self.oldest }
             var arrived = 0
+            var best = 0
             for span in spans.reversed() {
                 let received = max(0, min(span.end, reached) - span.begin)
                 arrived += received
                 let elapsed = now - span.sent
-                if elapsed >= max(Self.youngest, rtt / 2), arrived >= 65_536,
-                   Double(arrived) * 8 >= 4_000_000 * elapsed {
-                    provedAt = now
-                    return
+                if elapsed >= max(Self.youngest, rtt / 2), arrived >= 65_536 {
+                    best = max(best, Int(Double(arrived) * 8 / elapsed / 1000))
                 }
             }
+            if best >= 4_000 { provedAt = now }
+            if best > 0, best >= (recentKbps(at: now) ?? 0) { recentRate = (best, now) }
         }
 
         func proven(at now: TimeInterval) -> Bool {

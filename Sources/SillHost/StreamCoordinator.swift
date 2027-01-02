@@ -100,7 +100,17 @@ package final class StreamCoordinator {
         }
     }
     private var awayChoice: AutoAwayQuality.Choice? { awayRunning ? awayAuto?.choice : nil }
-    private var awayHeldFPS: Int? { awayRunning ? awayAuto?.heldFPS : nil }
+    private var awayHeldFPS: Int? {
+        guard awayRunning else { return nil }
+        let watching = watchingScreens
+        if homeWantsHighCadence(watching) { return awayAuto?.congestionFPS }
+        // A viewport can ask for 120 before the next quality sweep. It is not yet a trial.
+        if !useSoftwareEncoder, nominalFPS == 120, awayAuto?.limits.rates.first != 120 {
+            return min(60, awayAuto?.heldFPS ?? 60)
+        }
+        return awayAuto?.heldFPS
+    }
+    private var cadenceReading: (encoder: ObjectIdentifier, at: TimeInterval, load: AutoAwayQuality.CadenceLoad)?
     /// The quality the pipeline runs: the away pair while it runs the away quality (`awayRunning`),
     /// else the home pair (HostConfig.effective).
     private var scale: CGFloat {
@@ -1978,6 +1988,12 @@ package final class StreamCoordinator {
     /// starts never sees a longer stretch than its first second.
     private func sendMacStats(_ counts: [String: Int]) {
         let times = encoder?.takeEncodeTimes()
+        if let encoder, let times {
+            cadenceReading = (ObjectIdentifier(encoder), ProcessInfo.processInfo.systemUptime,
+                              .init(averageMs: times.averageMs, dropped: counts["enc.mailboxDrop"] ?? 0))
+        } else {
+            cadenceReading = nil
+        }
         if testPicture.isRunning {
             testSeconds.append(.init(at: ProcessInfo.processInfo.systemUptime - testBegan, frames: Double(counts["enc.out"] ?? 0),
                                      ms: times?.averageMs, worstMs: times?.longestMs))
@@ -3138,6 +3154,7 @@ package final class StreamCoordinator {
     private func judgeLinks(_ quality: LinkJudge.Quality?) {
         if LinkJudge.judgedAfresh(from: judgedQuality, to: quality) { server.resetLinks() }
         judgedQuality = quality
+        cadenceReading = nil
         awayAuto?.restarted()
     }
 
@@ -3153,7 +3170,7 @@ package final class StreamCoordinator {
         let captured = encoder.takeCapturedForLink()
         guard awayRunning, awayWanted, hasLiveCapture, encoder.software == useSoftwareEncoder, !switching,
               !shuttingDown, pendingConfig == nil, !virtualDesktopChanging, !virtualDesktopResizing,
-              !status.snapshot.devices.contains(where: \.recording), !deferHeadlessRestart() else { return }
+              !status.snapshot.devices.contains(where: \.recording) else { return }
         if !awayAverageRefused, let error = encoder.averageError {
             // Also catches a refusal raised before this encoder was installed.
             await retryRefusedAverage(on: encoder, error: error)
@@ -3168,8 +3185,12 @@ package final class StreamCoordinator {
             sample.capturedFrames = captured
             return (id, sample, keyframe)
         }
-        guard let (who, sample, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
-        let top = ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
+        guard let (who, worst, keyframe) = viewers.max(by: { lessPressure($0.1, than: $1.1) }) else { return }
+        var sample = worst
+        sample.cadenceGap = viewers.contains { $0.1.cadenceGap }
+        let headlessTrial = active == .desktop && !useSoftwareEncoder && nominalFPS == 120 && !homeWantsHighCadence(watching)
+            ? headlessRaise(wanted: 120) : nil
+        let top = headlessTrial ?? ruling(software: useSoftwareEncoder ? softwareMost : nil, displayHz: streamDisplayHz).rate
         let limits = awayLimits(top: top, viewers: watching, displayHz: streamDisplayHz)
         let before = AutoAwayQuality.Choice(bits: streamBitrate, scale: Double(streamPixelScale), fps: fps)
         let retained = awayAuto.flatMap { $0.limits == limits ? $0 : nil }
@@ -3180,14 +3201,36 @@ package final class StreamCoordinator {
             reading.openingHasRoom && reading.link.heard && reading.crossed && !LinkJudge.isShort(reading.link)
                 && reading.ageMs.map { $0 <= AutoBitrate.bestMost } == true
         }
-        let move = next.close(sample, keyframe: keyframe, openingHasRoom: openingHasRoom)
+        let cadenceHasRoom = viewers.count == watchingAway.count && viewers.allSatisfy { _, reading, _ in
+            guard let kbps = reading.cadenceCapacityKbps, let age = reading.ageMs else { return false }
+            let video = Double(AutoBitrate.pictureBytes(reading)) * 8
+            // A cadence trial holds the current bitrate. Require room above both the chosen
+            // target and what the receiver took, rather than a fixed line speed.
+            return reading.link.heard && reading.crossed && reading.cadenceAgeStable
+                && !reading.cadenceGap && !LinkJudge.isShort(reading.link)
+                && age <= AutoBitrate.bestMost && Double(kbps) * 1000 >= max(1.1 * Double(before.bits), 1.25 * video)
+        }
+        let encoderLoad = cadenceReading.flatMap {
+            $0.encoder == ObjectIdentifier(encoder) && ProcessInfo.processInfo.systemUptime - $0.at < 1.6 ? $0.load : nil
+        }
+        let move = next.close(sample, keyframe: keyframe, openingHasRoom: openingHasRoom,
+                              cadenceHasRoom: cadenceHasRoom, cadenceLoad: encoderLoad)
+        if deferHeadlessRestart() {
+            awayAuto?.deferCadenceFallback(from: next)
+            return
+        }
         // Do not interrupt a fresh touch for a structural trial. The source gate keeps the
         // queue in check while it waits, and a bitrate-only step needs no such pause.
         if move?.to.scale != move?.from.scale || move?.to.fps != move?.from.fps {
             let now = CFAbsoluteTimeGetCurrent()
-            if touching.values.contains(where: { now - $0.at < 1 }) { return }
+            if touching.values.contains(where: { now - $0.at < 1 }) {
+                awayAuto?.deferCadenceFallback(from: next)
+                return
+            }
         }
-        let rate = streamRate(for: active, wanted: min(nominalFPS, next.heldFPS ?? nominalFPS))
+        let wanted = min(nominalFPS, next.heldFPS ?? nominalFPS)
+        let raiseHeadless = headlessTrial == wanted
+        let rate = raiseHeadless ? wanted : streamRate(for: active, wanted: wanted)
         let cap = useSoftwareEncoder ? min(CGFloat(1), config.awayCaptureScale) : config.awayCaptureScale
         let nextScale = CaptureScale.effective(knob: min(cap, CGFloat(next.choice.scale)), displayScale: streamDisplayScale)
         let after = AutoAwayQuality.Choice(bits: min(configuredStreamBitrate, next.choice.bits),
@@ -3195,7 +3238,10 @@ package final class StreamCoordinator {
         let replace = before.scale != after.scale || before.fps != after.fps
             || (before.bits != after.bits && (awayAverageRefused || after.bits > encoder.averageCeiling))
         // Do not commit a stale proposal during the wait. Use the viewers in the next sweep.
-        if replace, deferElectiveRestart(active, replay: false) { return }
+        if replace, deferElectiveRestart(active, replay: false) {
+            awayAuto?.deferCadenceFallback(from: next)
+            return
+        }
         awayAuto = next
         guard before != after else { return }
         func words(_ q: AutoAwayQuality.Choice) -> String {
@@ -3224,6 +3270,10 @@ package final class StreamCoordinator {
         routes.keys.filter { !revoked.contains($0) && server.pictureWanted(id: $0) }
     }
 
+    private func homeWantsHighCadence(_ viewers: [ObjectIdentifier]) -> Bool {
+        viewers.contains { routes[$0]?.isAway == false && (clientFPS[$0] ?? 0) > 60 }
+    }
+
     private func awayLimits(top: Int, viewers: [ObjectIdentifier], displayHz: Double?) -> AutoAwayQuality.Limits {
         let screens = viewers.compactMap { viewports[$0]?.screen }
         let canUse80 = screens.count == viewers.count && !screens.isEmpty
@@ -3232,7 +3282,8 @@ package final class StreamCoordinator {
         let rates = AutoAwayQuality.rateSteps(top: top, screens: hz, canUse80: canUse80)
         let scale = useSoftwareEncoder ? min(1, config.awayCaptureScale) : config.awayCaptureScale
         return AutoAwayQuality.Limits(bitsPer60: config.awayBitrate, scale: Double(scale), rates: rates,
-                                      softwareEncoder: useSoftwareEncoder)
+                                      softwareEncoder: useSoftwareEncoder,
+                                      adaptiveCadence: !homeWantsHighCadence(viewers))
     }
 
     /// The shared stream listens to the worst active receiver, not whichever callback ran last.
@@ -5155,6 +5206,7 @@ package final class StreamCoordinator {
         // A window that stays on its own display: that one's. With the virtual display on, Sill's is made at the rate the
         // devices ask, and a window that cannot go there is held below.
         windowHz = nil
+        if source != active { awayAuto?.newPicture() }
         if case .window(let id) = source, !virtualDisplay { windowHz = Self.displayHz(under: id) }
         if awayRunning, awayAuto == nil, source != .none {
             let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: watchingScreens, displayHz: windowHz)
