@@ -22,3 +22,32 @@ spanning a still picture or a 30 fps repaint. Those regressions have separate ch
 Relays cannot prove end-to-end bandwidth through the Mac's own ACKs, so the automatic
 mode deliberately stays at 60 there. The failure backoff is cumulative for the current
 away quality session and uses the existing four-minute cap.
+## Guarded matched run (January 2, 05:27–06:42 ET)
+
+Keep this draft; no default or integration change. The hardware gate stayed armed,
+and no scoped fixture processes remained. The review-fixed `90daa64d` diagnostic
+host and joined `dd722ca2` ran 70 valid cases (23 complete triads); the last two
+iPhone 2 Mbps cases timed out waiting for the timing lock and never started.
+All valid cases were on busy GPU, with case medians of 98–99.5%; paired CPU load varied.
+
+The adaptive build and joined 60 control each had two gaps over 250 ms (joined 120:
+one). The adaptive iPad at 8 Mbps had a 365.734 ms gap at 0.57 s, **before** the
+first promotion at 10 s, with none in its controls. The other adaptive gap,
+253.164 ms on the iPhone at 8 Mbps, also occurred at 60; its 60 control had a 1.790 s
+gap. None occurred adjacent to an adaptive cadence change. The eight same-size
+promotions had a maximum nearby arrival interval of 38.12 ms; the four same-size
+fallbacks had a maximum of 48.95 ms. The earlier 344/351 ms gaps occurred while
+the host kept sending and were followed by bursts of normally stamped frames.
+That points to the receiver or last delivery hop rather than the encoder, but
+the runs did not timestamp socket arrivals independently.
+
+All 23 adaptive cases opened at 60; eight promoted. No 2 or 3 Mbps case promoted.
+At 8 Mbps the iPad's median 120 share was 86.6%; at 20 Mbps it was 40%. The iPad
+at 20 Mbps fell back one second after growth to 3440×2580 and held ~60 where
+joined fixed 120 delivered ~91. The iPhone promoted in one of three cases at
+each of 8 and 20 Mbps, while fixed 120 delivered ~120 throughout. Thus we did
+not meet the paired-gap or 120-duty target. No encoder watchdog fired. Physical
+devices and quiet-GPU conditions remain unverified.
+
+[Per-case evidence](https://drive.google.com/file/d/1tUxd8fb2cXSuwgj7gmWVeUV6lhxf7gdl/view) ·
+[Per-format evidence](https://drive.google.com/file/d/1V-3r1d-LnIr982bekYkK9TlnSeWhDAzX/view)
