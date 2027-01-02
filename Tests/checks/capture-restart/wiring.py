@@ -158,6 +158,10 @@ checks = [
      and "recordingAccess.settled != .yes" in body(coordinator, "deferElectiveRestart")
      and "CaptureLeftoverOwner.shared.canStartPicture()" in body(coordinator, "deferElectiveRestart")
      and "deferElectiveRestart(" not in body(coordinator, "encoderHung")),
+    ("An off-console placeholder can change format without waiting on Screen Recording",
+     0 <= body(coordinator, "deferElectiveRestart").find(
+         "if placeholderStreams, !lockAllowed.display { return false }")
+     < body(coordinator, "deferElectiveRestart").find("guard hasLiveCapture")),
 
 ]
 failed = [name for name, ok in checks if not ok]

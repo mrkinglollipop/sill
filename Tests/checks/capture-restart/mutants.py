@@ -223,6 +223,8 @@ WIRING = [
      "if replace, deferElectiveRestart(active, replay: false) { return }", ""),
     ("W36 the narrow Away-only panel set ignores the Home iPad", "StreamCoordinator",
      "viewers: watching, displayHz: streamDisplayHz", "viewers: watchingAway, displayHz: streamDisplayHz"),
+    ("W37 a placeholder wrongly waits on the capture gate", "StreamCoordinator",
+     "        if placeholderStreams, !lockAllowed.display { return false }\n", ""),
 
 ]
 if sys.argv[1:]:

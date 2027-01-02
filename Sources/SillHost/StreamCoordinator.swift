@@ -6011,6 +6011,9 @@ package final class StreamCoordinator {
     /// The one admission gate for an optional replacement of a working picture. Explicit
     /// picks and recovery do not take it; a fresh Away measurement retries on its own sweep.
     private func deferElectiveRestart(_ source: StreamSource, replay: Bool) -> Bool {
+        // A black placeholder has no screen capture to protect or to admit. Keep the
+        // lock's picture, but let it take the current viewers' format before they unlock.
+        if placeholderStreams, !lockAllowed.display { return false }
         guard hasLiveCapture else { return true }
         if deferHeadlessRestart() { return true }
         if let recordingAccess, recordingAccess.settled != .yes {

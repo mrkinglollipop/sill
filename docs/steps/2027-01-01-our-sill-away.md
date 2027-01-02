@@ -32,3 +32,9 @@ must pass and the quiet window end before this branch gets a Studio build.
   geometry, permission and capture-slot admission. Live bitrate updates need no new slot.
   Recovery bypasses elective admission. At switch completion, route and requested rate are
   reconsidered for the current viewers even if no new viewport or route flip is pending.
+
+The off-console black placeholder is not a screen capture. A format change there keeps
+showing the placeholder and can take Home quality without waiting for an unlock or a
+Screen Recording answer. The gate still protects a working capture (including the actual
+lock screen where allowed); a stopped capture still belongs to the recovery path.
+`Scripts/away-rate-check/locked.py` checks an Away peer leaving before a Home viewer unlocks.
