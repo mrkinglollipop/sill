@@ -56,5 +56,31 @@ limited to 80 Hz. It opened at 60 while the viewport settled, moved to 80 at
 1.10 s, and did not restart again (78.28 delivered fps; 49 ms maximum gap).
 The joined comparator timed out on the timing lock and did not run. The initial
 matrix at `4c14b3ef` was stopped after 38 valid cases on purpose; it is not
-included in the `90daa64d` results.The macOS diagnostic release host, generic iOS Simulator Release build (no boot),
+included in the `90daa64d` results.
+
+The macOS diagnostic release host, generic iOS Simulator Release build (no boot),
 five focused suites and all 25 repository rules passed.
+
+## Bounded follow-up: promotion inputs
+
+The four earlier iPhone misses had median encoder turnaround of **7.7 ms** in
+the first 12 seconds at 60. In those openings 41 of 44 one-second samples
+exceeded the **7.5 ms** promotion ceiling; none of the four could supply four
+consecutive qualifying encoder samples then. Fixed 120 at the same geometry
+delivered about 119.5 fps: a 60 fps turnaround is not a measurement of 120 fps
+throughput. The two hardware modes use different mailbox admission, and the
+codec's timing can depend on its cadence (`EncoderSecondPlace.swift`).
+
+A diagnostic overlay on the same `90daa64d` policy logged inputs and elective
+admission without changing decisions. All 12 guarded hardware cases promoted:
+four each at iPhone 8, iPhone 20 and iPad 20 Mbps. No elective gate blocked a
+promotion. Seven phones held 120; one 20 Mbps case dropped back from encoder
+pressure. All four iPad cases fell back from encoder pressure after going
+to 3440×2580: at full size their 60 fps median encode turnaround was about
+11 ms, the retry cooldown and structural trial applied, and fresh passive
+capacity often expired. No >250 ms frame gap occurred in this diagnostic run.
+It closed **07:10:30 ET**, with no owned fixtures left. The earlier missed
+phone openings did not reproduce, so the limit was not changed to fit the
+results and there is no evidence of a stale-sample or restart-admission bug.
+
+[Per-second promotion inputs](https://drive.google.com/file/d/1q-a9S2r6c5SHFpr4ZSTZp0csuTEMijku/view)
