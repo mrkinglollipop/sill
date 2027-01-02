@@ -32,3 +32,18 @@ cases failed all eight watchdog assertions. With the fix, all four report
 once at about 1.5 seconds, and the checks for a good frame, idle gaps, a still
 picture, a session replacement, and lock/unlock pass. The stand-in ran
 08:03:33–08:05:46 EST and links no VideoToolbox.
+Independent review caught one additional race: a layer change requests the
+replacement before it exists for the watchdog to see. On the first draft,
+a 1.25-second construction delay lost the replacement, and the watchdog for a
+slower construction fired 0.58 seconds after the request. A real layer change
+now clears the old error run before releasing the lock; slow-state replacement
+already does this on its deciding good frame. The pending replacement gets one
+fresh error window but cannot suppress recovery indefinitely. The coordinator
+wiring checks also pin the lock and placeholder exclusion and the requirement
+that a prompt-error report belong to the live encoder after a switch.
+On the follow-up, the Mac Release build and 613 capture checks passed. The
+encoder stand-in passed 157 checks and 12 with recycling off; the 1.25-second
+replacement took over, while the 2.75-second construction did not hold off
+recovery. All 47 coordinator wiring checks passed and the three new mutants
+were caught. The prompt-refusal loopback passed 18/18 again, 08:28:43–08:29:45 EST,
+and the original viewer received 1,283 frames after the terminal stop.

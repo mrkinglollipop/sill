@@ -300,7 +300,12 @@ final class HEVCEncoder {
     func setLayers(_ on: Bool) {
         lock.lock()
         let changes = layers != on && !mailbox.dead && !(on && Self.refusesLayers(software: software))
-        if changes { layers = on }
+        if changes {
+            layers = on
+            // Give the new session one error window to get ready, not an indefinite exemption.
+            // Slow-state replacements already clear this run when their deciding frame returns.
+            errorRun = nil
+        }
         lock.unlock()
         if changes { makeReplacement(forLayers: true) }
     }
