@@ -16,6 +16,8 @@ checks = {
     "the quality sweep uses the actual encoder sample": "cadenceLoad:" in sweep and "ObjectIdentifier(encoder)" in sweep,
     "the joined elective gate still precedes controller commit": re.search(
         r"if replace, deferElectiveRestart\(active, replay: false\).*?awayAuto = next", sweep, re.S),
+    "the startup hold does not cap displays between 60 and 120 Hz":
+        "streamRate(for: active, wanted: nominalFPS) == 120" in host.split("private var awayHeldFPS:", 1)[1].split("private var cadenceReading", 1)[0],
     "home viewers retain their existing high cadence request": re.search(
         r"routes\[\$0\]\?\.isAway == false && \(clientFPS\[\$0\] \?\? 0\) > 60", host),
     "a receive gap is optional on the wire and actually reported": "public var frameGapMs: Int?" in wire

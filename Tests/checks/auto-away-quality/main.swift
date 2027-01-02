@@ -210,11 +210,11 @@ func checkAdaptiveCadence() {
     var quality = AutoAwayQuality(limits: adaptive, protectOpening: true)
     check(quality.choice.fps == 60 && quality.heldFPS == 60, "an adaptive away opening uses 60 fps")
     func second(ready: Bool = true, age: Int? = 70, gap: Bool = false,
-                drops: Int = 0, ms: Double = 4) -> AutoAwayQuality.Move? {
+                drops: Int = 0, ms: Double = 4, captured: Int? = nil) -> AutoAwayQuality.Move? {
         var reading = AutoBitrate.Second(link: .init(sent: quality.choice.fps, withheld: 0, taken: 100_000,
                                                      waiting: 0, heard: true),
                                            ageMs: age, carriedKbps: nil, cameKbps: nil,
-                                           capturedFrames: quality.choice.fps, videoBytes: 100_000)
+                                           capturedFrames: captured ?? quality.choice.fps, videoBytes: 100_000)
         reading.cadenceGap = gap
         return quality.close(reading, keyframe: 0, cadenceHasRoom: ready,
                              cadenceLoad: .init(averageMs: ms, dropped: drops))
@@ -230,6 +230,14 @@ func checkAdaptiveCadence() {
     check(rise?.to.fps == 120 && rise?.from.scale == rise?.to.scale && rise?.from.bits == rise?.to.bits,
           "after steady reports and measured room, promote cadence without size or bitrate")
     let runningHigh = quality
+    _ = second(captured: 0)
+    check(second(gap: true) == nil && quality.choice.fps == 120,
+          "the first repaint after a still picture is not a delivery gap")
+    quality = runningHigh
+    _ = second(captured: 30)
+    check(second(gap: true, captured: 30)?.to.fps == 60,
+          "a moving 30 fps source at 120 still falls back on a receive gap")
+    quality = runningHigh
     let rejected = second(gap: true)
     check(rejected?.to.fps == 60 && rejected?.from.scale == rejected?.to.scale,
           "one receiver gap drops cadence at the same size")

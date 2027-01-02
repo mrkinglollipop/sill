@@ -57,6 +57,7 @@ struct AutoAwayQuality {
     private var cadenceWait = 8
     private var cadenceCooldown = 0
     private var cadenceDropDue = false
+    private var cadenceWasMoving = false
     private var adaptive: Bool { limits.adaptiveCadence && !limits.softwareEncoder && limits.rates.first == 120 }
     private var baseRate: Int { adaptive ? 60 : (limits.rates.first ?? 60) }
     var congestionFPS: Int? { fpsCeiling }
@@ -80,6 +81,7 @@ struct AutoAwayQuality {
             cadenceWait = old.cadenceWait
             cadenceCooldown = old.cadenceCooldown
             cadenceDropDue = fast && old.cadenceDropDue
+            cadenceWasMoving = fast && old.cadenceWasMoving
             let wanted = ceiling.map { min(rate, $0) } ?? rate
             level = shapes.firstIndex { $0.scale <= previous.scale && $0.fps <= wanted } ?? shapes.count - 1
             let chosen = shapes[level]
@@ -167,6 +169,7 @@ struct AutoAwayQuality {
     /// A different source may have a different encode cost. Keep the congestion holds,
     /// but do not use the previous picture's proof to open this one at 120.
     mutating func newPicture() {
+        cadenceWasMoving = false
         guard adaptive, fast else { return }
         fast = false
         cadenceDropDue = false
@@ -176,6 +179,7 @@ struct AutoAwayQuality {
     private mutating func setFast(_ high: Bool, reason: String) -> Move {
         let old = choice
         fast = high
+        if high { fpsCeiling = nil }   // fresh proof supersedes a 60 fps congestion hold
         cadenceDropDue = false
         let shape = shapes[level]
         bits = AutoBitrate(top: max(1, limits.bitsPer60 * choice.fps / 60),
@@ -193,12 +197,16 @@ struct AutoAwayQuality {
     /// Called once per second in motion with the most constrained watching device's link.
     mutating func close(_ second: AutoBitrate.Second, keyframe: Int, openingHasRoom: Bool = false,
                         cadenceHasRoom: Bool = false, cadenceLoad: CadenceLoad? = nil) -> Move? {
-        let motion = (second.capturedFrames ?? 0) >= max(15, choice.fps / 3)
+        // A 30 fps repaint is motion even on a 120 fps capture. A gap measured
+        // across the end of a still picture, however, isn't a late moving picture.
+        let motion = (second.capturedFrames ?? 0) >= max(15, min(choice.fps, 60) / 3)
+        let movingGap = cadenceWasMoving && motion && second.cadenceGap
+        cadenceWasMoving = motion
         let short = LinkJudge.isShort(second.link)
         if adaptive {
             if cadenceCooldown > 0 { cadenceCooldown -= 1 }
             let encoderPressed = cadenceLoad.map { $0.dropped >= 3 || $0.averageMs > 1000 / 120.0 } == true
-            if fast, cadenceDropDue || (motion && (second.cadenceGap || short || encoderPressed)) {
+            if fast, cadenceDropDue || movingGap || (motion && (short || encoderPressed)) {
                 let reason = cadenceDropDue ? "deferred cadence fallback" : encoderPressed
                     ? "encoder pressure at 120 fps" : "picture gap or short link at 120 fps"
                 return setFast(false, reason: reason)

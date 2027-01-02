@@ -105,7 +105,8 @@ package final class StreamCoordinator {
         let watching = watchingScreens
         if homeWantsHighCadence(watching) { return awayAuto?.congestionFPS }
         // A viewport can ask for 120 before the next quality sweep. It is not yet a trial.
-        if !useSoftwareEncoder, nominalFPS == 120, awayAuto?.limits.rates.first != 120 {
+        if !useSoftwareEncoder, nominalFPS == 120, (awayAuto?.limits.rates.first ?? 60) <= 60,
+           streamRate(for: active, wanted: nominalFPS) == 120 {
             return min(60, awayAuto?.heldFPS ?? 60)
         }
         return awayAuto?.heldFPS
@@ -5208,9 +5209,12 @@ package final class StreamCoordinator {
         windowHz = nil
         if source != active { awayAuto?.newPicture() }
         if case .window(let id) = source, !virtualDisplay { windowHz = Self.displayHz(under: id) }
-        if awayRunning, awayAuto == nil, source != .none {
+        if awayRunning, source != .none, awayAuto == nil || source != active {
             let limits = awayLimits(top: streamRate(for: source, wanted: nominalFPS), viewers: watchingScreens, displayHz: windowHz)
-            awayAuto = AutoAwayQuality(limits: limits, protectOpening: true)
+            let previous = awayAuto
+            if previous?.limits != limits {
+                awayAuto = AutoAwayQuality(limits: limits, keeping: previous, protectOpening: previous == nil)
+            }
         }
         fps = streamRate(for: source)
         // The devices' links: judged afresh when the stream comes back at another quality or not at
