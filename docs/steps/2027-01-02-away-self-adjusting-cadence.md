@@ -84,3 +84,34 @@ phone openings did not reproduce, so the limit was not changed to fit the
 results and there is no evidence of a stale-sample or restart-admission bug.
 
 [Per-second promotion inputs](https://drive.google.com/file/d/1q-a9S2r6c5SHFpr4ZSTZp0csuTEMijku/view)
+
+## Bounded follow-up: fixed rate and receive timestamps
+
+Prefer the existing fixed 120 fps switch for the first version; leave adaptive
+in draft and keep the default unchanged pending real-device evidence.
+
+Using the same joined host (`dd722ca2`), the fixed 120 and 60 arms alternated
+eight times per cell. Of 48 scheduled hardware cases, 47 were valid; one
+iPad 8 Mbps 60 case timed out in the fixture. At iPhone 3 Mbps there was one
+gap over 250 ms on each arm (332 ms at 120, 263 ms at 60); neither was cleanly
+attributed. The other two cells, iPhone 8 and iPad 8 Mbps, had none. Median
+delivery at 120 was 119.53, 119.53 and 94.53 fps respectively, versus about
+59.8 fps at 60. At iPhone 3 Mbps, median per-case p99 picture age was 308 vs
+284 ms (120 vs 60); at 8 Mbps it differed by at most 3 ms in either size.
+
+The independent native process sampled the actual viewer socket, after the
+shaper, without draining it or adding a network hop. Paused-viewer and
+delayed-wire controls demonstrated the two distinguishable cases. It
+confirmed a 157 ms viewer-side pause at 60; the larger gaps contained mixed
+byte progress and cannot be assigned to either origin. Kernel byte counts
+are not proof that a whole video frame was ready to present. Verify real
+network receive, decoder delivery and display presentation on both physical
+devices before changing the default; this loopback does not exercise those.
+
+The fixed-rate runner ended **09:07:50 ET**. The guard did not abort, the fixture
+registry was empty, and the private Studio run directory was removed. There was
+no app or trial-build change.
+
+[Matched receive-timing report](https://drive.google.com/file/d/1s-GiSBTrDq285ohozA3AUIn2EjUO0c9m/view) ·
+[Per-case results](https://drive.google.com/file/d/1xuQ9ISCNX_aX0f-SB4nEwwjVLOdbF-v4/view) ·
+[Prior opening timings](https://drive.google.com/file/d/1XxpcbpAr4IRzfyMQpJ3PReZ8MprErgvC/view)
